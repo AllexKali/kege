@@ -1,3 +1,19 @@
+# Python
+venv/
+.venv/
+__pycache__/
+*.pyc
+
+# Переменные окружения и секреты
+.env
+
+# Данные и загружаемые файлы
+pgdata/
+uploads/
+
+# IDE
+.vscode/
+.idea/
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
