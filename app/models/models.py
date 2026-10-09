@@ -1,0 +1,175 @@
+import uuid
+from datetime import datetime
+from typing import List, Optional
+from enum import Enum as PyEnum
+
+from sqlalchemy import (
+    String, Text, Integer, Boolean, DateTime, ForeignKey, Enum, Float, Table, Column
+)
+from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+from sqlalchemy.dialects.postgresql import UUID
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+# ----------------------------------------------------------------------
+# 1. ПОЛЬЗОВАТЕЛИ И РОЛИ (RBAC без ПДн)
+# ----------------------------------------------------------------------
+
+# Таблица связи Пользователи <-> Роли (M2M)
+user_roles = Table(
+    "user_roles",
+    Base.metadata,
+    Column("user_id", UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("role_id", Integer, ForeignKey("roles.id", ondelete="CASCADE"), primary_key=True),
+)
+
+
+class Role(Base):
+    __tablename__ = "roles"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(50), unique=True, nullable=False)  # 'admin', 'teacher', 'student'
+
+    users: Mapped[List["User"]] = relationship("User", secondary=user_roles, back_populates="roles")
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    username: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    roles: Mapped[List[Role]] = relationship(Role, secondary=user_roles, back_populates="users")
+    managed_groups: Mapped[List["Group"]] = relationship("Group", back_populates="teacher")
+    groups: Mapped[List["Group"]] = relationship("Group", secondary="group_students", back_populates="students")
+
+
+# ----------------------------------------------------------------------
+# 2. УЧЕБНЫЕ ГРУППЫ
+# ----------------------------------------------------------------------
+
+group_students = Table(
+    "group_students",
+    Base.metadata,
+    Column("group_id", Integer, ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True),
+    Column("student_id", UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True),
+    Column("joined_at", DateTime, default=datetime.utcnow, nullable=False),
+)
+
+
+class Group(Base):
+    __tablename__ = "groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    invite_code: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    teacher: Mapped[User] = relationship(User, back_populates="managed_groups")
+    students: Mapped[List[User]] = relationship(User, secondary=group_students, back_populates="groups")
+
+
+# ----------------------------------------------------------------------
+# 3. БАНК ЗАДАЧ И ФАЙЛЫ 
+# ----------------------------------------------------------------------
+
+class Task(Base):
+    __tablename__ = "tasks"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    external_task_id: Mapped[int] = mapped_column(Integer, unique=True, index=True, nullable=False) # taskId из JSON
+    number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)                 # Номер КЕГЭ (1-27)
+    text: Mapped[str] = mapped_column(Text, nullable=False)                                   # HTML условие
+    key: Mapped[str] = mapped_column(String(255), nullable=False)                            # Правильный ответ
+    comment: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)               # Автор / Источник
+    difficulty: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    solve_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)                   # Авторское решение
+    is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    files: Mapped[List["TaskFile"]] = relationship("TaskFile", back_populates="task", cascade="all, delete-orphan")
+
+
+class TaskFile(Base):
+    __tablename__ = "task_files"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)         # Напр. "9.ods"
+    relative_url: Mapped[str] = mapped_column(String(500), nullable=False) # "/files/c_vO-Q9as.ods"
+    local_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True) # Заполняется при 1-м скачивании
+
+    task: Mapped[Task] = relationship(Task, back_populates="files")
+
+
+# ----------------------------------------------------------------------
+# 4. ВАРИАНТЫ (ТЕСТЫ) И ИХ СОСТАВ
+# ----------------------------------------------------------------------
+
+class TestTemplateTask(Base):
+    """Таблица связи Вариант <-> Задача с сохранением порядка"""
+    __tablename__ = "test_template_tasks"
+
+    test_template_id: Mapped[int] = mapped_column(Integer, ForeignKey("test_templates.id", ondelete="CASCADE"), primary_key=True)
+    task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
+    order: Mapped[int] = mapped_column(Integer, primary_key=True)  # Порядковый номер в варианте (1..27) включен в составной PK
+
+class TestTemplate(Base):
+    __tablename__ = "test_templates"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    external_kim: Mapped[Optional[int]] = mapped_column(Integer, unique=True, index=True, nullable=True) # Номер КИМ
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    author_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+# ----------------------------------------------------------------------
+# 5. НАЗНАЧЕНИЯ И ПОПЫТКИ РЕШЕНИЯ
+# ----------------------------------------------------------------------
+
+class Assignment(Base):
+    __tablename__ = "assignments"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    test_template_id: Mapped[int] = mapped_column(Integer, ForeignKey("test_templates.id", ondelete="CASCADE"), nullable=False)
+    group_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=True)
+    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    assigned_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    start_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+
+class TestAttempt(Base):
+    __tablename__ = "test_attempts"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    assignment_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("assignments.id", ondelete="SET NULL"), nullable=True)
+    test_template_id: Mapped[int] = mapped_column(Integer, ForeignKey("test_templates.id", ondelete="CASCADE"), nullable=False)
+    student_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+
+    answers: Mapped[List["StudentAnswer"]] = relationship("StudentAnswer", back_populates="attempt", cascade="all, delete-orphan")
+
+
+class StudentAnswer(Base):
+    __tablename__ = "student_answers"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    attempt_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("test_attempts.id", ondelete="CASCADE"), nullable=False)
+    task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
+    user_answer: Mapped[str] = mapped_column(String(255), nullable=False)
+    is_correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    answered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    attempt: Mapped[TestAttempt] = relationship(TestAttempt, back_populates="answers")
