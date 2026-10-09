@@ -1,8 +1,8 @@
-"""Initial migration: create all tables
+"""Initial schema with order in primary key
 
-Revision ID: a4979a55be90
+Revision ID: 61d9d1cebf7a
 Revises: 
-Create Date: 2026-10-09 16:10:17.914430
+Create Date: 2026-10-09 17:13:36.376218
 
 """
 from typing import Sequence, Union
@@ -12,7 +12,7 @@ import sqlalchemy as sa
 
 
 # revision identifiers, used by Alembic.
-revision: str = 'a4979a55be90'
+revision: str = '61d9d1cebf7a'
 down_revision: Union[str, Sequence[str], None] = None
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
@@ -116,7 +116,7 @@ def upgrade() -> None:
     sa.Column('order', sa.Integer(), nullable=False),
     sa.ForeignKeyConstraint(['task_id'], ['tasks.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['test_template_id'], ['test_templates.id'], ondelete='CASCADE'),
-    sa.PrimaryKeyConstraint('test_template_id', 'task_id')
+    sa.PrimaryKeyConstraint('test_template_id', 'task_id', 'order')
     )
     op.create_table('test_attempts',
     sa.Column('id', sa.UUID(), nullable=False),
