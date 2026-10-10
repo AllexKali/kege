@@ -8,7 +8,21 @@ from app.core.database import get_db
 from app.core.security import verify_password, create_access_token
 from app.models.models import User
 from app.schemas.user import Token, UserResponse
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 
+from app.core.database import get_db
+from app.core.security import verify_password, create_access_token
+from app.models.models import User
+from app.schemas.user import Token, UserResponse
+
+# Импортируем get_current_user (путь может отличаться в зависимости от структуры вашего проекта)
+from app.api.deps import get_current_user  # <-- Убедитесь, что путь правильный, либо объявите её ниже
+
+router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
 @router.post("/login", response_model=Token)

@@ -10,3 +10,5 @@ greenlet>=3.0.0
 aiofiles>=25.0.0
 passlib[bcrypt]>=1.7.4
 python-jose[cryptography]>=3.3.0
+bcrypt<4.1.0
+python-multipart>=0.0.30
