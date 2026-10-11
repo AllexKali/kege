@@ -1,23 +1,203 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from typing import Optional
+import uuid
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.security import get_password_hash
-from app.models.models import User, Role
-from app.schemas.user import UserCreate, UserResponse
+from app.core.security import get_password_hash, generate_password
+from app.models.models import (
+    Assignment,
+    Group,
+    Role,
+    TestAttempt,
+    User,
+    group_students,
+    user_roles,
+)
+from app.schemas.user import (
+    BulkCreateResponse,
+    BulkCreateStudents,
+    BulkCreatedItem,
+    CreatedUserResponse,
+    StudentCredentials,
+    StudentCredentialsList,
+    UserCreate,
+    UserListResponse,
+    UserResponse,
+    UserUpdate,
+)
 from app.api.deps import require_role
 
 router = APIRouter(prefix="/api/v1/users", tags=["Users"])
 
-@router.post("/", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+
+@router.get("/", response_model=UserListResponse)
+async def list_users(
+    role: Optional[str] = Query(None, description="Фильтр по роли: student / teacher / admin"),
+    search: Optional[str] = Query(None, description="Поиск по логину (подстрока)"),
+    limit: int = Query(50, ge=1, le=200, description="Сколько записей вернуть"),
+    offset: int = Query(0, ge=0, description="Смещение для пагинации"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),  # Список видят учителя и админы
+):
+    """
+    Список пользователей с фильтрами и пагинацией.
+
+    Примеры:
+    - `GET /api/v1/users/` — все пользователи
+    - `GET /api/v1/users/?role=student` — только ученики
+    - `GET /api/v1/users/?search=iv&limit=20&offset=0` — поиск по логину
+    """
+    base = select(User)
+    if role:
+        base = base.join(User.roles).where(Role.name == role)
+    if search:
+        base = base.where(User.username.ilike(f"%{search}%"))
+
+    # Общее количество подходящих записей (до пагинации)
+    total = (
+        await session.execute(select(func.count()).select_from(base.subquery()))
+    ).scalar_one()
+
+    stmt = (
+        base.options(selectinload(User.roles))
+        .order_by(User.username)
+        .limit(limit)
+        .offset(offset)
+    )
+    result = await session.execute(stmt)
+    users = result.scalars().all()
+
+    return UserListResponse(total=total, items=list(users))
+
+
+@router.get("/credentials", response_model=StudentCredentialsList)
+async def list_student_credentials(
+    group_id: Optional[int] = Query(None, description="Ограничить учениками конкретной группы"),
+    search: Optional[str] = Query(None, description="Поиск по логину (подстрока)"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """
+    Список логинов и паролей учеников для передачи им.
+
+    Пароль показывается, пока ученик не сменил его сам (`initial_password`).
+    Если `group_id` указан — возвращаются только ученики этой группы
+    (при этом проверяется, что группа принадлежит вызывающему учителю).
+    """
+    stmt = select(User).join(user_roles, user_roles.c.user_id == User.id).join(
+        Role, Role.id == user_roles.c.role_id
+    ).where(Role.name == "student").options(selectinload(User.roles))
+
+    if group_id is not None:
+        group = (await session.execute(select(Group).where(Group.id == group_id))).scalar_one_or_none()
+        if not group:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        if group.teacher_id != current_user.id and not _is_admin(current_user):
+            raise HTTPException(status_code=403, detail="Вы не можете управлять чужой группой")
+        stmt = stmt.join(group_students, group_students.c.student_id == User.id).where(
+            group_students.c.group_id == group_id
+        )
+    elif not _is_admin(current_user):
+        # Учитель видит только учеников из своих групп
+        stmt = stmt.join(group_students, group_students.c.student_id == User.id).join(
+            Group, Group.id == group_students.c.group_id
+        ).where(Group.teacher_id == current_user.id)
+
+    if search:
+        stmt = stmt.where(User.username.ilike(f"%{search}%"))
+
+    users = (await session.execute(stmt.order_by(User.username))).scalars().unique().all()
+    items = [
+        StudentCredentials(
+            id=u.id, username=u.username, initial_password=u.initial_password, is_active=u.is_active
+        )
+        for u in users
+    ]
+    return StudentCredentialsList(total=len(items), items=items)
+
+
+@router.get("/{user_id}", response_model=UserResponse)
+async def get_user(
+    user_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Карточка пользователя по ID."""
+    stmt = select(User).options(selectinload(User.roles)).where(User.id == user_id)
+    result = await session.execute(stmt)
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    return user
+
+
+def _policy_kwargs(policy) -> dict:
+    """Преобразует PasswordPolicy в именованные аргументы generate_password()."""
+    if policy is None:
+        return {}
+    return {
+        "length": policy.length,
+        "digits": policy.digits,
+        "lowercase": policy.lowercase,
+        "uppercase": policy.uppercase,
+        "symbols": policy.symbols,
+    }
+
+
+def _resolve_password(explicit, generate: bool, policy) -> str:
+    """Возвращает пароль в открытом виде: заданный явно или сгенерированный."""
+    if explicit:
+        return explicit
+    if generate:
+        return generate_password(**_policy_kwargs(policy))
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Укажите пароль или включите generate_password=true",
+    )
+
+
+def _created_response(user: User, password: str) -> CreatedUserResponse:
+    return CreatedUserResponse(
+        id=user.id,
+        username=user.username,
+        is_active=user.is_active,
+        roles=user.roles,
+        password=password,
+    )
+
+
+@router.post("/", response_model=CreatedUserResponse, status_code=status.HTTP_201_CREATED)
 async def create_user(
     user_in: UserCreate,
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher"))  # Создавать могут только учителя или админы
+    current_user: User = Depends(require_role("teacher"))
 ):
-    """Создание нового пользователя (ученика или другого учителя) учителем/админом"""
-    
+    """
+    Создание нового пользователя.
+
+    Пароль можно задать вручную (`password`) или попросить сгенерировать
+    (`generate_password` + `password_policy` с критериями).
+
+    Политика ролей (самостоятельной регистрации в системе НЕТ):
+    - учитель регистрирует только учеников (`student`);
+    - супер-администратор (`admin`) — учеников и учителей (`teacher`).
+    """
+    caller_roles = {role.name for role in current_user.roles}
+    is_admin = "admin" in caller_roles
+
+    # Учитель не имеет права создавать учителей и администраторов
+    if user_in.role != "student" and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Только супер-администратор может регистрировать учителей",
+        )
+
+    plain_password = _resolve_password(user_in.password, user_in.generate_password, user_in.password_policy)
+
     # Проверяем, существует ли уже такой юзернейм
     existing_user = await session.execute(select(User).where(User.username == user_in.username))
     if existing_user.scalar_one_or_none():
@@ -29,16 +209,223 @@ async def create_user(
     if not role:
         raise HTTPException(status_code=400, detail=f"Роль '{user_in.role}' не найдена в системе")
 
-    # Создаем нового пользователя
+    # Создаем нового пользователя (initial_password — чтобы учитель мог передать его ученику)
     new_user = User(
         username=user_in.username,
-        password_hash=get_password_hash(user_in.password),
+        password_hash=get_password_hash(plain_password),
+        initial_password=plain_password,
         is_active=True
     )
     new_user.roles.append(role)
 
     session.add(new_user)
     await session.commit()
-    await session.refresh(new_user)
 
-    return new_user
+    # Перезагружаем пользователя вместе с ролями, чтобы сериализация ответа
+    # не вызвала ленивую загрузку (MissingGreenlet) в async-контексте.
+    reload_stmt = select(User).options(selectinload(User.roles)).where(User.id == new_user.id)
+    reload_res = await session.execute(reload_stmt)
+    return _created_response(reload_res.scalar_one(), plain_password)
+
+
+@router.post("/bulk", response_model=BulkCreateResponse, status_code=status.HTTP_201_CREATED)
+async def bulk_create_students(
+    data: BulkCreateStudents,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """
+    Массовое создание учеников (или других ролей — только супер-админ).
+
+    Пароль для каждого берётся из запроса, иначе генерируется по `password_policy`.
+    Возвращает список логинов и паролей, чтобы учитель мог их раздать.
+    """
+    is_admin = _is_admin(current_user)
+    if data.role != "student" and not is_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Только супер-администратор может регистрировать учителей",
+        )
+
+    role = (await session.execute(select(Role).where(Role.name == data.role))).scalar_one_or_none()
+    if not role:
+        raise HTTPException(status_code=400, detail=f"Роль '{data.role}' не найдена в системе")
+
+    # Все логины должны быть уникальны и не заняты
+    usernames = [s.username for s in data.students]
+    if len(set(usernames)) != len(usernames):
+        raise HTTPException(status_code=400, detail="Список содержит повторяющиеся логины")
+
+    taken = (
+        await session.execute(select(User.username).where(User.username.in_(usernames)))
+    ).scalars().all()
+    if taken:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Логины уже заняты: {', '.join(sorted(taken))}",
+        )
+
+    created: list[BulkCreatedItem] = []
+    for entry in data.students:
+        plain_password = _resolve_password(entry.password, data.generate_password, data.password_policy)
+        user = User(
+            username=entry.username,
+            password_hash=get_password_hash(plain_password),
+            initial_password=plain_password,
+            is_active=True,
+        )
+        user.roles.append(role)
+        session.add(user)
+        await session.flush()  # получаем user.id до commit
+        created.append(
+            BulkCreatedItem(id=user.id, username=user.username, role=data.role, password=plain_password)
+        )
+
+    await session.commit()
+    return BulkCreateResponse(created_count=len(created), items=created)
+
+
+# ------------------------------------------------------------- управление пользователем
+
+
+async def _count_active_admins(session: AsyncSession, exclude_id: Optional[uuid.UUID] = None) -> int:
+    """Количество активных супер-администраторов (чтобы не потерять последнего)."""
+    stmt = (
+        select(func.count())
+        .select_from(User)
+        .join(user_roles, user_roles.c.user_id == User.id)
+        .join(Role, Role.id == user_roles.c.role_id)
+        .where(Role.name == "admin", User.is_active.is_(True))
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(User.id != exclude_id)
+    return (await session.execute(stmt)).scalar_one()
+
+
+def _is_admin(user: User) -> bool:
+    return any(role.name == "admin" for role in user.roles)
+
+
+def _is_staff(user: User) -> bool:
+    return any(role.name in ("teacher", "admin") for role in user.roles)
+
+
+@router.patch("/{user_id}", response_model=UserResponse)
+async def update_user(
+    user_id: uuid.UUID,
+    data: UserUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """
+    Редактирование пользователя: смена роли, активация/блокировка, сброс пароля.
+
+    Права:
+    - учитель может управлять только учениками и не может выдать роль teacher/admin;
+    - супер-администратор управляет всеми, но не может разжаловать/заблокировать себя,
+      если он последний активный админ.
+    """
+    target = (
+        await session.execute(select(User).options(selectinload(User.roles)).where(User.id == user_id))
+    ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+
+    admin = _is_admin(current_user)
+
+    # Учитель не имеет доступа к учителям и администраторам
+    if not admin and _is_staff(target):
+        raise HTTPException(status_code=403, detail="Учитель может управлять только учениками")
+
+    # Только супер-админ может назначать роли teacher/admin
+    if data.role is not None:
+        if not admin and data.role != "student":
+            raise HTTPException(status_code=403, detail="Только супер-администратор может выдавать роли teacher/admin")
+        new_role = (await session.execute(select(Role).where(Role.name == data.role))).scalar_one_or_none()
+        if not new_role:
+            raise HTTPException(status_code=400, detail=f"Роль '{data.role}' не найдена в системе")
+
+    # Защита от потери последнего администратора
+    loses_admin = ("admin" in {r.name for r in target.roles}) and (
+        (data.role is not None and data.role != "admin") or data.is_active is False
+    )
+    if loses_admin and await _count_active_admins(session, exclude_id=target.id) == 0:
+        raise HTTPException(status_code=400, detail="Нельзя разжаловать или заблокировать последнего супер-администратора")
+
+    if data.role is not None:
+        target.roles = [new_role]
+    if data.is_active is not None:
+        target.is_active = data.is_active
+    if data.password is not None:
+        target.password_hash = get_password_hash(data.password)
+        # Учитель/админ задал новый пароль — он снова доступен для передачи ученику
+        target.initial_password = data.password
+
+    await session.commit()
+
+    reload_res = await session.execute(
+        select(User).options(selectinload(User.roles)).where(User.id == target.id)
+    )
+    return reload_res.scalar_one()
+
+
+@router.delete("/{user_id}")
+async def delete_user(
+    user_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """
+    Удаление или блокировка пользователя.
+
+    Если у пользователя нет истории (попыток, назначений, своих групп) — он удаляется.
+    Если история есть, аккаунт нельзя удалить без потери данных, поэтому он блокируется
+    (`is_active=False`), а членство в группах снимается.
+    """
+    target = (
+        await session.execute(select(User).options(selectinload(User.roles)).where(User.id == user_id))
+    ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+
+    if target.id == current_user.id:
+        raise HTTPException(status_code=400, detail="Нельзя удалить самого себя")
+
+    admin = _is_admin(current_user)
+    if not admin and _is_staff(target):
+        raise HTTPException(status_code=403, detail="Учитель может удалять только учеников")
+
+    if "admin" in {r.name for r in target.roles} and await _count_active_admins(session, exclude_id=target.id) == 0:
+        raise HTTPException(status_code=400, detail="Нельзя удалить последнего супер-администратора")
+
+    # Считаем «следы» пользователя — из-за них возможно только блокирование
+    attempts = (await session.execute(
+        select(func.count()).select_from(TestAttempt).where(TestAttempt.student_id == target.id)
+    )).scalar_one()
+    authored_assignments = (await session.execute(
+        select(func.count()).select_from(Assignment).where(Assignment.assigned_by == target.id)
+    )).scalar_one()
+    targeted_assignments = (await session.execute(
+        select(func.count()).select_from(Assignment).where(Assignment.student_id == target.id)
+    )).scalar_one()
+    owned_groups = (await session.execute(
+        select(func.count()).select_from(Group).where(Group.teacher_id == target.id)
+    )).scalar_one()
+
+    # В любом случае снимаем членство в группах
+    await session.execute(delete(group_students).where(group_students.c.student_id == target.id))
+
+    if attempts or authored_assignments or targeted_assignments or owned_groups:
+        target.is_active = False
+        await session.commit()
+        return {
+            "message": "У пользователя есть история — аккаунт заблокирован, а не удалён",
+            "deleted": False,
+            "is_active": False,
+        }
+
+    # Безопасное полное удаление
+    await session.execute(delete(user_roles).where(user_roles.c.user_id == target.id))
+    await session.execute(delete(User).where(User.id == target.id))
+    await session.commit()
+    return {"message": "Пользователь удалён", "deleted": True, "is_active": False}

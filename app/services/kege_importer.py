@@ -1,4 +1,5 @@
 import logging
+import uuid
 from typing import Any, Dict, List, Optional
 import httpx
 from sqlalchemy import select
@@ -46,35 +47,44 @@ async def fetch_kim_data(kim_number: int) -> List[Dict[str, Any]]:
             logger.error(f"Ошибка статуса API при запросе КИМ №{kim_number}: {e}")
             raise KEGEImportError(f"Вариант №{kim_number} не найден или недоступен (код {e.response.status_code}).")
         except httpx.RequestError as e:
-            logger.error(f"Сетевая ошибка при запросе КИМ №{kim_number}: {e}")
-            raise KEGEImportError(f"Ошибка сети при обращении к сервису: {str(e)}")
+            logger.error(f"Сетевая ошибка при запросе КИМ №{kim_number}: {e!r}")
+            detail = str(e) or type(e).__name__
+            raise KEGEImportError(f"Ошибка сети при обращении к сервису kompege.ru: {detail}")
 
 
-async def import_kim_to_db(kim_number: int, session: AsyncSession) -> TestTemplate:
+async def import_kim_to_db(
+    kim_number: int,
+    session: AsyncSession,
+    author_id: Optional[uuid.UUID] = None,
+) -> TestTemplate:
     """
-    1. Запрашивает данные о КИМ через API.
-    2. Сохраняет/обновляет задачи и их файлы в БД.
-    3. Создает шаблон варианта и привязывает к нему задачи с сохранением порядка (1..27).
+    1. Проверяет, не был ли вариант импортирован ранее (без обращения к сети).
+    2. Запрашивает данные о КИМ через API.
+    3. Сохраняет/обновляет задачи и их файлы в БД.
+    4. Создает шаблон варианта и привязывает к нему задачи с сохранением порядка (1..27).
     """
-    # 1. Получаем список задач из внешнего API
-    raw_tasks = await fetch_kim_data(kim_number)
-    
-    if not raw_tasks:
-        raise KEGEImportError(f"Вариант №{kim_number} не содержит задач.")
-
-    # 2. Проверяем, не был ли данный КИМ импортирован ранее
+    # 1. Проверяем, не был ли данный КИМ импортирован ранее.
+    #    Делаем это ДО сетевого запроса, чтобы повторный ввод номера
+    #    не зависел от доступности kompege.ru.
     stmt = select(TestTemplate).where(TestTemplate.external_kim == kim_number)
     result = await session.execute(stmt)
     existing_template = result.scalars().first()
-    
+
     if existing_template:
         logger.info(f"КИМ №{kim_number} уже был импортирован ранее (ID шаблона: {existing_template.id}).")
         return existing_template
+
+    # 2. Получаем список задач из внешнего API
+    raw_tasks = await fetch_kim_data(kim_number)
+
+    if not raw_tasks:
+        raise KEGEImportError(f"Вариант №{kim_number} не содержит задач.")
 
     # 3. Создаем новый шаблон варианта
     new_template = TestTemplate(
         external_kim=kim_number,
         title=f"Вариант КИМ №{kim_number}",
+        author_id=author_id,
         is_public=True
     )
     session.add(new_template)

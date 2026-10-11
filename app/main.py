@@ -1,4 +1,8 @@
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, HTTPException
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.database import get_db
 from app.api.files import router as files_router
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
@@ -6,8 +10,7 @@ from app.api.groups import router as groups_router
 from app.api.assignments import router as assignments_router
 from app.api.attempts import router as attempts_router
 from app.api.analytics import router as analytics_router
-
-app = FastAPI()
+from app.api.tasks import router as tasks_router
 
 app = FastAPI(title="KEGE Platform API", version="1.0.0")
 
@@ -18,10 +21,21 @@ app.include_router(groups_router)
 app.include_router(assignments_router)
 app.include_router(attempts_router)
 app.include_router(analytics_router)
+app.include_router(tasks_router)
 
 
 @app.get("/")
 async def root():
     return {"message": "Welcome to KEGE Platform API!"}
+
+
+@app.get("/health", tags=["Service"])
+async def health(session: AsyncSession = Depends(get_db)):
+    """Проверка работоспособности сервиса и доступности БД."""
+    try:
+        await session.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="База данных недоступна")
+    return {"status": "ok"}
 
 

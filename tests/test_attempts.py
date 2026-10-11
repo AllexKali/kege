@@ -1,0 +1,109 @@
+"""Тесты прохождения тестов: /api/v1/attempts/*"""
+from datetime import datetime, timedelta
+
+
+async def _start(client, headers, assignment_id):
+    resp = await client.post("/api/v1/attempts/start", json={"assignment_id": assignment_id}, headers=headers)
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+async def test_start_attempt_returns_tasks_without_answers(client, student_headers, enrolled_assignment):
+    data = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    assert data["attempt_id"]
+    tasks = data["tasks"]
+    assert len(tasks) == 2
+    # Задачи идут по порядку
+    assert [t["order"] for t in tasks] == [1, 2]
+    # Правильных ответов в ответе быть не должно
+    for t in tasks:
+        assert "key" not in t
+        assert "answer" not in t
+    # Файл первого задания подгружен (selectinload)
+    assert tasks[0]["files"][0]["name"] == "a.ods"
+
+
+async def test_start_attempt_unknown_assignment(client, student_headers):
+    resp = await client.post("/api/v1/attempts/start", json={"assignment_id": 999999}, headers=student_headers)
+    assert resp.status_code == 404
+
+
+async def test_start_attempt_after_deadline(client, teacher_headers, student_headers, enrolled_assignment):
+    # Создаём назначение с прошедшим дедлайном
+    resp = await client.post(
+        "/api/v1/assignments/",
+        json={
+            "test_template_id": enrolled_assignment["test_template_id"],
+            "group_id": enrolled_assignment["group_id"],
+            "deadline": (datetime.utcnow() - timedelta(days=1)).isoformat(),
+        },
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    expired_id = resp.json()["id"]
+
+    started = await client.post("/api/v1/attempts/start", json={"assignment_id": expired_id}, headers=student_headers)
+    assert started.status_code == 400
+
+
+async def test_submit_attempt_scores_correctly(client, student_headers, enrolled_assignment):
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+
+    # task[0] -> key "42" (правильно), task[1] -> key "ABC" (ответим неверно)
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    answers = [
+        {"task_id": t1, "user_answer": " 42 "},   # пробелы обрезаются
+        {"task_id": t2, "user_answer": "wrong"},
+    ]
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit", json={"answers": answers}, headers=student_headers
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["correct_answers"] == 1
+    assert body["total_tasks"] == 2
+    assert body["score"] == 1.0
+
+
+async def test_submit_twice_fails(client, student_headers, enrolled_assignment):
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+
+    payload = {"answers": [{"task_id": t1, "user_answer": "42"}]}
+    first = await client.post(f"/api/v1/attempts/{attempt_id}/submit", json=payload, headers=student_headers)
+    assert first.status_code == 200
+
+    second = await client.post(f"/api/v1/attempts/{attempt_id}/submit", json=payload, headers=student_headers)
+    assert second.status_code == 400
+
+
+async def test_submit_foreign_attempt_forbidden(client, student_headers, make_user, auth_headers, enrolled_assignment):
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+
+    u, p = await make_user("intruder", "intruderpass", "student")
+    intruder_headers = await auth_headers(u, p)
+
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": []},
+        headers=intruder_headers,
+    )
+    assert resp.status_code == 403
+
+
+async def test_submit_ignores_foreign_tasks(client, student_headers, enrolled_assignment):
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+
+    import uuid
+    answers = [
+        {"task_id": str(uuid.uuid4()), "user_answer": "42"},  # не из этого варианта
+    ]
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit", json={"answers": answers}, headers=student_headers
+    )
+    assert resp.status_code == 200
+    assert resp.json()["correct_answers"] == 0
