@@ -153,6 +153,8 @@ class Assignment(Base):
     max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Показывать ли ученику правильные ответы после сдачи
     show_answers: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # Режим прохождения: "trainer" (проверка после каждого задания) или "exam" (ответы в конце)
+    mode: Mapped[str] = mapped_column(String(16), default="exam", server_default="exam", nullable=False)
 
 
 class TestAttempt(Base):
@@ -177,6 +179,10 @@ class StudentAnswer(Base):
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     user_answer: Mapped[str] = mapped_column(String(255), nullable=False)
     is_correct: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    # Итог проверки: "correct" / "partial" (для заданий 26/27) / "incorrect"
+    status: Mapped[str] = mapped_column(String(16), default="incorrect", server_default="incorrect", nullable=False)
+    # Начисленные баллы (0/1/2) — учитывают частичные ответы
+    points: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
     answered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     attempt: Mapped[TestAttempt] = relationship(TestAttempt, back_populates="answers")

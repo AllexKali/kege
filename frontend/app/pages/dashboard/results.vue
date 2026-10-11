@@ -1,0 +1,303 @@
+<script setup lang="ts">
+import type { TableColumn } from '@nuxt/ui'
+import type { AttemptDetail, AttemptSummary } from '~/types/api'
+
+definePageMeta({ title: 'Мои результаты', roles: ['student'] })
+
+const attemptsApi = useAttemptsApi()
+const toast = useToast()
+
+const attempts = ref<AttemptSummary[]>([])
+const loading = ref(false)
+const errorMessage = ref('')
+
+const columns: TableColumn<AttemptSummary>[] = [
+  { id: 'variant', accessorKey: 'variant_title', header: 'Вариант' },
+  { id: 'mode', header: 'Режим' },
+  { id: 'status', accessorKey: 'is_finished', header: 'Статус' },
+  { id: 'score', accessorKey: 'score', header: 'Балл' },
+  { id: 'started', accessorKey: 'started_at', header: 'Начата' },
+  { id: 'finished', accessorKey: 'finished_at', header: 'Завершена' },
+  { id: 'actions', header: '' }
+]
+
+const finished = computed(() => attempts.value.filter(item => item.is_finished))
+const bestScore = computed(() => {
+  const scores = attempts.value
+    .filter(item => item.is_finished && item.score != null)
+    .map(item => item.score as number)
+  return scores.length ? Math.max(...scores) : null
+})
+
+async function load() {
+  loading.value = true
+  errorMessage.value = ''
+  try {
+    attempts.value = await attemptsApi.list()
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить результаты')
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
+
+const reviewOpen = ref(false)
+const reviewLoading = ref(false)
+const review = ref<AttemptDetail | null>(null)
+const reviewTarget = ref<AttemptSummary | null>(null)
+
+async function openReview(attempt: AttemptSummary) {
+  reviewTarget.value = attempt
+  review.value = null
+  reviewOpen.value = true
+  reviewLoading.value = true
+  try {
+    review.value = await attemptsApi.detail(attempt.attempt_id)
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось загрузить разбор',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+    reviewOpen.value = false
+  } finally {
+    reviewLoading.value = false
+  }
+}
+
+function variantLabel(attempt: AttemptSummary): string {
+  return attempt.variant_title ?? `Вариант #${attempt.test_template_id}`
+}
+
+function scoreLabel(attempt: AttemptSummary): string {
+  const score = attempt.score ?? 0
+  if (attempt.max_score != null) {
+    return `${score} / ${attempt.max_score}`
+  }
+  return String(score)
+}
+</script>
+
+<template>
+  <div class="space-y-6">
+    <div>
+      <h1 class="text-xl font-semibold text-highlighted">
+        Мои результаты
+      </h1>
+      <p class="text-sm text-muted">
+        История попыток, баллы и разбор ответов.
+      </p>
+    </div>
+
+    <UAlert
+      v-if="errorMessage"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      :description="errorMessage"
+    />
+
+    <div
+      v-if="loading"
+      class="flex items-center justify-center py-16"
+    >
+      <UIcon
+        name="i-lucide-loader-circle"
+        class="size-7 animate-spin text-muted"
+      />
+    </div>
+
+    <template v-else>
+      <div class="grid gap-4 sm:grid-cols-3">
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ attempts.length }}
+          </p>
+          <p class="text-sm text-muted">
+            Всего попыток
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-success">
+            {{ finished.length }}
+          </p>
+          <p class="text-sm text-muted">
+            Сдано работ
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ bestScore ?? '—' }}
+          </p>
+          <p class="text-sm text-muted">
+            Лучший балл
+          </p>
+        </UCard>
+      </div>
+
+      <div
+        v-if="!attempts.length"
+        class="rounded-xl border border-dashed border-default p-10 text-center"
+      >
+        <UIcon
+          name="i-lucide-trophy"
+          class="size-10 text-muted mx-auto mb-3"
+        />
+        <p class="font-medium text-highlighted">
+          Результатов пока нет
+        </p>
+        <p class="text-sm text-muted mt-1">
+          Пройдите назначенное задание — результат появится здесь.
+        </p>
+        <UButton
+          class="mt-4"
+          label="К моим заданиям"
+          icon="i-lucide-clipboard-list"
+          color="primary"
+          to="/dashboard/assignments"
+        />
+      </div>
+
+      <UCard
+        v-else
+        :ui="{ body: 'p-0 sm:p-0' }"
+      >
+        <UTable
+          :data="attempts"
+          :columns="columns"
+        >
+          <template #variant-cell="{ row }">
+            <div class="min-w-0">
+              <p class="font-medium text-highlighted truncate">
+                {{ variantLabel(row.original) }}
+              </p>
+              <p class="text-xs text-muted font-mono">
+                #{{ row.original.test_template_id }}
+              </p>
+            </div>
+          </template>
+
+          <template #mode-cell="{ row }">
+            <UBadge
+              v-if="row.original.mode"
+              :label="row.original.mode === 'trainer' ? 'Тренажёр' : 'Проверочная'"
+              :icon="row.original.mode === 'trainer' ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
+              :color="row.original.mode === 'trainer' ? 'primary' : 'neutral'"
+              variant="subtle"
+            />
+            <span
+              v-else
+              class="text-muted"
+            >—</span>
+          </template>
+
+          <template #status-cell="{ row }">
+            <UBadge
+              :label="row.original.is_finished ? 'Сдано' : 'В процессе'"
+              :color="row.original.is_finished ? 'success' : 'warning'"
+              variant="subtle"
+            />
+          </template>
+
+          <template #score-cell="{ row }">
+            <span class="font-mono text-toned">{{ scoreLabel(row.original) }}</span>
+          </template>
+
+          <template #started-cell="{ row }">
+            <span class="text-sm text-toned">{{ formatDateTime(row.original.started_at) }}</span>
+          </template>
+
+          <template #finished-cell="{ row }">
+            <span class="text-sm text-toned">{{ formatDateTime(row.original.finished_at) }}</span>
+          </template>
+
+          <template #actions-cell="{ row }">
+            <div class="flex justify-end gap-1">
+              <UButton
+                label="Разбор"
+                icon="i-lucide-search"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                @click="openReview(row.original)"
+              />
+              <UButton
+                v-if="!row.original.is_finished && row.original.assignment_id != null"
+                label="Продолжить"
+                icon="i-lucide-play"
+                color="primary"
+                variant="ghost"
+                size="sm"
+                :to="`/dashboard/assignments/${row.original.assignment_id}`"
+              />
+            </div>
+          </template>
+        </UTable>
+      </UCard>
+    </template>
+
+    <UModal
+      v-model:open="reviewOpen"
+      :title="reviewTarget ? `Разбор: ${variantLabel(reviewTarget)}` : 'Разбор попытки'"
+      :description="reviewTarget && reviewTarget.mode === 'trainer'
+        ? 'Режим тренажёра: ответы сохраняются по одному заданию.'
+        : 'Проверочная работа: итоговая проверка после сдачи.'"
+      :ui="{ content: 'max-w-3xl' }"
+    >
+      <template #body>
+        <div
+          v-if="reviewLoading"
+          class="flex items-center justify-center py-10"
+        >
+          <UIcon
+            name="i-lucide-loader-circle"
+            class="size-6 animate-spin text-muted"
+          />
+        </div>
+
+        <div
+          v-else-if="review"
+          class="space-y-4"
+        >
+          <div class="flex flex-wrap items-center gap-6">
+            <div>
+              <p class="text-2xl font-semibold text-highlighted">
+                {{ review.score ?? 0 }}<span class="text-muted text-lg">/{{ review.max_score ?? review.total_tasks }}</span>
+              </p>
+              <p class="text-xs text-muted">
+                баллов
+              </p>
+            </div>
+            <div>
+              <p class="text-2xl font-semibold text-success">
+                {{ review.correct_answers }}
+              </p>
+              <p class="text-xs text-muted">
+                верно
+              </p>
+            </div>
+            <div>
+              <p class="text-2xl font-semibold text-warning">
+                {{ review.partial_answers ?? 0 }}
+              </p>
+              <p class="text-xs text-muted">
+                частично
+              </p>
+            </div>
+          </div>
+
+          <p
+            v-if="!review.answers_revealed"
+            class="text-sm text-muted"
+          >
+            Правильные ответы скрыл преподаватель. Видно, где задание решено верно, частично или неверно.
+          </p>
+
+          <AttemptReview :detail="review" />
+        </div>
+      </template>
+    </UModal>
+  </div>
+</template>

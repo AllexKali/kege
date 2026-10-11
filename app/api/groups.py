@@ -132,10 +132,11 @@ async def get_group_details(
     user_roles = [role.name for role in current_user.roles]
     is_owner = group.teacher_id == current_user.id
     is_admin = "admin" in user_roles
-    is_member = any(student.id == current_user.id for student in group.students)
 
-    if not (is_owner or is_admin or is_member):
-        raise HTTPException(status_code=403, detail="Нет доступа к этой группе")
+    # Состав группы доступен только преподавателю-владельцу и администратору.
+    # Ученики видят лишь названия своих групп (GET /groups/), без списка участников.
+    if not (is_owner or is_admin):
+        raise HTTPException(status_code=403, detail="Состав группы доступен только преподавателю группы")
 
     return group
 

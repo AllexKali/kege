@@ -1,0 +1,42 @@
+import type { NavigationMenuItem } from '@nuxt/ui'
+
+/**
+ * Пункты меню сайдбара, зависящие от роли текущего пользователя.
+ * Возвращает два блока: основной список и нижний (профиль).
+ */
+export function useDashboardNav() {
+  const auth = useAuth()
+
+  const items = computed<NavigationMenuItem[][]>(() => {
+    const main: NavigationMenuItem[] = [
+      { label: 'Обзор', icon: 'i-lucide-layout-dashboard', to: '/dashboard' }
+    ]
+
+    if (auth.isTeacher.value) {
+      main.push(
+        { label: 'Группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
+        { label: 'Варианты (КИМ)', icon: 'i-lucide-file-stack', to: '/dashboard/variants' },
+        { label: 'Назначения', icon: 'i-lucide-calendar-clock', to: '/dashboard/assignments' },
+        { label: 'Ученики', icon: 'i-lucide-user-search', to: '/dashboard/students' },
+        { label: 'Аналитика', icon: 'i-lucide-chart-column', to: '/dashboard/analytics' }
+      )
+      if (auth.isAdmin.value) {
+        main.push({ label: 'Пользователи', icon: 'i-lucide-shield-check', to: '/dashboard/users' })
+      }
+    } else {
+      main.push(
+        { label: 'Мои группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
+        { label: 'Задания', icon: 'i-lucide-list-checks', to: '/dashboard/assignments' },
+        { label: 'Мои результаты', icon: 'i-lucide-trophy', to: '/dashboard/results' }
+      )
+    }
+
+    const footer: NavigationMenuItem[] = [
+      { label: 'Профиль', icon: 'i-lucide-user-cog', to: '/dashboard/profile' }
+    ]
+
+    return [main, footer]
+  })
+
+  return { items }
+}

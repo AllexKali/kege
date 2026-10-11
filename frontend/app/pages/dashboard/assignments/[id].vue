@@ -1,0 +1,765 @@
+<script setup lang="ts">
+import type {
+  AnswerStatus,
+  AssignmentResponse,
+  AttemptDetail,
+  AttemptResult,
+  AttemptSummary,
+  AttemptTask,
+  StartedAttempt
+} from '~/types/api'
+
+definePageMeta({ title: 'Прохождение задания' })
+
+const route = useRoute()
+const auth = useAuth()
+const api = useAssignmentsApi()
+const attemptsApi = useAttemptsApi()
+const toast = useToast()
+
+const assignmentId = computed(() => Number(route.params.id))
+const isStudent = computed(() => !auth.isTeacher.value)
+
+const assignment = ref<AssignmentResponse | null>(null)
+const myAttempts = ref<AttemptSummary[]>([])
+const loading = ref(false)
+const errorMessage = ref('')
+
+const attempt = ref<StartedAttempt | null>(null)
+const answers = ref<Record<string, string>>({})
+const statuses = ref<Record<string, AnswerStatus>>({})
+const correctKeys = ref<Record<string, string>>({})
+const activeIndex = ref(0)
+const attemptScore = ref(0)
+const starting = ref(false)
+const submitting = ref(false)
+const checking = ref(false)
+const result = ref<AttemptResult | null>(null)
+const review = ref<AttemptDetail | null>(null)
+const confirmSubmitOpen = ref(false)
+
+const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer')
+const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
+const activeTask = computed<AttemptTask | null>(() => tasks.value[activeIndex.value] ?? null)
+const activeReview = computed(() => review.value?.tasks[activeIndex.value] ?? null)
+const answeredCount = computed(
+  () => tasks.value.filter(task => (answers.value[task.task_id] ?? '').trim() !== '').length
+)
+
+interface PaletteItem {
+  taskId: string
+  label: number
+  status: AnswerStatus | null
+  answered: boolean
+}
+
+const palette = computed<PaletteItem[]>(() => {
+  if (review.value) {
+    return review.value.tasks.map(task => ({
+      taskId: task.task_id,
+      label: task.order,
+      status: task.status,
+      answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
+    }))
+  }
+  return tasks.value.map(task => ({
+    taskId: task.task_id,
+    label: task.order,
+    status: statuses.value[task.task_id] ?? null,
+    answered: (answers.value[task.task_id] ?? '').trim() !== ''
+  }))
+})
+
+interface StatusMeta {
+  label: string
+  color: 'success' | 'warning' | 'error' | 'neutral'
+  icon: string
+}
+
+function statusMeta(status: AnswerStatus | null | undefined): StatusMeta {
+  switch (status) {
+    case 'correct':
+      return { label: 'Верно', color: 'success', icon: 'i-lucide-check' }
+    case 'partial':
+      return { label: 'Частично верно', color: 'warning', icon: 'i-lucide-minus' }
+    case 'incorrect':
+      return { label: 'Неверно', color: 'error', icon: 'i-lucide-x' }
+    default:
+      return { label: 'Нет ответа', color: 'neutral', icon: 'i-lucide-circle' }
+  }
+}
+
+function paletteColor(item: PaletteItem): 'primary' | 'success' | 'warning' | 'error' | 'neutral' {
+  if (item.status === 'correct') {
+    return 'success'
+  }
+  if (item.status === 'partial') {
+    return 'warning'
+  }
+  if (item.status === 'incorrect') {
+    return 'error'
+  }
+  if (!isTrainer.value && item.answered) {
+    return 'primary'
+  }
+  return 'neutral'
+}
+
+async function load() {
+  if (!Number.isFinite(assignmentId.value)) {
+    errorMessage.value = 'Некорректный идентификатор задания'
+    return
+  }
+  loading.value = true
+  errorMessage.value = ''
+  try {
+    assignment.value = await api.get(assignmentId.value)
+    if (isStudent.value) {
+      myAttempts.value = await attemptsApi.list()
+    }
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить задание')
+  } finally {
+    loading.value = false
+  }
+}
+
+function resetRun() {
+  attempt.value = null
+  answers.value = {}
+  statuses.value = {}
+  correctKeys.value = {}
+  activeIndex.value = 0
+  attemptScore.value = 0
+  result.value = null
+  review.value = null
+}
+
+onMounted(load)
+watch(assignmentId, () => {
+  resetRun()
+  load()
+})
+
+const attemptsUsed = computed(
+  () => myAttempts.value.filter(item => item.assignment_id === assignmentId.value).length
+)
+
+interface RunStatus {
+  label: string
+  color: 'success' | 'warning' | 'error' | 'neutral'
+  canStart: boolean
+}
+
+const status = computed<RunStatus>(() => {
+  const a = assignment.value
+  if (!a) {
+    return { label: '', color: 'neutral', canStart: false }
+  }
+  const now = Date.now()
+  const start = parseUtc(a.start_time)?.getTime()
+  const deadline = parseUtc(a.deadline)?.getTime()
+  if (start && now < start) {
+    return { label: 'Ещё не открыто', color: 'warning', canStart: false }
+  }
+  if (deadline && now > deadline) {
+    return { label: 'Срок истёк', color: 'error', canStart: false }
+  }
+  if (a.max_attempts != null && attemptsUsed.value >= a.max_attempts) {
+    return { label: 'Попытки исчерпаны', color: 'neutral', canStart: false }
+  }
+  return { label: 'Доступно', color: 'success', canStart: true }
+})
+
+function setAnswer(taskId: string, value: string | number): void {
+  answers.value[taskId] = String(value ?? '')
+}
+
+function answerOf(taskId: string): string {
+  return answers.value[taskId] ?? ''
+}
+
+function selectTask(index: number): void {
+  activeIndex.value = index
+}
+
+function step(delta: number): void {
+  const next = activeIndex.value + delta
+  if (next >= 0 && next < palette.value.length) {
+    activeIndex.value = next
+  }
+}
+
+async function start() {
+  if (!assignment.value) {
+    return
+  }
+  starting.value = true
+  errorMessage.value = ''
+  try {
+    const started = await attemptsApi.start(assignment.value.id)
+    resetRun()
+    attempt.value = started
+    const initial: Record<string, string> = {}
+    for (const task of started.tasks) {
+      initial[task.task_id] = ''
+    }
+    answers.value = initial
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось начать прохождение',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    starting.value = false
+  }
+}
+
+async function checkActive() {
+  const task = activeTask.value
+  if (!attempt.value || !task) {
+    return
+  }
+  checking.value = true
+  try {
+    const res = await attemptsApi.check(
+      attempt.value.attempt_id,
+      task.task_id,
+      answerOf(task.task_id)
+    )
+    statuses.value[task.task_id] = res.status
+    attemptScore.value = res.attempt_score
+    if (res.correct_key != null) {
+      correctKeys.value[task.task_id] = res.correct_key
+    }
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось проверить ответ',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    checking.value = false
+  }
+}
+
+async function submit() {
+  if (!attempt.value) {
+    return
+  }
+  confirmSubmitOpen.value = false
+  submitting.value = true
+  try {
+    const payload = attempt.value.tasks
+      .filter(task => answerOf(task.task_id).trim() !== '')
+      .map(task => ({ task_id: task.task_id, user_answer: answerOf(task.task_id) }))
+    const res = await attemptsApi.submit(attempt.value.attempt_id, payload)
+    result.value = res
+    attempt.value = null
+    if (isStudent.value) {
+      myAttempts.value = await attemptsApi.list()
+    }
+    try {
+      review.value = await attemptsApi.detail(res.attempt_id)
+      for (const task of review.value.tasks) {
+        if (task.status) {
+          statuses.value[task.task_id] = task.status
+        }
+        if (task.key != null) {
+          correctKeys.value[task.task_id] = task.key
+        }
+      }
+    } catch {
+      review.value = null
+    }
+    toast.add({ title: res.message, color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось сдать работу',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    submitting.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="space-y-6">
+    <div class="flex items-center gap-3">
+      <UButton
+        to="/dashboard/assignments"
+        icon="i-lucide-arrow-left"
+        color="neutral"
+        variant="ghost"
+        aria-label="Назад к заданиям"
+      />
+      <div class="min-w-0 flex-1">
+        <h1 class="text-xl font-semibold text-highlighted truncate">
+          {{ assignment ? (assignment.variant_title ?? `Вариант #${assignment.test_template_id}`) : 'Задание' }}
+        </h1>
+        <p class="text-sm text-muted">
+          {{ isStudent ? 'Прохождение назначенного варианта.' : 'Карточка назначения.' }}
+        </p>
+      </div>
+      <UBadge
+        v-if="assignment"
+        :label="isTrainer ? 'Тренажёр' : 'Проверочная'"
+        :icon="isTrainer ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
+        :color="isTrainer ? 'primary' : 'neutral'"
+        variant="subtle"
+      />
+    </div>
+
+    <UAlert
+      v-if="errorMessage"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      :description="errorMessage"
+    />
+
+    <div
+      v-if="loading"
+      class="flex items-center justify-center py-16"
+    >
+      <UIcon
+        name="i-lucide-loader-circle"
+        class="size-7 animate-spin text-muted"
+      />
+    </div>
+
+    <template v-else-if="assignment">
+      <!-- Прохождение (тренажёр / проверочная) -->
+      <UCard v-if="attempt">
+        <template #header>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <UBadge
+                :label="isTrainer ? 'Тренажёр' : 'Проверочная'"
+                :icon="isTrainer ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
+                color="primary"
+                variant="subtle"
+              />
+              <span class="text-sm text-muted">
+                Отвечено: {{ answeredCount }} из {{ tasks.length }}
+              </span>
+            </div>
+            <span
+              v-if="isTrainer"
+              class="text-sm text-toned"
+            >
+              Баллов: <span class="font-semibold text-highlighted">{{ attemptScore }}</span>
+            </span>
+          </div>
+        </template>
+
+        <!-- Палитра номеров заданий -->
+        <div class="flex flex-wrap gap-2">
+          <UButton
+            v-for="(item, index) in palette"
+            :key="index"
+            :label="String(item.label)"
+            :color="paletteColor(item)"
+            :variant="index === activeIndex ? 'solid' : 'subtle'"
+            size="sm"
+            :aria-label="`Задание ${item.label}`"
+            @click="selectTask(index)"
+          />
+        </div>
+
+        <!-- Текущее задание -->
+        <div
+          v-if="activeTask"
+          class="mt-6 space-y-4 border-t border-default pt-6"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <UBadge
+              :label="`Задание ${activeTask.order}`"
+              color="neutral"
+              variant="subtle"
+            />
+            <UBadge
+              v-if="isTrainer && statuses[activeTask.task_id]"
+              :label="statusMeta(statuses[activeTask.task_id]).label"
+              :color="statusMeta(statuses[activeTask.task_id]).color"
+              :icon="statusMeta(statuses[activeTask.task_id]).icon"
+              variant="subtle"
+            />
+            <span
+              v-if="isTrainer && (correctKeys[activeTask.task_id] ?? '') !== ''"
+              class="text-sm text-muted"
+            >
+              Правильный ответ: <span class="font-mono text-success">{{ correctKeys[activeTask.task_id] }}</span>
+            </span>
+          </div>
+
+          <!-- eslint-disable vue/no-v-html -->
+          <div
+            class="text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+            v-html="sanitizeHtml(activeTask.text)"
+          />
+          <!-- eslint-enable vue/no-v-html -->
+
+          <div
+            v-if="activeTask.files.length"
+            class="flex flex-wrap gap-2"
+          >
+            <a
+              v-for="file in activeTask.files"
+              :key="file.id"
+              :href="fileDownloadUrl(file.id)"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm text-toned hover:bg-elevated/60 transition-colors"
+            >
+              <UIcon
+                :name="isImageFile(file.name) ? 'i-lucide-image' : 'i-lucide-file'"
+                class="size-4 text-muted"
+              />
+              <span class="max-w-56 truncate">{{ file.name }}</span>
+            </a>
+          </div>
+
+          <div class="flex flex-wrap items-end gap-3">
+            <UInput
+              :model-value="answerOf(activeTask.task_id)"
+              placeholder="Введите ответ"
+              icon="i-lucide-pencil-line"
+              autocomplete="off"
+              class="w-full max-w-md"
+              @update:model-value="setAnswer(activeTask.task_id, $event)"
+            />
+            <UButton
+              v-if="isTrainer"
+              label="Ответить"
+              icon="i-lucide-check-check"
+              color="primary"
+              :loading="checking"
+              @click="checkActive"
+            />
+          </div>
+
+          <UAlert
+            v-if="isTrainer && statuses[activeTask.task_id]"
+            :color="statusMeta(statuses[activeTask.task_id]).color"
+            variant="subtle"
+            :icon="statusMeta(statuses[activeTask.task_id]).icon"
+            :description="statuses[activeTask.task_id] === 'correct'
+              ? 'Верно! Можно перейти к следующему заданию.'
+              : statuses[activeTask.task_id] === 'partial'
+                ? 'Частично верно: зачтена только часть ответа. Можно попробовать ещё раз.'
+                : 'Неверно. Можно исправить ответ и ответить снова.'"
+          />
+        </div>
+
+        <template #footer>
+          <div class="flex flex-wrap items-center justify-between gap-3">
+            <div class="flex gap-2">
+              <UButton
+                icon="i-lucide-chevron-left"
+                color="neutral"
+                variant="ghost"
+                :disabled="activeIndex === 0"
+                aria-label="Предыдущее задание"
+                @click="step(-1)"
+              />
+              <UButton
+                icon="i-lucide-chevron-right"
+                color="neutral"
+                variant="ghost"
+                :disabled="activeIndex >= palette.length - 1"
+                aria-label="Следующее задание"
+                @click="step(1)"
+              />
+            </div>
+            <UButton
+              :label="isTrainer ? 'Завершить тренировку' : 'Отправить ответы'"
+              :icon="isTrainer ? 'i-lucide-flag' : 'i-lucide-send'"
+              color="primary"
+              :loading="submitting"
+              @click="confirmSubmitOpen = true"
+            />
+          </div>
+        </template>
+      </UCard>
+
+      <!-- Итоги -->
+      <template v-else-if="result">
+        <UCard>
+          <template #header>
+            <div class="flex items-center gap-2">
+              <UIcon
+                name="i-lucide-circle-check-big"
+                class="size-5 text-success"
+              />
+              <h2 class="font-semibold text-highlighted">
+                {{ isTrainer ? 'Тренировка завершена' : 'Работа сдана' }}
+              </h2>
+            </div>
+          </template>
+
+          <div class="flex flex-wrap items-center gap-8">
+            <div>
+              <p class="text-3xl font-semibold text-highlighted">
+                {{ result.score ?? result.correct_answers }}<span class="text-muted text-xl">/{{ result.max_score ?? result.total_tasks }}</span>
+              </p>
+              <p class="text-sm text-muted">
+                баллов
+              </p>
+            </div>
+            <div>
+              <p class="text-3xl font-semibold text-success">
+                {{ result.correct_answers }}
+              </p>
+              <p class="text-sm text-muted">
+                верно
+              </p>
+            </div>
+            <div>
+              <p class="text-3xl font-semibold text-warning">
+                {{ result.partial_answers ?? 0 }}
+              </p>
+              <p class="text-sm text-muted">
+                частично
+              </p>
+            </div>
+            <div>
+              <p class="text-3xl font-semibold text-muted">
+                {{ result.total_tasks - result.correct_answers - (result.partial_answers ?? 0) }}
+              </p>
+              <p class="text-sm text-muted">
+                неверно / без ответа
+              </p>
+            </div>
+          </div>
+
+          <p
+            v-if="!assignment.show_answers"
+            class="mt-4 text-sm text-muted"
+          >
+            Правильные ответы скрыл преподаватель. Видно, где задание решено верно, частично или неверно.
+          </p>
+        </UCard>
+
+        <UCard>
+          <template #header>
+            <h2 class="font-semibold text-highlighted">
+              Разбор заданий
+            </h2>
+          </template>
+
+          <div class="flex flex-wrap gap-2">
+            <UButton
+              v-for="(item, index) in palette"
+              :key="index"
+              :label="String(item.label)"
+              :color="paletteColor(item)"
+              :variant="index === activeIndex ? 'solid' : 'subtle'"
+              size="sm"
+              @click="selectTask(index)"
+            />
+          </div>
+
+          <div
+            v-if="activeReview"
+            class="mt-6 space-y-4"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <UBadge
+                :label="`Задание ${activeReview.order}`"
+                color="primary"
+                variant="subtle"
+              />
+              <UBadge
+                :label="statusMeta(activeReview.status).label"
+                :color="statusMeta(activeReview.status).color"
+                :icon="statusMeta(activeReview.status).icon"
+                variant="subtle"
+              />
+              <UBadge
+                v-if="activeReview.max_points > 1"
+                :label="`${activeReview.points ?? 0} из ${activeReview.max_points} баллов`"
+                color="neutral"
+                variant="subtle"
+              />
+            </div>
+
+            <!-- eslint-disable vue/no-v-html -->
+            <div
+              class="text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+              v-html="sanitizeHtml(activeReview.text)"
+            />
+            <!-- eslint-enable vue/no-v-html -->
+
+            <div
+              v-if="activeReview.files.length"
+              class="flex flex-wrap gap-2"
+            >
+              <a
+                v-for="file in activeReview.files"
+                :key="file.id"
+                :href="fileDownloadUrl(file.id)"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="inline-flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm text-toned hover:bg-elevated/60 transition-colors"
+              >
+                <UIcon
+                  :name="isImageFile(file.name) ? 'i-lucide-image' : 'i-lucide-file'"
+                  class="size-4 text-muted"
+                />
+                <span class="max-w-56 truncate">{{ file.name }}</span>
+              </a>
+            </div>
+
+            <div class="grid gap-2 text-sm sm:grid-cols-2">
+              <p class="text-muted">
+                Ваш ответ:
+                <span class="font-mono text-highlighted">{{ activeReview.user_answer || '—' }}</span>
+              </p>
+              <p
+                v-if="activeReview.key != null"
+                class="text-muted"
+              >
+                Правильный:
+                <span class="font-mono text-highlighted">{{ activeReview.key }}</span>
+              </p>
+            </div>
+          </div>
+        </UCard>
+
+        <div class="flex justify-end">
+          <UButton
+            label="Вернуться к заданиям"
+            icon="i-lucide-arrow-left"
+            color="neutral"
+            variant="subtle"
+            to="/dashboard/assignments"
+          />
+        </div>
+      </template>
+
+      <!-- Сведения о назначении / старт -->
+      <template v-else>
+        <UCard>
+          <div class="flex flex-wrap items-center gap-2 mb-4">
+            <UBadge
+              :label="status.label"
+              :color="status.color"
+              variant="subtle"
+            />
+            <UBadge
+              :label="isTrainer ? 'Тренажёр' : 'Проверочная'"
+              :icon="isTrainer ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
+              color="primary"
+              variant="subtle"
+            />
+            <UBadge
+              :label="assignment.group_id != null
+                ? `Группа: ${assignment.group_name ?? assignment.group_id}`
+                : `Ученик: ${assignment.student_username ?? assignment.student_id}`"
+              :icon="assignment.group_id != null ? 'i-lucide-users-round' : 'i-lucide-user'"
+              color="neutral"
+              variant="subtle"
+            />
+          </div>
+
+          <div class="grid gap-3 text-sm sm:grid-cols-2">
+            <div class="flex items-center gap-2 text-toned">
+              <UIcon
+                name="i-lucide-calendar-clock"
+                class="size-4 text-muted shrink-0"
+              />
+              <span>Открытие: {{ formatDateTime(assignment.start_time) }}</span>
+            </div>
+            <div class="flex items-center gap-2 text-toned">
+              <UIcon
+                name="i-lucide-calendar-x"
+                class="size-4 text-muted shrink-0"
+              />
+              <span>Дедлайн: {{ formatDateTime(assignment.deadline) }}</span>
+            </div>
+            <div class="flex items-center gap-2 text-toned">
+              <UIcon
+                name="i-lucide-repeat"
+                class="size-4 text-muted shrink-0"
+              />
+              <span>
+                Попыток: {{ assignment.max_attempts ?? 'без ограничений' }}{{ isStudent ? '' : ' (выдано)' }}
+              </span>
+            </div>
+            <div class="flex items-center gap-2 text-toned">
+              <UIcon
+                :name="assignment.show_answers ? 'i-lucide-eye' : 'i-lucide-eye-off'"
+                class="size-4 text-muted shrink-0"
+              />
+              <span>{{ assignment.show_answers ? 'Ответы показываются' : 'Ответы скрыты' }}</span>
+            </div>
+          </div>
+
+          <template v-if="isStudent">
+            <div class="mt-4 pt-4 border-t border-default text-sm text-toned">
+              Использовано попыток: <span class="font-medium text-highlighted">{{ attemptsUsed }}</span>{{ assignment.max_attempts != null ? ` из ${assignment.max_attempts}` : '' }}
+            </div>
+          </template>
+
+          <template v-else>
+            <div class="mt-4 pt-4 border-t border-default">
+              <UButton
+                :to="`/dashboard/variants/${assignment.test_template_id}`"
+                label="Открыть вариант с ответами и решениями"
+                icon="i-lucide-file-search"
+                color="neutral"
+                variant="subtle"
+              />
+            </div>
+          </template>
+        </UCard>
+
+        <UCard v-if="isStudent">
+          <div class="flex flex-col items-center gap-4 py-6 text-center">
+            <UIcon
+              :name="isTrainer ? 'i-lucide-dumbbell' : 'i-lucide-play-circle'"
+              class="size-12 text-muted"
+            />
+            <div>
+              <p class="font-medium text-highlighted">
+                {{ status.canStart ? 'Готовы приступить?' : 'Прохождение недоступно' }}
+              </p>
+              <p class="text-sm text-muted mt-1">
+                {{ status.canStart
+                  ? (isTrainer
+                    ? 'Задания открываются по одному. После кнопки «Ответить» вы сразу увидите результат.'
+                    : 'Введите ответы на все задания, а затем нажмите «Отправить ответы».')
+                  : status.label }}
+              </p>
+            </div>
+            <UButton
+              label="Начать прохождение"
+              icon="i-lucide-play"
+              color="primary"
+              size="lg"
+              :loading="starting"
+              :disabled="!status.canStart"
+              @click="start"
+            />
+          </div>
+        </UCard>
+      </template>
+    </template>
+
+    <ConfirmModal
+      v-model:open="confirmSubmitOpen"
+      :title="isTrainer ? 'Завершить тренировку?' : 'Отправить ответы?'"
+      :description="isTrainer
+        ? 'За тренировку будет выставлен итоговый балл. После завершения изменить ответы нельзя.'
+        : 'После отправки изменить ответы нельзя. Пустые задания не принесут баллов.'"
+      :confirm-label="isTrainer ? 'Завершить' : 'Отправить ответы'"
+      confirm-color="primary"
+      :loading="submitting"
+      @confirm="submit"
+    />
+  </div>
+</template>

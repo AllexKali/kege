@@ -1,7 +1,9 @@
 from fastapi import Depends, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.api.files import router as files_router
 from app.api.auth import router as auth_router
@@ -13,6 +15,14 @@ from app.api.analytics import router as analytics_router
 from app.api.tasks import router as tasks_router
 
 app = FastAPI(title="KEGE Platform API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins_list,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 app.include_router(files_router)
 app.include_router(auth_router)

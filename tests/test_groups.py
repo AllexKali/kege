@@ -109,14 +109,21 @@ async def test_group_details_owner_sees_students(client, teacher_headers, studen
     assert all("password_hash" not in s for s in body["students"])
 
 
-async def test_group_details_member_can_view(client, teacher_headers, student_headers):
+async def test_group_details_member_forbidden(client, teacher_headers, student_headers):
+    """Ученик не должен видеть состав группы (только её название в списке своих групп)."""
     group_id = await create_group(client, teacher_headers, "Группа для ученика")
     lst = await client.get("/api/v1/groups/", headers=teacher_headers)
     code = lst.json()[0]["invite_code"]
     await client.post("/api/v1/groups/join", json={"invite_code": code}, headers=student_headers)
 
+    # Название группы ученик видит в своём списке...
+    mine = await client.get("/api/v1/groups/", headers=student_headers)
+    assert mine.status_code == 200
+    assert [g["name"] for g in mine.json()] == ["Группа для ученика"]
+
+    # ...но состав — нет.
     resp = await client.get(f"/api/v1/groups/{group_id}", headers=student_headers)
-    assert resp.status_code == 200
+    assert resp.status_code == 403
 
 
 async def test_group_details_foreign_teacher_forbidden(client, teacher_headers, teacher2_headers):

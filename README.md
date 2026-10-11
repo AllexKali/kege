@@ -8,21 +8,73 @@ Backend-платформа для проведения тренировочны�
 
 ---
 
-## Быстрый старт (Docker)
+## Запуск и остановка (dev)
 
-```bash
-# 1. Запустить БД и приложение
-docker-compose up -d
+Все команды выполняются из корня репозитория (`D:\py\kege`), в PowerShell.
 
-# 2. Инициализировать роли и администратора (один раз)
-docker-compose exec web python seed.py
+### Запуск всего для тестирования
 
-# 3. Документация API
-#    Swagger UI: http://localhost:8000/docs
-#    ReDoc:      http://localhost:8000/redoc
+```powershell
+# 1. Backend + БД (PostgreSQL) в Docker
+docker compose up -d
+docker compose ps            # убедиться, что kege_db и kege_web запущены (healthy)
+
+# 2. Роли и администратор (только при первом запуске / после сброса БД)
+docker compose exec -T web python seed.py
+
+# 3. Frontend (в отдельном терминале)
+cd frontend
+npm install                  # один раз
+npm run dev                  # http://localhost:3000
 ```
 
-Администратор по умолчанию: **admin / admin123** (смените после первого входа).
+Готово к тестированию: фронт — http://localhost:3000, Swagger — http://localhost:8000/docs,
+логин администратора — `admin` / `admin123`.
+
+### Остановка
+
+**Frontend** — в терминале, где запущен `npm run dev`, нажать `Ctrl+C`. Либо убить процесс по порту:
+
+```powershell
+Get-NetTCPConnection -LocalPort 3000 -State Listen -ErrorAction SilentlyContinue |
+  ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+```
+
+**Backend + БД** — три уровня «жёсткости»:
+
+```powershell
+docker compose stop        # просто остановить контейнеры. Данные БД сохраняются
+docker compose down        # остановить и удалить контейнеры/сеть. Том с данными сохраняется
+docker compose down -v     # УДАЛИТЬ контейнеры И том с данными БД (все данные пропадут)
+```
+
+Отдельные сервисы:
+
+```powershell
+docker compose stop web     # только backend
+docker compose stop db      # только БД
+docker compose start web db # поднять то, что останавливали
+```
+
+### Сброс БД с удалением данных
+
+```powershell
+docker compose down -v      # удаляет том kege_kege_pgdata со всеми данными
+docker compose up -d        # чистая БД; миграции alembic применяются автоматически при старте web
+docker compose exec -T web python seed.py   # заново создаёт роли и admin/admin123
+```
+
+> `down -v` удаляет только том этого проекта — `kege_kege_pgdata`.
+> Другой том в системе (`kompege_pgdata`) не затрагивается.
+
+### Полезное
+
+```powershell
+docker compose ps                          # статус контейнеров
+docker compose logs -f web                 # логи backend в реальном времени (Ctrl+C — выход)
+docker compose exec -T web python -m pytest -q   # прогнать тесты
+docker volume ls                           # список томов
+```
 
 ---
 
@@ -43,7 +95,7 @@ docker-compose exec web python seed.py
 | Users | `DELETE /api/v1/users/{id}` | teacher/admin | Удалить (если нет истории) или заблокировать пользователя |
 | Groups | `POST /api/v1/groups/` | teacher/admin | Создать группу |
 | Groups | `GET /api/v1/groups/` | авторизованные | Свои группы |
-| Groups | `GET /api/v1/groups/{id}` | участники | Детали группы со списком учеников |
+| Groups | `GET /api/v1/groups/{id}` | учитель-владелец/admin | Детали группы со списком учеников (ученики состав не видят) |
 | Groups | `PATCH /api/v1/groups/{id}` | teacher/admin | Переименовать группу |
 | Groups | `DELETE /api/v1/groups/{id}` | teacher/admin | Удалить группу (история попыток сохраняется) |
 | Groups | `POST /api/v1/groups/join` | авторизованные | Вступить по инвайт-коду |
@@ -54,20 +106,44 @@ docker-compose exec web python seed.py
 | Tasks | `GET /api/v1/tasks/variants/{id}` | teacher/admin | Предпросмотр варианта (задачи, ответы, файлы) |
 | Tasks | `DELETE /api/v1/tasks/variants/{id}` | автор/admin | Удалить вариант (`?force=true` — вместе с историей) |
 | Tasks | `PATCH /api/v1/tasks/{id}` | teacher/admin | Правка задачи: ключ, текст, решение, скрытие |
-| Assignments | `POST /api/v1/assignments/` | teacher/admin | Назначить вариант группе (`group_id`) **или** ученику (`student_id`); опции: `start_time`, `deadline`, `max_attempts`, `show_answers` |
+| Assignments | `POST /api/v1/assignments/` | teacher/admin | Назначить вариант группе (`group_id`) **или** ученику (`student_id`); опции: `mode` (`trainer`/`exam`), `start_time`, `deadline`, `max_attempts`, `show_answers` |
 | Assignments | `GET /api/v1/assignments/` | авторизованные | Свои назначения (ученик — групповые и персональные) |
 | Assignments | `GET /api/v1/assignments/{id}` | участники | Карточка назначения |
-| Assignments | `PATCH /api/v1/assignments/{id}` | автор/admin | Изменить `start_time`, `deadline`, `max_attempts`, `show_answers` |
+| Assignments | `PATCH /api/v1/assignments/{id}` | автор/admin | Изменить `mode`, `start_time`, `deadline`, `max_attempts`, `show_answers` |
 | Assignments | `DELETE /api/v1/assignments/{id}` | автор/admin | Отменить назначение (история попыток сохраняется) |
-| Attempts | `POST /api/v1/attempts/start` | авторизованные | Начать прохождение (проверяются время открытия, дедлайн, лимит попыток, членство) |
-| Attempts | `POST /api/v1/attempts/{id}/submit` | авторизованные | Отправить ответы |
-| Attempts | `GET /api/v1/attempts/` | авторизованные | История своих попыток |
-| Attempts | `GET /api/v1/attempts/{id}` | владелец (после сдачи) / teacher/admin | Разбор попытки; `answers_revealed` зависит от `show_answers` назначения |
-| Analytics | `GET /api/v1/analytics/assignments/{id}` | teacher/admin | Сводка по назначению |
+| Attempts | `POST /api/v1/attempts/start` | авторизованные | Начать прохождение (проверяются время открытия, дедлайн, лимит попыток, членство); в ответе — `mode` |
+| Attempts | `POST /api/v1/attempts/{id}/submit` | авторизованные | Отправить ответы (upsert); возвращает балл, число верных и частичных ответов, `max_score` |
+| Attempts | `POST /api/v1/attempts/{id}/check` | авторизованные | Проверить **одно** задание (только `mode: trainer`) и сразу сохранить ответ в статистику; поддержан частичный балл (задания 26/27) |
+| Attempts | `GET /api/v1/attempts/` | авторизованные | История своих попыток (название варианта, режим, балл и максимум) |
+| Attempts | `GET /api/v1/attempts/{id}` | владелец (после сдачи) / teacher/admin | Разбор попытки со статусами по заданиям; `answers_revealed` зависит от `show_answers` назначения |
+| Analytics | `GET /api/v1/analytics/assignments/{id}` | teacher/admin | Сводка по назначению: матрица «ученики × задания» со статусами, включая незавершённые тренировки |
 | Analytics | `GET /api/v1/analytics/students/{id}` | teacher/admin; ученик — себе | Успеваемость ученика |
 | Analytics | `GET /api/v1/analytics/groups/{id}/tasks-stats` | teacher/admin | Срез по номерам заданий |
 | Analytics | `GET /api/v1/analytics/attempts/{id}/details` | teacher/admin | Разбор попытки |
 | Files | `GET /api/v1/files/{file_id}` | авторизованные | Скачать файл задачи |
+
+---
+
+## Режимы прохождения и оценивание
+
+Режим задаётся у **назначения** (поле `mode`), а не у варианта, поэтому один и тот же
+вариант можно выдать и как тренировку, и как проверочную.
+
+| Режим | Как проходит ученик | Проверка |
+|-------|---------------------|----------|
+| `trainer` (тренажёр) | По одному заданию; кнопка «Ответить» проверяет задание сразу | `POST /attempts/{id}/check` — ответ сохраняется немедленно, учитель видит динамику (красный → зелёный); ученик может изменить ответ и ответить заново, засчитывается последний |
+| `exam` (проверочная) | Заполняет все ответы, затем «Отправить ответы» | `POST /attempts/{id}/submit` — итоговый балл и разметка «верно / частично / неверно». В режиме `exam` поштучная проверка `check` запрещена (защита от подглядывания) |
+
+**Баллы.** Обычные задания весят 1 первичный балл. Задания № 26 и № 27 ЕГЭ по
+информатике оцениваются в 2 балла, а ответ в них — два значения через пробел:
+если верно хотя бы одно — статус `partial` (1 балл), если оба — `correct` (2 балла).
+Логика вынесена в `app/core/grading.py`.
+
+Результаты:
+- ученик видит статус каждого задания (`correct`/`partial`/`incorrect`/нет ответа);
+- **правильный ответ** показывается только когда в назначении включён `show_answers`
+  (`answers_revealed: true`);
+- в режиме тренажёра верный ответ раскрывается сразу при `show_answers`.
 
 ---
 
@@ -98,6 +174,31 @@ docker-compose exec web python seed.py
 > Хранение изначального пароля в открытом виде (`users.initial_password`) — сознательный
 > компромисс ради требования «учитель передаёт ученику логин и пароль». Он обнуляется
 > при первой самостоятельной смене пароля.
+
+---
+
+## Frontend (Nuxt UI)
+
+Отдельное SPA-приложение в каталоге [`frontend/`](frontend/README.md) на
+**Nuxt 4 + Nuxt UI v4** (Tailwind CSS), авторизация по JWT в localStorage.
+
+```bash
+cd frontend
+npm install
+npm run dev      # http://localhost:3000
+```
+
+Backend должен быть запущен (например, `docker compose up -d`) — фронт обращается к
+`http://localhost:8000`. Базовый URL задаётся переменной `NUXT_PUBLIC_API_BASE`
+(см. `frontend/.env.example`).
+
+Для работы браузера с другого origin на backend включён CORS
+(`app/main.py`). Разрешённые источники настраиваются переменной окружения
+`CORS_ORIGINS` (список через запятую), по умолчанию — `localhost:3000/3001`.
+
+Реализовано: вход/выход, восстановление сессии, guard маршрутов и ролей,
+дашборд-лэйаут с меню по ролям, профиль со сменой пароля и заглушки разделов
+(группы, варианты, назначения, ученики, аналитика, пользователи, результаты).
 
 ---
 
@@ -136,4 +237,5 @@ app/
 ├── api/         # роутеры FastAPI
 └── main.py
 tests/           # pytest
+frontend/        # Nuxt 4 + Nuxt UI (SPA)
 ```

@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Dict
 import uuid
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,12 +8,14 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.api.deps import get_current_user, require_role
+from app.core.grading import task_max_points
 from app.models.models import (
     Assignment,
     Group,
     StudentAnswer,
     Task,
     TestAttempt,
+    TestTemplate,
     TestTemplateTask,
     User,
 )
@@ -45,6 +48,37 @@ async def get_assignment_analytics(
     if group and group.teacher_id != current_user.id:
         raise HTTPException(status_code=403, detail="Доступ запрещен")
 
+    # 2. Метаданные варианта: название, режим и список заданий по порядку.
+    template = (
+        await session.execute(
+            select(TestTemplate).where(TestTemplate.id == assignment.test_template_id)
+        )
+    ).scalar_one_or_none()
+
+    task_rows = (
+        await session.execute(
+            select(Task, TestTemplateTask.order)
+            .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+            .where(TestTemplateTask.test_template_id == assignment.test_template_id)
+            .order_by(TestTemplateTask.order)
+        )
+    ).all()
+
+    tasks_meta = [
+        {
+            "order": order,
+            "number": task.number,
+            "max_points": task_max_points(task.number, task.key),
+        }
+        for task, order in task_rows
+    ]
+    max_score = sum(item["max_points"] for item in tasks_meta)
+
+    # Одной задаче может соответствовать несколько позиций в варианте — держим список.
+    orders_by_task: Dict[uuid.UUID, list[int]] = {}
+    for task, order in task_rows:
+        orders_by_task.setdefault(task.id, []).append(order)
+
     # 2. Получаем все попытки по этому назначению вместе с логинами учеников
     attempts_with_users_stmt = (
         select(TestAttempt, User.username)
@@ -54,6 +88,19 @@ async def get_assignment_analytics(
     res = await session.execute(attempts_with_users_stmt)
     rows = res.all()
 
+    # Ответы по всем попыткам одним запросом — чтобы показать динамику по заданиям,
+    # включая незавершённые тренировки (статус меняется в реальном времени).
+    attempt_ids = [attempt.id for attempt, _ in rows]
+    answers_by_attempt: Dict[uuid.UUID, Dict[uuid.UUID, StudentAnswer]] = {}
+    if attempt_ids:
+        answer_rows = (
+            await session.execute(
+                select(StudentAnswer).where(StudentAnswer.attempt_id.in_(attempt_ids))
+            )
+        ).scalars().all()
+        for answer in answer_rows:
+            answers_by_attempt.setdefault(answer.attempt_id, {})[answer.task_id] = answer
+
     results = []
     for attempt, username in rows:
         # Считаем время выполнения в минутах, если попытка завершена
@@ -61,6 +108,14 @@ async def get_assignment_analytics(
         if attempt.finished_at and attempt.started_at:
             delta = attempt.finished_at - attempt.started_at
             execution_time_minutes = round(delta.total_seconds() / 60, 1)
+
+        answers = answers_by_attempt.get(attempt.id, {})
+        statuses = {}
+        for task_id, orders in orders_by_task.items():
+            answer = answers.get(task_id)
+            if answer is not None and answer.status is not None:
+                for order in orders:
+                    statuses[str(order)] = answer.status
 
         results.append({
             "attempt_id": attempt.id,
@@ -70,14 +125,19 @@ async def get_assignment_analytics(
             "started_at": attempt.started_at,
             "finished_at": attempt.finished_at,
             "is_finished": attempt.finished_at is not None,
-            "execution_time_minutes": execution_time_minutes
+            "execution_time_minutes": execution_time_minutes,
+            "statuses": statuses,
         })
 
     return {
         "assignment_id": assignment_id,
         "test_template_id": assignment.test_template_id,
+        "variant_title": template.title if template is not None else None,
+        "mode": assignment.mode,
         "group_id": assignment.group_id,
         "deadline": assignment.deadline,
+        "max_score": max_score,
+        "tasks": tasks_meta,
         "submissions_count": len(results),
         "submissions": results
     }
@@ -239,6 +299,8 @@ async def get_attempt_details(
             "user_answer": ans.user_answer,
             "correct_answer": task.key,
             "is_correct": ans.is_correct,
+            "status": ans.status,
+            "points": ans.points,
             "answered_at": ans.answered_at
         })
 

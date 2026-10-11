@@ -1,0 +1,44 @@
+import type {
+  AttemptDetail,
+  AttemptResult,
+  AttemptSubmitItem,
+  AttemptSummary,
+  CheckAnswerResult,
+  StartedAttempt
+} from '~/types/api'
+
+/**
+ * Методы прохождения тестов (backend: /api/v1/attempts).
+ */
+export function useAttemptsApi() {
+  const { request } = useApi()
+
+  return {
+    /** История попыток текущего пользователя (новые сверху). */
+    list: () => request<AttemptSummary[]>('/api/v1/attempts/'),
+
+    /** Начать попытку по назначению. Возвращает задания без правильных ответов. */
+    start: (assignmentId: number) =>
+      request<StartedAttempt>('/api/v1/attempts/start', {
+        method: 'POST',
+        body: { assignment_id: assignmentId }
+      }),
+
+    /** Сдать ответы и получить результат автоматической проверки. */
+    submit: (attemptId: string, answers: AttemptSubmitItem[]) =>
+      request<AttemptResult>(`/api/v1/attempts/${attemptId}/submit`, {
+        method: 'POST',
+        body: { answers }
+      }),
+
+    /** Режим тренажёра: проверить одно задание и сразу сохранить ответ в статистику. */
+    check: (attemptId: string, taskId: string, userAnswer: string) =>
+      request<CheckAnswerResult>(`/api/v1/attempts/${attemptId}/check`, {
+        method: 'POST',
+        body: { task_id: taskId, user_answer: userAnswer }
+      }),
+
+    /** Подробный разбор попытки (правильные ответы — если разрешено). */
+    detail: (attemptId: string) => request<AttemptDetail>(`/api/v1/attempts/${attemptId}`)
+  }
+}

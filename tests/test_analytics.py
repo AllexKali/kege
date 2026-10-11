@@ -46,10 +46,19 @@ async def test_assignment_analytics(client, student_headers, teacher_headers, en
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["submissions_count"] == 1
+    # Метаданные варианта для матрицы «ученики × задания».
+    assert body["mode"] == "exam"
+    assert body["max_score"] == 2
+    assert body["variant_title"]
+    assert [t["order"] for t in body["tasks"]] == [1, 2]
+    assert all(t["max_points"] == 1 for t in body["tasks"])
+
     sub = body["submissions"][0]
     assert sub["username"] == "student"
     assert sub["score"] == 2.0
     assert sub["is_finished"] is True
+    # Оба задания решены верно — статусы доступны учителю по позициям.
+    assert sub["statuses"] == {"1": "correct", "2": "correct"}
 
 
 async def test_student_analytics(client, student_headers, teacher_headers, enrolled_assignment):

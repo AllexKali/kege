@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import List, Optional
+from typing import Dict, List, Literal, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, or_
@@ -26,6 +26,10 @@ class AssignmentCreate(BaseModel):
     deadline: Optional[datetime] = Field(None, description="Срок выполнения (дедлайн)")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
+    mode: Literal["trainer", "exam"] = Field(
+        "exam",
+        description="Режим прохождения: trainer — проверка после каждого задания, exam — сдача ответов в конце",
+    )
 
     @model_validator(mode="after")
     def _exactly_one_target(self):
@@ -43,23 +47,79 @@ class AssignmentUpdate(BaseModel):
     deadline: Optional[datetime] = Field(None, description="Срок выполнения")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено")
     show_answers: Optional[bool] = Field(None, description="Показывать ли правильные ответы")
+    mode: Optional[Literal["trainer", "exam"]] = Field(None, description="Режим прохождения")
 
 
 class AssignmentResponse(BaseModel):
     id: int
     test_template_id: int
+    variant_title: Optional[str] = None
     group_id: Optional[int]
+    group_name: Optional[str] = None
     student_id: Optional[uuid.UUID]
+    student_username: Optional[str] = None
     assigned_by: uuid.UUID
     start_time: Optional[datetime]
     deadline: Optional[datetime]
     max_attempts: Optional[int]
     show_answers: bool
+    mode: str
     created_at: Optional[datetime] = None
 
-    class Config:
-        from_attributes = True
 
+async def _serialize_assignments(
+    session: AsyncSession, assignments: List[Assignment]
+) -> List[AssignmentResponse]:
+    """Дополняет назначения названием варианта и целью (группа/ученик)."""
+    if not assignments:
+        return []
+
+    template_ids = {a.test_template_id for a in assignments}
+    group_ids = {a.group_id for a in assignments if a.group_id is not None}
+    student_ids = {a.student_id for a in assignments if a.student_id is not None}
+
+    title_map: Dict[int, str] = {}
+    template_rows = await session.execute(
+        select(TestTemplate.id, TestTemplate.title).where(TestTemplate.id.in_(template_ids))
+    )
+    for tid, title in template_rows.all():
+        title_map[tid] = title
+
+    group_map: Dict[int, str] = {}
+    if group_ids:
+        group_rows = await session.execute(
+            select(Group.id, Group.name).where(Group.id.in_(group_ids))
+        )
+        for gid, name in group_rows.all():
+            group_map[gid] = name
+
+    user_map: Dict[uuid.UUID, str] = {}
+    if student_ids:
+        user_rows = await session.execute(
+            select(User.id, User.username).where(User.id.in_(student_ids))
+        )
+        for uid, username in user_rows.all():
+            user_map[uid] = username
+
+    return [
+        AssignmentResponse(
+            id=a.id,
+            test_template_id=a.test_template_id,
+            variant_title=title_map.get(a.test_template_id),
+            group_id=a.group_id,
+            group_name=group_map.get(a.group_id) if a.group_id is not None else None,
+            student_id=a.student_id,
+            student_username=user_map.get(a.student_id) if a.student_id is not None else None,
+            assigned_by=a.assigned_by,
+            start_time=a.start_time,
+            deadline=a.deadline,
+            max_attempts=a.max_attempts,
+            show_answers=a.show_answers,
+            mode=a.mode,
+            created_at=getattr(a, "created_at", None),
+        )
+        for a in assignments
+    ]
 
 
 # --- Эндпоинты ---
@@ -123,13 +183,14 @@ async def create_assignment(
         deadline=assignment_in.deadline,
         max_attempts=assignment_in.max_attempts,
         show_answers=assignment_in.show_answers,
+        mode=assignment_in.mode,
     )
 
     session.add(new_assignment)
     await session.commit()
     await session.refresh(new_assignment)
 
-    return new_assignment
+    return (await _serialize_assignments(session, [new_assignment]))[0]
 
 
 @router.get("/", response_model=List[AssignmentResponse])
@@ -157,7 +218,7 @@ async def get_assignments(
 
     result = await session.execute(stmt)
     assignments = result.scalars().all()
-    return assignments
+    return await _serialize_assignments(session, list(assignments))
 
 
 @router.get("/{assignment_id}", response_model=AssignmentResponse)
@@ -198,7 +259,7 @@ async def get_assignment(
         if not (member_of_group or is_target_student):
             raise HTTPException(status_code=403, detail="Нет доступа к этому назначению")
 
-    return assignment
+    return (await _serialize_assignments(session, [assignment]))[0]
 
 
 def _assert_can_manage(assignment: Assignment, current_user: User) -> None:
@@ -232,13 +293,15 @@ async def update_assignment(
         assignment.max_attempts = data.max_attempts
     if "show_answers" in data.model_fields_set and data.show_answers is not None:
         assignment.show_answers = data.show_answers
+    if "mode" in fields and data.mode is not None:
+        assignment.mode = data.mode
 
     if assignment.start_time and assignment.deadline and assignment.start_time >= assignment.deadline:
         raise HTTPException(status_code=400, detail="Время открытия должно быть раньше дедлайна")
 
     await session.commit()
     await session.refresh(assignment)
-    return assignment
+    return (await _serialize_assignments(session, [assignment]))[0]
 
 
 @router.delete("/{assignment_id}")

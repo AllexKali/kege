@@ -1,0 +1,377 @@
+<script setup lang="ts">
+import type {
+  AssignmentCreate,
+  AssignmentMode,
+  AssignmentResponse,
+  AssignmentUpdate,
+  GroupResponse,
+  StudentCredentials,
+  VariantResponse
+} from '~/types/api'
+
+/**
+ * Модалка назначения варианта (создание) или изменения настроек (редактирование).
+ *
+ * При создании: выбор варианта + ровно одной цели (группа ИЛИ ученик).
+ * Всегда: время открытия, дедлайн, лимит попыток, показ правильных ответов.
+ */
+const open = defineModel<boolean>('open', { default: false })
+
+const props = defineProps<{ assignment?: AssignmentResponse | null }>()
+const emit = defineEmits<{ saved: [AssignmentResponse] }>()
+
+const assignmentsApi = useAssignmentsApi()
+const variantsApi = useVariantsApi()
+const groupsApi = useGroupsApi()
+const usersApi = useUsersApi()
+const toast = useToast()
+
+const isEdit = computed(() => Boolean(props.assignment))
+
+const variants = ref<VariantResponse[]>([])
+const groups = ref<GroupResponse[]>([])
+const students = ref<StudentCredentials[]>([])
+const metaLoading = ref(false)
+
+const variantId = ref<number | undefined>(undefined)
+const targetType = ref<'group' | 'student'>('group')
+const groupId = ref<number | undefined>(undefined)
+const studentId = ref<string | undefined>(undefined)
+
+const startTime = ref('')
+const deadline = ref('')
+const limitAttempts = ref(false)
+const maxAttempts = ref(1)
+const showAnswers = ref(true)
+const mode = ref<AssignmentMode>('exam')
+
+const loading = ref(false)
+const errorMessage = ref('')
+
+const variantItems = computed(() => variants.value.map(v => ({
+  label: v.external_kim ? `${v.title} (КИМ ${v.external_kim})` : v.title,
+  value: v.id
+})))
+
+const groupItems = computed(() => groups.value.map(g => ({ label: g.name, value: g.id })))
+const studentItems = computed(() => students.value.map(s => ({ label: s.username, value: s.id })))
+
+const targetLabel = computed(() => {
+  const a = props.assignment
+  if (!a) {
+    return ''
+  }
+  return a.group_id != null ? `Группа: ${a.group_name ?? a.group_id}` : `Ученик: ${a.student_username ?? a.student_id}`
+})
+
+async function loadMeta() {
+  metaLoading.value = true
+  try {
+    const [variantList, groupList, credentials] = await Promise.all([
+      variantsApi.list(),
+      groupsApi.list(),
+      usersApi.credentials()
+    ])
+    variants.value = variantList
+    groups.value = groupList
+    students.value = credentials.items
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить данные')
+  } finally {
+    metaLoading.value = false
+  }
+}
+
+watch(open, (value) => {
+  if (!value) {
+    return
+  }
+  errorMessage.value = ''
+  const a = props.assignment ?? null
+  if (a) {
+    variantId.value = a.test_template_id
+    targetType.value = a.group_id != null ? 'group' : 'student'
+    groupId.value = a.group_id ?? undefined
+    studentId.value = a.student_id ?? undefined
+    startTime.value = utcToLocalInput(a.start_time)
+    deadline.value = utcToLocalInput(a.deadline)
+    limitAttempts.value = a.max_attempts != null
+    maxAttempts.value = a.max_attempts ?? 1
+    showAnswers.value = a.show_answers
+    mode.value = a.mode
+  } else {
+    variantId.value = undefined
+    targetType.value = 'group'
+    groupId.value = undefined
+    studentId.value = undefined
+    startTime.value = ''
+    deadline.value = ''
+    limitAttempts.value = false
+    maxAttempts.value = 1
+    showAnswers.value = true
+    mode.value = 'exam'
+    loadMeta()
+  }
+})
+
+function validate(startIso: string | null, deadlineIso: string | null): string | null {
+  if (!isEdit.value) {
+    if (variantId.value == null) {
+      return 'Выберите вариант'
+    }
+    if (targetType.value === 'group' && groupId.value == null) {
+      return 'Выберите группу'
+    }
+    if (targetType.value === 'student' && !studentId.value) {
+      return 'Выберите ученика'
+    }
+    if (!groups.value.length && !students.value.length) {
+      return 'Сначала создайте группу или ученика'
+    }
+  }
+  if (startIso && deadlineIso && startIso >= deadlineIso) {
+    return 'Время открытия должно быть раньше дедлайна'
+  }
+  return null
+}
+
+async function save() {
+  errorMessage.value = ''
+  const a = props.assignment ?? null
+  const startIso = localInputToUtc(startTime.value)
+  const deadlineIso = localInputToUtc(deadline.value)
+
+  const validationError = validate(startIso, deadlineIso)
+  if (validationError) {
+    errorMessage.value = validationError
+    return
+  }
+
+  loading.value = true
+  try {
+    let result: AssignmentResponse
+    if (a) {
+      const body: AssignmentUpdate = {
+        start_time: startIso,
+        deadline: deadlineIso,
+        max_attempts: limitAttempts.value ? maxAttempts.value : null,
+        show_answers: showAnswers.value,
+        mode: mode.value
+      }
+      result = await assignmentsApi.update(a.id, body)
+    } else {
+      const body: AssignmentCreate = {
+        test_template_id: variantId.value as number,
+        start_time: startIso,
+        deadline: deadlineIso,
+        max_attempts: limitAttempts.value ? maxAttempts.value : null,
+        show_answers: showAnswers.value,
+        mode: mode.value
+      }
+      if (targetType.value === 'group') {
+        body.group_id = groupId.value
+      } else {
+        body.student_id = studentId.value
+      }
+      result = await assignmentsApi.create(body)
+    }
+    toast.add({
+      title: a ? 'Настройки сохранены' : 'Вариант назначен',
+      color: 'success'
+    })
+    emit('saved', result)
+    open.value = false
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось сохранить назначение')
+  } finally {
+    loading.value = false
+  }
+}
+</script>
+
+<template>
+  <UModal
+    v-model:open="open"
+    :title="isEdit ? 'Настройки назначения' : 'Назначить вариант'"
+    :description="isEdit
+      ? 'Измените сроки, лимит попыток и правила показа ответов.'
+      : 'Выберите вариант, кому его назначить, и настройте сроки.'"
+    :ui="{ content: 'sm:max-w-lg' }"
+  >
+    <template #body>
+      <div class="space-y-4">
+        <UAlert
+          v-if="errorMessage"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :description="errorMessage"
+        />
+
+        <template v-if="isEdit">
+          <div class="rounded-lg border border-default bg-elevated/40 p-3 text-sm">
+            <p class="font-medium text-highlighted">
+              {{ props.assignment?.variant_title ?? 'Вариант' }}
+            </p>
+            <p class="text-muted mt-1">
+              {{ targetLabel }}
+            </p>
+          </div>
+          <p class="text-xs text-muted">
+            Вариант и цель назначения изменить нельзя — создайте новое назначение.
+          </p>
+        </template>
+
+        <template v-else>
+          <UFormField
+            label="Вариант (КИМ)"
+            name="variant"
+            required
+          >
+            <USelect
+              v-model="variantId"
+              :items="variantItems"
+              :loading="metaLoading"
+              placeholder="Выберите вариант"
+              icon="i-lucide-file-stack"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField label="Кому назначить">
+            <div class="flex gap-2">
+              <UButton
+                label="Группе"
+                icon="i-lucide-users-round"
+                :color="targetType === 'group' ? 'primary' : 'neutral'"
+                :variant="targetType === 'group' ? 'solid' : 'outline'"
+                @click="targetType = 'group'"
+              />
+              <UButton
+                label="Ученику"
+                icon="i-lucide-user"
+                :color="targetType === 'student' ? 'primary' : 'neutral'"
+                :variant="targetType === 'student' ? 'solid' : 'outline'"
+                @click="targetType = 'student'"
+              />
+            </div>
+          </UFormField>
+
+          <UFormField
+            v-if="targetType === 'group'"
+            label="Группа"
+            name="group"
+            required
+          >
+            <USelect
+              v-model="groupId"
+              :items="groupItems"
+              :loading="metaLoading"
+              placeholder="Выберите группу"
+              icon="i-lucide-users-round"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField
+            v-else
+            label="Ученик"
+            name="student"
+            required
+          >
+            <USelect
+              v-model="studentId"
+              :items="studentItems"
+              :loading="metaLoading"
+              placeholder="Выберите ученика"
+              icon="i-lucide-user"
+              class="w-full"
+            />
+          </UFormField>
+        </template>
+
+        <UFormField label="Режим прохождения">
+          <div class="flex flex-wrap gap-2">
+            <UButton
+              label="Тренажёр"
+              icon="i-lucide-dumbbell"
+              :color="mode === 'trainer' ? 'primary' : 'neutral'"
+              :variant="mode === 'trainer' ? 'solid' : 'outline'"
+              @click="mode = 'trainer'"
+            />
+            <UButton
+              label="Проверочная"
+              icon="i-lucide-clipboard-check"
+              :color="mode === 'exam' ? 'primary' : 'neutral'"
+              :variant="mode === 'exam' ? 'solid' : 'outline'"
+              @click="mode = 'exam'"
+            />
+          </div>
+          <p class="mt-2 text-xs text-muted">
+            {{ mode === 'trainer'
+              ? 'Ученик проверяет каждое задание сразу (кнопка «Ответить») и видит результат.'
+              : 'Ученик вводит все ответы и узнаёт баллы после кнопки «Отправить ответы».' }}
+          </p>
+        </UFormField>
+
+        <div class="grid gap-4 sm:grid-cols-2">
+          <UFormField label="Открыть с">
+            <UInput
+              v-model="startTime"
+              type="datetime-local"
+              icon="i-lucide-calendar-clock"
+              class="w-full"
+            />
+          </UFormField>
+          <UFormField label="Дедлайн">
+            <UInput
+              v-model="deadline"
+              type="datetime-local"
+              icon="i-lucide-calendar-x"
+              class="w-full"
+            />
+          </UFormField>
+        </div>
+
+        <div class="space-y-3 rounded-lg border border-default p-4">
+          <USwitch
+            v-model="limitAttempts"
+            label="Ограничить число попыток"
+            description="Если выключено — ученик может проходить вариант неограниченно."
+          />
+          <UInputNumber
+            v-if="limitAttempts"
+            v-model="maxAttempts"
+            :min="1"
+            :max="100"
+            class="w-32"
+          />
+        </div>
+
+        <USwitch
+          v-model="showAnswers"
+          label="Показывать правильные ответы"
+          description="Ученик увидит верные ответы и разбор после сдачи."
+        />
+      </div>
+    </template>
+
+    <template #footer>
+      <div class="flex items-center justify-end gap-2 w-full">
+        <UButton
+          label="Отмена"
+          color="neutral"
+          variant="ghost"
+          @click="open = false"
+        />
+        <UButton
+          :label="isEdit ? 'Сохранить' : 'Назначить'"
+          :icon="isEdit ? 'i-lucide-check' : 'i-lucide-send'"
+          color="primary"
+          :loading="loading"
+          @click="save"
+        />
+      </div>
+    </template>
+  </UModal>
+</template>

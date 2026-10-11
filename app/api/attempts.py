@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.api.deps import get_current_user
+from app.core.grading import grade_answer, task_max_points
 from app.models.models import (
     Assignment,
     StudentAnswer,
@@ -36,7 +37,70 @@ class SubmitAttemptRequest(BaseModel):
     answers: List[SubmitAnswerItem]
 
 
+class CheckAnswerRequest(BaseModel):
+    task_id: uuid.UUID
+    user_answer: str = ""
+
+
+# --- Вспомогательные функции ---
+
+async def _load_attempt(session: AsyncSession, attempt_id: uuid.UUID) -> TestAttempt:
+    attempt = (
+        await session.execute(select(TestAttempt).where(TestAttempt.id == attempt_id))
+    ).scalar_one_or_none()
+    if not attempt:
+        raise HTTPException(status_code=404, detail="Попытка не найдена")
+    return attempt
+
+
+async def _variant_tasks(session: AsyncSession, template_id: int) -> Dict[uuid.UUID, Task]:
+    """Все задачи варианта: {task_id: Task} (нужны номер и ключ для проверки)."""
+    rows = (
+        await session.execute(
+            select(Task)
+            .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+            .where(TestTemplateTask.test_template_id == template_id)
+        )
+    ).scalars().all()
+    return {task.id: task for task in rows}
+
+
+async def _attempt_score(session: AsyncSession, attempt_id: uuid.UUID) -> float:
+    total = (
+        await session.execute(
+            select(func.coalesce(func.sum(StudentAnswer.points), 0.0)).where(
+                StudentAnswer.attempt_id == attempt_id
+            )
+        )
+    ).scalar_one()
+    return float(total)
+
+
+async def _template_max_score(session: AsyncSession, template_id: int) -> float:
+    """Максимальный балл за вариант (учитывает каждую позицию, включая повторы)."""
+    rows = (
+        await session.execute(
+            select(Task)
+            .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+            .where(TestTemplateTask.test_template_id == template_id)
+        )
+    ).scalars().all()
+    return float(sum(task_max_points(task.number, task.key) for task in rows))
+
+
+def _apply_answer(answer: StudentAnswer, task: Task, user_answer: str) -> tuple[str, float]:
+    """Проверяет ответ и записывает результат в строку StudentAnswer."""
+    status, points = grade_answer(task.number, task.key, user_answer)
+    answer.user_answer = user_answer
+    answer.is_correct = status == "correct"
+    answer.status = status
+    answer.points = points
+    answer.answered_at = datetime.utcnow()
+    return status, points
+
+
 # --- Эндпоинты ---
+
 
 @router.post("/start", status_code=status.HTTP_201_CREATED)
 async def start_test_attempt(
@@ -138,6 +202,9 @@ async def start_test_attempt(
 
     return {
         "attempt_id": new_attempt.id,
+        "assignment_id": assignment.id,
+        "test_template_id": assignment.test_template_id,
+        "mode": assignment.mode,
         "started_at": new_attempt.started_at,
         "tasks": tasks_for_student
     }
@@ -153,12 +220,7 @@ async def submit_test_attempt(
     """Отправка ответов, автоматическая проверка и завершение попытки"""
     
     # 1. Ищем попытку
-    attempt_stmt = select(TestAttempt).where(TestAttempt.id == attempt_id)
-    attempt_res = await session.execute(attempt_stmt)
-    attempt = attempt_res.scalar_one_or_none()
-
-    if not attempt:
-        raise HTTPException(status_code=404, detail="Попытка не найдена")
+    attempt = await _load_attempt(session, attempt_id)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
@@ -166,56 +228,133 @@ async def submit_test_attempt(
     if attempt.finished_at:
         raise HTTPException(status_code=400, detail="Эта попытка уже завершена и сдана")
 
-    # 2. Получаем все правильные ответы для задач этого варианта
-    tasks_in_test_stmt = (
-        select(Task.id, Task.key)
-        .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
-        .where(TestTemplateTask.test_template_id == attempt.test_template_id)
-    )
-    tasks_res = await session.execute(tasks_in_test_stmt)
-    correct_answers_map = {row.id: row.key for row in tasks_res.all()}
+    # 2. Задачи варианта (нужны ключ и номер для проверки, в т.ч. частичной)
+    tasks = await _variant_tasks(session, attempt.test_template_id)
 
-    # 3. Обрабатываем каждый ответ ученика
-    correct_count = 0
-    total_tasks = len(correct_answers_map)
-    student_answers_to_save = []
+    # 3. Уже сохранённые ответы (тренажёр мог сохранить часть ответов раньше)
+    existing_rows = (
+        await session.execute(
+            select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
+        )
+    ).scalars().all()
+    answers_by_task = {row.task_id: row for row in existing_rows}
 
+    # 4. Обрабатываем каждый присланный ответ (обновляем или создаём)
     for ans in data.answers:
-        if ans.task_id not in correct_answers_map:
+        task = tasks.get(ans.task_id)
+        if task is None:
             continue  # Пропускаем чужие/несуществующие задачи
-        
-        correct_answer = correct_answers_map[ans.task_id]
-        # Простая проверка на точное совпадение строки (можно сделать с trim / lowercase по необходимости)
-        is_correct = (ans.user_answer.strip().lower() == correct_answer.strip().lower())
 
-        if is_correct:
-            correct_count += 1
-
-        student_answers_to_save.append(
-            StudentAnswer(
+        row = answers_by_task.get(ans.task_id)
+        if row is None:
+            row = StudentAnswer(
                 attempt_id=attempt.id,
                 task_id=ans.task_id,
                 user_answer=ans.user_answer,
-                is_correct=is_correct
+                is_correct=False,
+                status="incorrect",
+                points=0.0,
             )
-        )
+            session.add(row)
+            answers_by_task[ans.task_id] = row
 
-    # 4. Сохраняем ответы и закрываем попытку
-    session.add_all(student_answers_to_save)
-    
+        _apply_answer(row, task, ans.user_answer)
+
+    # 5. Итоговый балл — сумма баллов за все сохранённые ответы
+    await session.flush()
+    attempt.score = await _attempt_score(session, attempt.id)
     attempt.finished_at = datetime.utcnow()
-    # Простая оценка: количество правильных ответов (или можно пересчитывать в первичные/тестовые баллы ЕГЭ позже)
-    attempt.score = float(correct_count)
 
     await session.commit()
+    await session.refresh(attempt)
+
+    statuses = [row.status for row in answers_by_task.values()]
+    max_score = sum(task_max_points(task.number, task.key) for task in tasks.values())
 
     return {
         "message": "Тест успешно сдан",
         "attempt_id": attempt.id,
-        "correct_answers": correct_count,
-        "total_tasks": total_tasks,
+        "correct_answers": statuses.count("correct"),
+        "partial_answers": statuses.count("partial"),
+        "total_tasks": len(tasks),
         "score": attempt.score,
+        "max_score": max_score,
         "finished_at": attempt.finished_at
+    }
+
+
+@router.post("/{attempt_id}/check")
+async def check_task_answer(
+    attempt_id: uuid.UUID,
+    data: CheckAnswerRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Проверка одного задания в режиме тренажёра.
+
+    Ответ сохраняется в статистику сразу после проверки: учитель видит динамику
+    решения учеником заданий (красный → зелёный). Ученик может менять ответ и
+    отвечать заново — засчитывается последний вариант.
+    """
+    attempt = await _load_attempt(session, attempt_id)
+
+    if attempt.student_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Это чужая попытка")
+
+    if attempt.finished_at:
+        raise HTTPException(status_code=400, detail="Эта попытка уже завершена")
+
+    assignment = None
+    if attempt.assignment_id is not None:
+        assignment = (
+            await session.execute(select(Assignment).where(Assignment.id == attempt.assignment_id))
+        ).scalar_one_or_none()
+
+    if assignment is None or assignment.mode != "trainer":
+        raise HTTPException(
+            status_code=400,
+            detail="Проверка по одному заданию доступна только в режиме тренажёра",
+        )
+
+    tasks = await _variant_tasks(session, attempt.test_template_id)
+    task = tasks.get(data.task_id)
+    if task is None:
+        raise HTTPException(status_code=404, detail="Задание не относится к этому варианту")
+
+    row = (
+        await session.execute(
+            select(StudentAnswer).where(
+                StudentAnswer.attempt_id == attempt.id,
+                StudentAnswer.task_id == data.task_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if row is None:
+        row = StudentAnswer(
+            attempt_id=attempt.id,
+            task_id=data.task_id,
+            user_answer=data.user_answer,
+            is_correct=False,
+            status="incorrect",
+            points=0.0,
+        )
+        session.add(row)
+
+    status, points = _apply_answer(row, task, data.user_answer)
+
+    await session.flush()
+    attempt.score = await _attempt_score(session, attempt.id)
+    await session.commit()
+
+    return {
+        "task_id": task.id,
+        "status": status,
+        "is_correct": status == "correct",
+        "points": points,
+        "max_points": task_max_points(task.number, task.key),
+        "correct_key": task.key if assignment.show_answers else None,
+        "attempt_score": attempt.score,
     }
 
 
@@ -226,8 +365,11 @@ class AttemptSummary(BaseModel):
     attempt_id: uuid.UUID
     assignment_id: Optional[int]
     test_template_id: int
+    variant_title: Optional[str] = None
+    mode: Optional[str] = None
     is_finished: bool
     score: Optional[float] = None
+    max_score: Optional[float] = None
     started_at: datetime
     finished_at: Optional[datetime] = None
 
@@ -246,13 +388,41 @@ async def list_my_attempts(
         )
     ).scalars().all()
 
+    # Название варианта и максимальный балл считаем по шаблонам одним проходом.
+    template_ids = {a.test_template_id for a in rows}
+    titles: Dict[int, str] = {}
+    max_scores: Dict[int, float] = {}
+    for template_id in template_ids:
+        template = (
+            await session.execute(
+                select(TestTemplate).where(TestTemplate.id == template_id)
+            )
+        ).scalar_one_or_none()
+        if template is not None:
+            titles[template_id] = template.title
+        max_scores[template_id] = await _template_max_score(session, template_id)
+
+    # Режим прохождения берём из назначения (если попытка привязана к нему).
+    assignment_ids = {a.assignment_id for a in rows if a.assignment_id is not None}
+    modes: Dict[int, str] = {}
+    if assignment_ids:
+        assignments = (
+            await session.execute(
+                select(Assignment).where(Assignment.id.in_(assignment_ids))
+            )
+        ).scalars().all()
+        modes = {a.id: a.mode for a in assignments}
+
     return [
         AttemptSummary(
             attempt_id=a.id,
             assignment_id=a.assignment_id,
             test_template_id=a.test_template_id,
+            variant_title=titles.get(a.test_template_id),
+            mode=modes.get(a.assignment_id) if a.assignment_id is not None else None,
             is_finished=a.finished_at is not None,
             score=a.score,
+            max_score=max_scores.get(a.test_template_id),
             started_at=a.started_at,
             finished_at=a.finished_at,
         )
@@ -277,6 +447,9 @@ class AttemptTaskDetail(BaseModel):
     key: Optional[str] = None
     user_answer: Optional[str] = None
     is_correct: Optional[bool] = None
+    status: Optional[str] = None
+    points: Optional[float] = None
+    max_points: int = 1
     files: List[AttemptFile] = []
 
 
@@ -348,12 +521,19 @@ async def get_attempt_details(
                 text=task.text,
                 key=task.key if reveal_answers else None,
                 user_answer=ans.user_answer if ans else None,
-                is_correct=(ans.is_correct if ans else None) if reveal_answers else None,
+                # Где верно, а где нет — ученик видит всегда (даже если правильные
+                # ответы скрыты). Сами правильные ответы — только при reveal_answers.
+                is_correct=ans.is_correct if ans else None,
+                status=ans.status if ans else None,
+                points=ans.points if ans else None,
+                max_points=task_max_points(task.number, task.key),
                 files=[AttemptFile.model_validate(f) for f in task.files],
             )
         )
 
     correct_answers = sum(1 for a in answer_rows if a.is_correct)
+    partial_answers = sum(1 for a in answer_rows if a.status == "partial")
+    max_score = sum(task_max_points(task.number, task.key) for task, _ in rows)
 
     return {
         "attempt_id": attempt.id,
@@ -362,7 +542,9 @@ async def get_attempt_details(
         "is_finished": attempt.finished_at is not None,
         "score": attempt.score,
         "correct_answers": correct_answers,
+        "partial_answers": partial_answers,
         "total_tasks": len(tasks),
+        "max_score": max_score,
         "answers_revealed": reveal_answers,
         "started_at": attempt.started_at,
         "finished_at": attempt.finished_at,

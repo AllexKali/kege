@@ -170,8 +170,9 @@ async def test_show_answers_false_hides_keys_for_student(
 
     d = (await client.get(f"/api/v1/attempts/{started['attempt_id']}", headers=student_headers)).json()
     assert d["answers_revealed"] is False
+    # Ключи скрыты, но где ученик ошибся, а где нет — он видит.
     assert all(t["key"] is None for t in d["tasks"])
-    assert all(t["is_correct"] is None for t in d["tasks"])
+    assert all(t["is_correct"] is not None for t in d["tasks"])
     # но собственные ответы ученик видит
     assert any(t["user_answer"] == "42" for t in d["tasks"])
 
