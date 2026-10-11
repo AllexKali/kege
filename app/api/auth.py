@@ -5,19 +5,10 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.core.security import verify_password, create_access_token
+from app.core.security import verify_password, create_access_token, get_password_hash
 from app.models.models import User
-from app.schemas.user import Token, UserResponse
-from fastapi import APIRouter, Depends, HTTPException, status
-from fastapi.security import OAuth2PasswordRequestForm
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.future import select
-from sqlalchemy.orm import selectinload
-
-from app.core.database import get_db
-from app.core.security import verify_password, create_access_token
-from app.models.models import User
-from app.schemas.user import Token, UserResponse
+from app.schemas.user import Token, UserResponse, ChangePassword
+from app.api.deps import get_current_user
 
 # Импортируем get_current_user (путь может отличаться в зависимости от структуры вашего проекта)
 from app.api.deps import get_current_user  # <-- Убедитесь, что путь правильный, либо объявите её ниже
@@ -53,3 +44,20 @@ async def login(
 async def get_my_profile(current_user: User = Depends(get_current_user)):
     """Получение информации о текущем залогиненном пользователе"""
     return current_user
+
+
+@router.post("/change-password")
+async def change_password(
+    data: ChangePassword,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Смена собственного пароля (нужно знать текущий пароль)."""
+    if not verify_password(data.old_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="Неверный текущий пароль")
+
+    current_user.password_hash = get_password_hash(data.new_password)
+    # Ученик сменил пароль сам — изначальный пароль больше не хранится
+    current_user.initial_password = None
+    await session.commit()
+    return {"message": "Пароль успешно изменён"}

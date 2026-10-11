@@ -1,14 +1,16 @@
 import secrets
+from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
-import uuid # Убедитесь, что uuid импортирован
+import uuid  # Убедитесь, что uuid импортирован
 from app.core.database import get_db
 from app.api.deps import get_current_user, require_role
 from app.models.models import Group, User
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 router = APIRouter(prefix="/api/v1/groups", tags=["Groups"])
 
@@ -23,7 +25,28 @@ class GroupResponse(BaseModel):
     id: int
     name: str
     invite_code: str
-    teacher_id: str
+    teacher_id: uuid.UUID
+
+    class Config:
+        from_attributes = True
+
+
+class GroupStudent(BaseModel):
+    """Ученик в составе группы (без sensitive-полей)."""
+    id: uuid.UUID
+    username: str
+
+    class Config:
+        from_attributes = True
+
+
+class GroupDetailResponse(BaseModel):
+    """Группа с полным списком учеников."""
+    id: int
+    name: str
+    invite_code: str
+    teacher_id: uuid.UUID
+    students: List[GroupStudent] = []
 
     class Config:
         from_attributes = True
@@ -80,7 +103,41 @@ async def join_group(
     return {"message": f"Вы успешно присоединились к группе '{group.name}'"}
 
 class AddStudentDirectly(BaseModel):
-    student_id: uuid.UUID = Field(..., description="ID ученика, которого нужно добавить в группу")
+    username: Optional[str] = Field(None, min_length=1, description="Логин ученика (приоритетный способ)")
+    student_id: Optional[uuid.UUID] = Field(None, description="ID ученика (альтернатива username)")
+
+    @model_validator(mode="after")
+    def check_identifier(self):
+        if not self.username and not self.student_id:
+            raise ValueError("Укажите username или student_id")
+        return self
+
+
+@router.get("/{group_id}", response_model=GroupDetailResponse)
+async def get_group_details(
+    group_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Детали группы вместе со списком учеников.
+
+    Доступ: владелец-учитель, админ или ученик — участник этой группы.
+    """
+    stmt = select(Group).options(selectinload(Group.students)).where(Group.id == group_id)
+    group = (await session.execute(stmt)).scalar_one_or_none()
+    if not group:
+        raise HTTPException(status_code=404, detail="Группа не найдена")
+
+    user_roles = [role.name for role in current_user.roles]
+    is_owner = group.teacher_id == current_user.id
+    is_admin = "admin" in user_roles
+    is_member = any(student.id == current_user.id for student in group.students)
+
+    if not (is_owner or is_admin or is_member):
+        raise HTTPException(status_code=403, detail="Нет доступа к этой группе")
+
+    return group
 
 
 @router.post("/{group_id}/students")
@@ -90,7 +147,11 @@ async def add_student_to_group(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher"))  # Только преподаватель группы
 ):
-    """Прямое добавление ученика в группу преподавателем"""
+    """
+    Прямое добавление ученика в группу преподавателем.
+
+    Ученика можно указать по `username` (удобно для учителя) или по `student_id`.
+    """
     
     # 1. Проверяем, существует ли группа и принадлежит ли она этому учителю
     group_stmt = select(Group).options(selectinload(Group.students)).where(Group.id == group_id)
@@ -99,14 +160,16 @@ async def add_student_to_group(
 
     if not group:
         raise HTTPException(status_code=404, detail="Группа не найдена")
-    
-    if group.teacher_id != current_user.id:
+
+    if group.teacher_id != current_user.id and "admin" not in [r.name for r in current_user.roles]:
         raise HTTPException(status_code=403, detail="Вы не можете управлять чужой группой")
 
-    # 2. Проверяем, существует ли такой пользователь (ученик)
-    student_stmt = select(User).where(User.id == data.student_id)
-    student_result = await session.execute(student_stmt)
-    student = student_result.scalar_one_or_none()
+    # 2. Ищем ученика — по username (приоритет) либо по id
+    if data.username:
+        student_stmt = select(User).where(User.username == data.username)
+    else:
+        student_stmt = select(User).where(User.id == data.student_id)
+    student = (await session.execute(student_stmt)).scalar_one_or_none()
 
     if not student:
         raise HTTPException(status_code=404, detail="Ученик не найден")
@@ -122,7 +185,83 @@ async def add_student_to_group(
     return {"message": f"Ученик '{student.username}' успешно добавлен в группу '{group.name}'"}
 
 
-@router.get("/")
+@router.delete("/{group_id}/students/{student_id}")
+async def remove_student_from_group(
+    group_id: int,
+    student_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Исключение ученика из группы (владелец группы или супер-администратор)."""
+    group_stmt = select(Group).options(selectinload(Group.students)).where(Group.id == group_id)
+    group = (await session.execute(group_stmt)).scalar_one_or_none()
+    if not group:
+        raise HTTPException(status_code=404, detail="Группа не найдена")
+
+    if group.teacher_id != current_user.id and "admin" not in [r.name for r in current_user.roles]:
+        raise HTTPException(status_code=403, detail="Вы не можете управлять чужой группой")
+
+    student = next((s for s in group.students if s.id == student_id), None)
+    if not student:
+        raise HTTPException(status_code=404, detail="Этот ученик не состоит в группе")
+
+    group.students.remove(student)
+    await session.commit()
+
+    return {"message": f"Ученик '{student.username}' исключён из группы '{group.name}'"}
+
+
+class GroupUpdate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=150, description="Новое название группы")
+
+
+@router.patch("/{group_id}", response_model=GroupResponse)
+async def update_group(
+    group_id: int,
+    data: GroupUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Переименование группы (владелец или супер-администратор)."""
+    group = (await session.execute(select(Group).where(Group.id == group_id))).scalar_one_or_none()
+    if not group:
+        raise HTTPException(status_code=404, detail="Группа не найдена")
+
+    if group.teacher_id != current_user.id and "admin" not in [r.name for r in current_user.roles]:
+        raise HTTPException(status_code=403, detail="Вы не можете управлять чужой группой")
+
+    group.name = data.name
+    await session.commit()
+    await session.refresh(group)
+    return group
+
+
+@router.delete("/{group_id}")
+async def delete_group(
+    group_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """
+    Удаление группы (владелец или супер-администратор).
+
+    Каскадно удаляются членство учеников и назначения этой группы;
+    история попыток сохраняется (у попыток обнуляется `assignment_id`).
+    """
+    group = (await session.execute(select(Group).where(Group.id == group_id))).scalar_one_or_none()
+    if not group:
+        raise HTTPException(status_code=404, detail="Группа не найдена")
+
+    if group.teacher_id != current_user.id and "admin" not in [r.name for r in current_user.roles]:
+        raise HTTPException(status_code=403, detail="Вы не можете управлять чужой группой")
+
+    name = group.name
+    await session.execute(delete(Group).where(Group.id == group_id))
+    await session.commit()
+    return {"message": f"Группа '{name}' удалена", "deleted": True, "group_id": group_id}
+
+
+@router.get("/", response_model=List[GroupResponse])
 async def get_my_groups(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
@@ -132,15 +271,13 @@ async def get_my_groups(
 
     if "teacher" in user_roles or "admin" in user_roles:
         stmt = select(Group).options(selectinload(Group.students)).where(Group.teacher_id == current_user.id)
+        result = await session.execute(stmt)
+        return result.scalars().all()
     else:
         # Для ученика подгружаем группы через связь
         stmt = select(User).options(selectinload(User.groups)).where(User.id == current_user.id)
         result = await session.execute(stmt)
         user = result.scalar_one_or_none()
         return user.groups if user else []
-
-    result = await session.execute(stmt)
-    groups = result.scalars().all()
-    return groups
 
 

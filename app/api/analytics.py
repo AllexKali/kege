@@ -6,7 +6,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.api.deps import require_role
+from app.api.deps import get_current_user, require_role
 from app.models.models import (
     Assignment,
     Group,
@@ -45,13 +45,7 @@ async def get_assignment_analytics(
     if group and group.teacher_id != current_user.id:
         raise HTTPException(status_code=403, detail="Доступ запрещен")
 
-    # 2. Получаем все попытки по этому назначению
-    attempts_stmt = (
-        select(TestAttempt)
-        .options(selectinload(TestAttempt.student_user))  # если настроено, либо подтянем через User
-        .where(TestAttempt.assignment_id == assignment_id)
-    )
-    # Альтернативно найдем учеников отдельно или через join с User:
+    # 2. Получаем все попытки по этому назначению вместе с логинами учеников
     attempts_with_users_stmt = (
         select(TestAttempt, User.username)
         .join(User, User.id == TestAttempt.student_id)
@@ -93,12 +87,19 @@ async def get_assignment_analytics(
 async def get_student_analytics(
     student_id: uuid.UUID,
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher"))
+    current_user: User = Depends(get_current_user)
 ):
     """
-    Статистика успеваемости конкретного ученика:
+    Статистика успеваемости ученика:
     все его завершенные и текущие попытки, средний балл.
+
+    Доступ: учитель/админ — любому ученику; ученик — только себе.
     """
+    user_roles = [role.name for role in current_user.roles]
+    is_staff = ("teacher" in user_roles) or ("admin" in user_roles)
+    if not is_staff and student_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Можно смотреть только свою статистику")
+
     # Проверяем существование ученика
     student_stmt = select(User).where(User.id == student_id)
     student_res = await session.execute(student_stmt)
@@ -236,7 +237,7 @@ async def get_attempt_details(
             "task_number": task.number,
             "task_text": task.text,
             "user_answer": ans.user_answer,
-            "correct_answer": task.answer,
+            "correct_answer": task.key,
             "is_correct": ans.is_correct,
             "answered_at": ans.answered_at
         })

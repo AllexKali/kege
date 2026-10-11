@@ -42,6 +42,9 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     username: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Изначальный пароль в открытом виде — чтобы учитель мог передать его ученику.
+    # Обнуляется, как только ученик сам меняет пароль.
+    initial_password: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -146,6 +149,10 @@ class Assignment(Base):
     assigned_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     start_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Сколько попыток разрешено ученику (None — без ограничений)
+    max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Показывать ли ученику правильные ответы после сдачи
+    show_answers: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
 
 
 class TestAttempt(Base):

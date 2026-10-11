@@ -234,3 +234,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Локально скачанные файлы задач (кеш kompege.ru)
+storage/
