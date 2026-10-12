@@ -18,7 +18,7 @@ async def _import_two_point_variant(client, admin_headers, monkeypatch):
     async def fake_fetch_kim_data(kim_number):
         return TWO_POINT_TASKS
 
-    monkeypatch.setattr("app.services.kege_importer.fetch_kim_data", fake_fetch_kim_data)
+    monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch_kim_data)
     resp = await client.post("/api/v1/tasks/import/888", headers=admin_headers)
     assert resp.status_code == 201, resp.text
     return resp.json()["test_template_id"]

@@ -64,6 +64,15 @@ async def _count_tasks(session: AsyncSession, template_id: int) -> int:
 )
 async def import_variant(
     kim_number: int,
+    refresh: bool = Query(
+        False,
+        description="Пересинхронизировать уже импортированный вариант с kompege.ru (обновить условия и ответы)",
+    ),
+    title: Optional[str] = Query(
+        None,
+        max_length=255,
+        description="Своё название варианта; если не задано — берётся описание с kompege.ru",
+    ),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),  # Импортировать могут только учителя/админы
 ):
@@ -73,6 +82,12 @@ async def import_variant(
     Учитель вводит номер варианта — сервис скачивает весь вариант целиком
     (все задания с сохранением порядка 1..27), сохраняет задачи и файлы в БД
     и создаёт шаблон теста (TestTemplate), который затем можно назначать группам.
+
+    Название варианта можно задать вручную (`?title=...`) либо оставить пустым —
+    тогда берётся название с kompege.ru (поле `description`).
+
+    `?refresh=true` заставляет заново скачать и обновить уже импортированный
+    вариант (полезно, если условия/ответы на kompege.ru изменились).
     """
     if kim_number <= 0:
         raise HTTPException(status_code=400, detail="Номер варианта должен быть положительным числом")
@@ -83,7 +98,9 @@ async def import_variant(
     existing_template = existing_res.scalars().first()
 
     try:
-        template = await import_kim_to_db(kim_number, session, author_id=current_user.id)
+        template = await import_kim_to_db(
+            kim_number, session, author_id=current_user.id, force_refresh=refresh, title=title
+        )
     except KEGEImportError as e:
         # Ошибки внешнего сервиса / некорректного номера варианта
         raise HTTPException(status_code=502, detail=str(e))
@@ -207,6 +224,47 @@ async def get_variant_details(
         author_id=template.author_id,
         tasks_count=len(tasks),
         tasks=tasks,
+    )
+
+
+class VariantUpdate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=255, description="Новое название варианта")
+
+
+@router.patch("/variants/{variant_id}", response_model=VariantResponse)
+async def rename_variant(
+    variant_id: int,
+    payload: VariantUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Переименование варианта. Менять может автор варианта или супер-администратор."""
+    template = (
+        await session.execute(select(TestTemplate).where(TestTemplate.id == variant_id))
+    ).scalar_one_or_none()
+    if not template:
+        raise HTTPException(status_code=404, detail="Вариант не найден")
+
+    is_admin = "admin" in [r.name for r in current_user.roles]
+    if not is_admin and template.author_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Изменять чужие варианты может только супер-администратор")
+
+    new_title = payload.title.strip()
+    if not new_title:
+        raise HTTPException(status_code=400, detail="Название не может быть пустым")
+
+    template.title = new_title
+    await session.commit()
+    await session.refresh(template)
+
+    return VariantResponse(
+        id=template.id,
+        external_kim=template.external_kim,
+        title=template.title,
+        is_public=template.is_public,
+        author_id=template.author_id,
+        tasks_count=await _count_tasks(session, template.id),
+        created_at=template.created_at,
     )
 
 

@@ -2,7 +2,7 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional
 import httpx
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import Task, TaskFile, TestTemplate, TestTemplateTask
@@ -17,32 +17,33 @@ class KEGEImportError(Exception):
     pass
 
 
-async def fetch_kim_data(kim_number: int) -> List[Dict[str, Any]]:
+async def fetch_kim_variant(kim_number: int) -> Dict[str, Any]:
     """
     1. Отправляет асинхронный HTTP-запрос к API KompeGE.
-    2. Извлекает и возвращает список задач из ответа API.
+    2. Возвращает полный ответ API: `tasks` (список задач) и метаданные
+       варианта, в частности `description` — название, заданное на kompege.ru.
     """
     url = KOMPEGE_API_URL.format(kim_number=kim_number)
-    
+
     async with httpx.AsyncClient(timeout=10.0) as client:
         try:
             response = await client.get(url)
             response.raise_for_status()
             data = response.json()
-            
-            # Если ответ — словарь, достаем список задач по ключу "tasks"
+
+            # Если ответ — словарь, достаём список задач по ключу "tasks"
             if isinstance(data, dict):
                 tasks = data.get("tasks") or data.get("tasksList") or data.get("data")
                 if isinstance(tasks, list):
-                    return tasks
+                    return {**data, "tasks": tasks}
                 raise KEGEImportError(f"API вернул словарь, но внутри нет списка задач. Ключи: {list(data.keys())}")
-            
+
             # Если ответ сразу список задач
             if isinstance(data, list):
-                return data
+                return {"description": None, "tasks": data}
 
             raise KEGEImportError(f"Неизвестный тип данных от API: {type(data)}")
-                
+
         except httpx.HTTPStatusError as e:
             logger.error(f"Ошибка статуса API при запросе КИМ №{kim_number}: {e}")
             raise KEGEImportError(f"Вариант №{kim_number} не найден или недоступен (код {e.response.status_code}).")
@@ -52,16 +53,98 @@ async def fetch_kim_data(kim_number: int) -> List[Dict[str, Any]]:
             raise KEGEImportError(f"Ошибка сети при обращении к сервису kompege.ru: {detail}")
 
 
+def normalize_kim_tasks(raw_tasks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Разворачивает задачи КИМ в плоский список, СОХРАНЯЯ порядок варианта.
+
+    Важно: порядок задач должен совпадать с порядком, в котором их отдаёт
+    kompege (например, 8, 1 или 19, 20, 21, 19, 20, 21), поэтому мы не
+    сортируем по номеру, а идём по исходному списку как есть.
+
+    Задания 19, 20 и 21 приходят с ОДНИМ taskId, но разными условиями и
+    ответами: ответы для 20 и 21 лежат в `subTask` задания 19. Поэтому ключ
+    уникальности задачи — пара (taskId, номер КЕГЭ), а не taskId сам по себе.
+    Подзадачи добавляем к списку только если их нет среди обычных задач,
+    сразу после родителя.
+    """
+    ordered: List[Dict[str, Any]] = []
+    seen: set = set()
+
+    # Ключи всех «обычных» (top-level) задач варианта — чтобы не дублировать их
+    # подзадачами и не искажать порядок следования.
+    top_keys = {
+        (task.get("taskId"), task.get("number"))
+        for task in raw_tasks
+        if task.get("taskId") is not None and task.get("number") is not None
+    }
+
+    def _add(entry: Dict[str, Any]) -> None:
+        task_id = entry.get("taskId")
+        number = entry.get("number")
+        if task_id is None or number is None:
+            return
+        key = (task_id, number)
+        if key in seen:
+            return
+        seen.add(key)
+        ordered.append(entry)
+
+    for index, task in enumerate(raw_tasks):
+        parent_task_id = task.get("taskId")
+        parent_comment = task.get("comment")
+        parent_solution = task.get("solution")
+
+        # Само задание (номер и ответ берём из его собственных полей).
+        _add({
+            "taskId": parent_task_id,
+            "number": task.get("number", index + 1),
+            "text": task.get("text", ""),
+            "key": task.get("key", ""),
+            "comment": parent_comment,
+            "solution": parent_solution,
+            "files": task.get("files") or [],
+        })
+
+        # Подзадачи (20 и 21): у них свой номер, условие и ответ.
+        # Если какого-то поля в подзадаче нет — берём его из родителя.
+        for sub in task.get("subTask") or []:
+            sub_task_id = sub.get("taskId") or parent_task_id
+            sub_number = sub.get("number")
+            # Подзадача уже есть среди обычных задач варианта — не добавляем её
+            # здесь, чтобы сохранить исходный порядок.
+            if (sub_task_id, sub_number) in top_keys:
+                continue
+            _add({
+                "taskId": sub_task_id,
+                "number": sub_number,
+                "text": sub.get("text") or task.get("text", ""),
+                "key": sub.get("key") or task.get("key", ""),
+                "comment": sub.get("comment") or parent_comment,
+                "solution": sub.get("solution") or parent_solution,
+                "files": sub.get("files") or task.get("files") or [],
+            })
+
+    return ordered
+
+
 async def import_kim_to_db(
     kim_number: int,
     session: AsyncSession,
     author_id: Optional[uuid.UUID] = None,
+    force_refresh: bool = False,
+    title: Optional[str] = None,
 ) -> TestTemplate:
     """
     1. Проверяет, не был ли вариант импортирован ранее (без обращения к сети).
     2. Запрашивает данные о КИМ через API.
     3. Сохраняет/обновляет задачи и их файлы в БД.
-    4. Создает шаблон варианта и привязывает к нему задачи с сохранением порядка (1..27).
+    4. Создает шаблон варианта и привязывает к нему задачи с сохранением порядка.
+
+    Название варианта: если передан `title` — берём его, иначе название,
+    заданное на kompege.ru (поле `description`), иначе «Вариант КИМ №…».
+
+    При `force_refresh=True` уже существующий вариант пересинхронизируется с
+    kompege.ru (условия и ответы задач обновляются, состав пересобирается).
     """
     # 1. Проверяем, не был ли данный КИМ импортирован ранее.
     #    Делаем это ДО сетевого запроса, чтобы повторный ввод номера
@@ -70,34 +153,60 @@ async def import_kim_to_db(
     result = await session.execute(stmt)
     existing_template = result.scalars().first()
 
-    if existing_template:
+    if existing_template and not force_refresh:
         logger.info(f"КИМ №{kim_number} уже был импортирован ранее (ID шаблона: {existing_template.id}).")
         return existing_template
 
-    # 2. Получаем список задач из внешнего API
-    raw_tasks = await fetch_kim_data(kim_number)
+    # 2. Получаем данные варианта (описание + список задач) из внешнего API
+    variant = await fetch_kim_variant(kim_number)
+    if isinstance(variant, list):  # обратная совместимость: раньше возвращался только список задач
+        variant = {"description": None, "tasks": variant}
+    raw_tasks = variant.get("tasks") or []
 
     if not raw_tasks:
         raise KEGEImportError(f"Вариант №{kim_number} не содержит задач.")
 
-    # 3. Создаем новый шаблон варианта
-    new_template = TestTemplate(
-        external_kim=kim_number,
-        title=f"Вариант КИМ №{kim_number}",
-        author_id=author_id,
-        is_public=True
-    )
-    session.add(new_template)
-    await session.flush()  # Получаем сгенерированный new_template.id до коммита
+    # Название: приоритет — явно переданное, затем description с kompege.ru.
+    explicit_title = (title or "").strip()
+    description = (variant.get("description") or "").strip()
+    auto_title = f"Вариант КИМ №{kim_number}"
 
-    # 4. Обрабатываем каждую задачу и сохраняем в БД
-    for order_index, task_data in enumerate(raw_tasks, start=1):
+    # 3. Создаём новый шаблон варианта либо переиспользуем существующий
+    if existing_template:
+        new_template = existing_template
+        # Обновляем название только при явном переименовании. Если название
+        # авто-сгенерированное, а на kompege.ru появилось описание — подставляем его,
+        # чтобы не затирать пользовательское имя.
+        if explicit_title:
+            new_template.title = explicit_title
+        elif description and new_template.title.startswith("Вариант КИМ"):
+            new_template.title = description
+        # Пересобираем состав варианта с нуля (задачи-банк не трогаем).
+        await session.execute(
+            delete(TestTemplateTask).where(TestTemplateTask.test_template_id == new_template.id)
+        )
+    else:
+        new_template = TestTemplate(
+            external_kim=kim_number,
+            title=explicit_title or description or auto_title,
+            author_id=author_id,
+            is_public=True
+        )
+        session.add(new_template)
+        await session.flush()  # Получаем сгенерированный new_template.id до коммита
+
+    # 4. Обрабатываем каждую задачу (включая подзадачи 19/20/21) и сохраняем в БД
+    for order_index, task_data in enumerate(normalize_kim_tasks(raw_tasks), start=1):
         ext_task_id = task_data.get("taskId")
-        if not ext_task_id:
+        task_number = task_data.get("number")
+        if not ext_task_id or task_number is None:
             continue
 
-        # Поиск существующей задачи по external_task_id (Upsert)
-        task_stmt = select(Task).where(Task.external_task_id == ext_task_id)
+        # Поиск существующей задачи по паре (taskId, номер КЕГЭ) — Upsert
+        task_stmt = select(Task).where(
+            Task.external_task_id == ext_task_id,
+            Task.number == task_number,
+        )
         task_result = await session.execute(task_stmt)
         task = task_result.scalars().first()
 
@@ -105,18 +214,22 @@ async def import_kim_to_db(
             # Создаем новую задачу
             task = Task(
                 external_task_id=ext_task_id,
-                number=task_data.get("number", order_index),
+                number=task_number,
                 text=task_data.get("text", ""),
-                key=str(task_data.get("key", "")),
+                key=str(task_data.get("key") or ""),
                 comment=task_data.get("comment"),
                 solve_text=task_data.get("solution")
             )
             session.add(task)
             await session.flush()  # Получаем task.id (UUID)
         else:
-            # Обновляем условие и ответ, если задача уже существовала
+            # Обновляем условие, ответ и решение, если задача уже существовала
             task.text = task_data.get("text", task.text)
-            task.key = str(task_data.get("key", task.key))
+            task.key = str(task_data.get("key") or task.key)
+            if task_data.get("comment"):
+                task.comment = task_data.get("comment")
+            if task_data.get("solution"):
+                task.solve_text = task_data.get("solution")
 
         # Сохраняем прикрепленные файлы к задаче
         files_data = task_data.get("files", [])

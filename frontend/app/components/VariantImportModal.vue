@@ -10,12 +10,14 @@ const api = useVariantsApi()
 const toast = useToast()
 
 const kim = ref<number | null>(null)
+const title = ref('')
 const loading = ref(false)
 const errorMessage = ref('')
 
 watch(open, (value) => {
   if (value) {
     kim.value = null
+    title.value = ''
     errorMessage.value = ''
   }
 })
@@ -43,7 +45,7 @@ async function submit() {
 
   loading.value = true
   try {
-    const res = await api.import(number)
+    const res = await api.import(number, title.value.trim() || undefined)
     if (res.already_existed) {
       toast.add({
         title: 'Этот вариант уже импортирован',
@@ -108,6 +110,22 @@ async function submit() {
             v-model.number="kim"
             type="number"
             placeholder="Например, 56789 или 25221507"
+            :disabled="loading"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField
+          label="Название варианта"
+          name="title"
+          hint="Необязательно"
+          description="Оставьте пустым — подставим название с kompege.ru («description»)."
+        >
+          <UInput
+            v-model="title"
+            type="text"
+            maxlength="255"
+            placeholder="Например, Домашнее задание №5"
             :disabled="loading"
             class="w-full"
           />

@@ -21,8 +21,18 @@ export function useVariantsApi() {
     get: (id: number) => request<VariantDetailResponse>(`/api/v1/tasks/variants/${id}`),
 
     /** Импорт варианта с kompege.ru по номеру КИМ (может занимать время). */
-    import: (kimNumber: number) =>
-      request<ImportVariantResponse>(`/api/v1/tasks/import/${kimNumber}`, { method: 'POST' }),
+    import: (kimNumber: number, title?: string) =>
+      request<ImportVariantResponse>(`/api/v1/tasks/import/${kimNumber}`, {
+        method: 'POST',
+        query: title ? { title } : undefined
+      }),
+
+    /** Переименование варианта. */
+    rename: (id: number, title: string) =>
+      request<VariantResponse>(`/api/v1/tasks/variants/${id}`, {
+        method: 'PATCH',
+        body: { title }
+      }),
 
     /** Удаление варианта. `force` позволяет стереть историю попыток (ответ 409 без него). */
     remove: (id: number, force = false) =>

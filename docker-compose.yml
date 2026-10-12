@@ -40,6 +40,7 @@ services:
       - ./alembic.ini:/app/alembic.ini
       - ./seed.py:/app/seed.py
       - ./test_import.py:/app/test_import.py
+      - ./resync_kims.py:/app/resync_kims.py
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini
       - ./requirements-dev.txt:/app/requirements-dev.txt

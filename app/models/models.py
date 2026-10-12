@@ -4,7 +4,8 @@ from typing import List, Optional
 from enum import Enum as PyEnum
 
 from sqlalchemy import (
-    String, Text, Integer, Boolean, DateTime, ForeignKey, Enum, Float, Table, Column
+    String, Text, Integer, Boolean, DateTime, ForeignKey, Enum, Float, Table, Column,
+    UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID
@@ -85,9 +86,15 @@ class Group(Base):
 
 class Task(Base):
     __tablename__ = "tasks"
+    # Задачи 19, 20, 21 в КИМ идут под одним taskId, но имеют разные условия и
+    # ответы (ответы 20 и 21 лежат в subTask задачи 19). Поэтому taskId в отрыве
+    # от номера НЕ уникален — уникальна пара (taskId, номер КЕГЭ).
+    __table_args__ = (
+        UniqueConstraint("external_task_id", "number", name="uq_tasks_external_task_id_number"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    external_task_id: Mapped[int] = mapped_column(Integer, unique=True, index=True, nullable=False) # taskId из JSON
+    external_task_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)       # taskId из JSON
     number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)                 # Номер КЕГЭ (1-27)
     text: Mapped[str] = mapped_column(Text, nullable=False)                                   # HTML условие
     key: Mapped[str] = mapped_column(String(255), nullable=False)                            # Правильный ответ

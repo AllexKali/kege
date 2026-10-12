@@ -20,6 +20,11 @@ const conflictMessage = ref('')
 const deleting = ref(false)
 const selected = ref<VariantResponse | null>(null)
 
+const renameOpen = ref(false)
+const renameValue = ref('')
+const renaming = ref(false)
+const renameTarget = ref<VariantResponse | null>(null)
+
 const columns: TableColumn<VariantResponse>[] = [
   { accessorKey: 'external_kim', header: 'КИМ', enableSorting: true },
   { accessorKey: 'title', header: 'Название', enableSorting: true },
@@ -82,6 +87,39 @@ function askDelete(variant: VariantResponse) {
   confirmOpen.value = true
 }
 
+function openRename(variant: VariantResponse) {
+  renameTarget.value = variant
+  renameValue.value = variant.title
+  renameOpen.value = true
+}
+
+async function confirmRename() {
+  const target = renameTarget.value
+  const title = renameValue.value.trim()
+  if (!target || !title) {
+    return
+  }
+  renaming.value = true
+  try {
+    const updated = await api.rename(target.id, title)
+    const index = items.value.findIndex(v => v.id === updated.id)
+    if (index !== -1) {
+      items.value[index] = updated
+    }
+    toast.add({ title: 'Название обновлено', color: 'success' })
+    renameOpen.value = false
+    renameTarget.value = null
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось переименовать вариант',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    renaming.value = false
+  }
+}
+
 function httpStatus(err: unknown): number | undefined {
   const e = err as { status?: number, statusCode?: number, response?: { status?: number } }
   return e?.status ?? e?.statusCode ?? e?.response?.status
@@ -126,6 +164,11 @@ function menuItems(variant: VariantResponse): DropdownMenuItem[][] {
       label: 'Открыть',
       icon: 'i-lucide-eye',
       onSelect: () => openVariant(variant)
+    }],
+    [{
+      label: 'Переименовать',
+      icon: 'i-lucide-pencil',
+      onSelect: () => openRename(variant)
     }],
     [{
       label: 'Удалить',
@@ -267,7 +310,7 @@ function formatDate(value?: string | null): string {
           />
         </template>
 
-        <template #created-cell="{ row }">
+        <template #created_at-cell="{ row }">
           <span class="text-sm text-muted">{{ formatDate(row.original.created_at) }}</span>
         </template>
 
@@ -299,6 +342,56 @@ function formatDate(value?: string | null): string {
       v-model:open="importOpen"
       @imported="onImported"
     />
+
+    <UModal
+      v-model:open="renameOpen"
+      title="Переименовать вариант"
+      :close="!renaming"
+      :dismissible="!renaming"
+    >
+      <template #body>
+        <form
+          class="space-y-4"
+          @submit.prevent="confirmRename"
+        >
+          <UFormField
+            label="Название варианта"
+            name="title"
+            required
+          >
+            <UInput
+              v-model="renameValue"
+              type="text"
+              maxlength="255"
+              placeholder="Например, Домашнее задание №5"
+              :disabled="renaming"
+              class="w-full"
+              autofocus
+            />
+          </UFormField>
+        </form>
+      </template>
+
+      <template #footer>
+        <div class="flex items-center justify-end gap-2 w-full">
+          <UButton
+            label="Отмена"
+            color="neutral"
+            variant="ghost"
+            :disabled="renaming"
+            @click="renameOpen = false"
+          />
+          <UButton
+            label="Сохранить"
+            icon="i-lucide-check"
+            color="primary"
+            :loading="renaming"
+            :disabled="!renameValue.trim()"
+            @click="confirmRename"
+          />
+        </div>
+      </template>
+    </UModal>
 
     <ConfirmModal
       v-model:open="confirmOpen"
