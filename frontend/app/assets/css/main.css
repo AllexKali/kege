@@ -11,6 +11,17 @@
   }
 }
 
+/* Контент условий задач (приходит с kompege.ru) с формулами KaTeX */
+.task-content .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 0;
+}
+
+.task-content .katex {
+  font-size: 1.05em;
+}
+
 :root, .light {
   --ui-bg: var(--ui-color-neutral-50);
   --ui-bg-muted: var(--ui-color-neutral-100);

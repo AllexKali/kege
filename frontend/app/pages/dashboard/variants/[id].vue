@@ -16,6 +16,7 @@ const errorMessage = ref('')
 const expanded = ref<Record<string, boolean>>({})
 const editOpen = ref(false)
 const editing = ref<TaskPreview | null>(null)
+const search = ref('')
 
 async function load() {
   if (!Number.isFinite(variantId)) {
@@ -44,6 +45,18 @@ function openEdit(task: TaskPreview) {
   editOpen.value = true
 }
 
+const filteredTasks = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  if (!term || !variant.value) {
+    return variant.value?.tasks ?? []
+  }
+  return variant.value.tasks.filter((task) => {
+    const text = htmlToPlainText(task.text).toLowerCase()
+    const key = (task.key ?? '').toLowerCase()
+    return text.includes(term) || key.includes(term)
+  })
+})
+
 function onTaskSaved(task: TaskResponse) {
   if (!variant.value) {
     return
@@ -66,22 +79,31 @@ function onTaskSaved(task: TaskResponse) {
 
 <template>
   <div class="space-y-6">
-    <div class="flex items-center gap-3">
-      <UButton
-        to="/dashboard/variants"
-        icon="i-lucide-arrow-left"
-        color="neutral"
-        variant="ghost"
-        aria-label="Назад к списку вариантов"
-      />
-      <div class="min-w-0">
-        <h1 class="text-xl font-semibold text-highlighted truncate">
-          {{ variant ? variant.title : 'Вариант' }}
-        </h1>
-        <p class="text-sm text-muted">
-          Предпросмотр заданий, ответов и решений.
-        </p>
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex items-center gap-3">
+        <UButton
+          to="/dashboard/variants"
+          icon="i-lucide-arrow-left"
+          color="neutral"
+          variant="ghost"
+          aria-label="Назад к списку вариантов"
+        />
+        <div class="min-w-0">
+          <h1 class="text-xl font-semibold text-highlighted truncate">
+            {{ variant ? variant.title : 'Вариант' }}
+          </h1>
+          <p class="text-sm text-muted">
+            Предпросмотр заданий, ответов и решений.
+          </p>
+        </div>
       </div>
+      <UInput
+        v-if="variant"
+        v-model="search"
+        placeholder="Поиск по тексту задания или ключу"
+        icon="i-lucide-search"
+        class="w-full sm:w-64"
+      />
     </div>
 
     <UAlert
@@ -103,31 +125,32 @@ function onTaskSaved(task: TaskResponse) {
     </div>
 
     <template v-else-if="variant">
-      <div class="flex flex-wrap items-center gap-2">
-        <UBadge
-          v-if="variant.external_kim"
-          :label="`КИМ ${variant.external_kim}`"
-          color="primary"
-          variant="subtle"
-          icon="i-lucide-hash"
-        />
-        <UBadge
-          :label="`${variant.tasks_count} ${plural(variant.tasks_count, 'задание', 'задания', 'заданий')}`"
-          color="neutral"
-          variant="subtle"
-          icon="i-lucide-list-checks"
-        />
-        <UBadge
-          :label="variant.is_public ? 'Общий доступ' : 'Личный'"
-          :color="variant.is_public ? 'success' : 'neutral'"
-          variant="subtle"
-          icon="i-lucide-lock"
-        />
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <UBadge
+            v-if="variant.external_kim"
+            :label="`КИМ ${variant.external_kim}`"
+            color="primary"
+            variant="subtle"
+            icon="i-lucide-hash"
+          />
+          <UBadge
+            :label="`${variant.tasks_count} ${plural(variant.tasks_count, 'задание', 'задания', 'заданий')}`"
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-list-checks"
+          />
+          <UBadge
+            :label="variant.is_public ? 'Общий доступ' : 'Личный'"
+            :color="variant.is_public ? 'success' : 'neutral'"
+            variant="subtle"
+            icon="i-lucide-lock"
+          />
+        </div>
       </div>
-
       <div class="space-y-3">
         <div
-          v-for="task in variant.tasks"
+          v-for="task in filteredTasks"
           :key="task.task_id"
           class="rounded-xl border border-default bg-default"
         >
@@ -164,11 +187,11 @@ function onTaskSaved(task: TaskResponse) {
             v-if="expanded[task.task_id]"
             class="border-t border-default px-4 py-4 space-y-4"
           >
-            <!-- Содержимое приходит с kompege.ru и очищается sanitizeHtml() -->
+            <!-- Содержимое приходит с kompege.ru: очищается и рендерит формулы -->
             <!-- eslint-disable vue/no-v-html -->
             <div
-              class="text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-              v-html="sanitizeHtml(task.text)"
+              class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+              v-html="renderTaskHtml(task.text)"
             />
             <!-- eslint-enable vue/no-v-html -->
 
@@ -220,8 +243,8 @@ function onTaskSaved(task: TaskResponse) {
               </p>
               <!-- eslint-disable vue/no-v-html -->
               <div
-                class="text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2"
-                v-html="sanitizeHtml(task.solve_text)"
+                class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2"
+                v-html="renderTaskHtml(task.solve_text)"
               />
               <!-- eslint-enable vue/no-v-html -->
             </div>
@@ -251,6 +274,12 @@ function onTaskSaved(task: TaskResponse) {
           class="rounded-xl border border-dashed border-default p-10 text-center text-sm text-muted"
         >
           В этом варианте нет заданий.
+        </div>
+        <div
+          v-else-if="!filteredTasks.length"
+          class="rounded-xl border border-dashed border-default p-10 text-center text-sm text-muted"
+        >
+          По запросу ничего не найдено.
         </div>
       </div>
     </template>

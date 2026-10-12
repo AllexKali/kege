@@ -13,6 +13,7 @@ const groups = ref<GroupResponse[]>([])
 const counts = ref<Record<number, number>>({})
 const loading = ref(false)
 const errorMessage = ref('')
+const search = ref('')
 
 const formOpen = ref(false)
 const membersOpen = ref(false)
@@ -51,6 +52,20 @@ async function load() {
     loading.value = false
   }
 }
+
+const filteredGroups = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  if (!term) {
+    return groups.value
+  }
+  return groups.value.filter(group => group.name.toLowerCase().includes(term))
+})
+
+const sortedGroups = computed(() => {
+  const result = [...filteredGroups.value]
+  result.sort((a, b) => a.name.localeCompare(b.name))
+  return result
+})
 
 onMounted(load)
 
@@ -139,20 +154,28 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
         </p>
       </div>
 
-      <UButton
-        v-if="isTeacher"
-        label="Создать группу"
-        icon="i-lucide-plus"
-        color="primary"
-        @click="openCreate"
-      />
-      <UButton
-        v-else
-        label="Вступить по коду"
-        icon="i-lucide-ticket"
-        color="primary"
-        @click="joinOpen = true"
-      />
+      <div class="flex items-center gap-2">
+        <UInput
+          v-model="search"
+          placeholder="Поиск по названию группы"
+          icon="i-lucide-search"
+          class="w-full sm:w-64"
+        />
+        <UButton
+          v-if="isTeacher"
+          label="Создать группу"
+          icon="i-lucide-plus"
+          color="primary"
+          @click="openCreate"
+        />
+        <UButton
+          v-else
+          label="Вступить по коду"
+          icon="i-lucide-ticket"
+          color="primary"
+          @click="joinOpen = true"
+        />
+      </div>
     </div>
 
     <UAlert
@@ -174,7 +197,7 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
     </div>
 
     <div
-      v-else-if="!groups.length"
+      v-else-if="!filteredGroups.length"
       class="rounded-xl border border-dashed border-default p-10 text-center"
     >
       <UIcon
@@ -182,14 +205,17 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
         class="size-10 text-muted mx-auto mb-3"
       />
       <p class="font-medium text-highlighted">
-        {{ isTeacher ? 'У вас пока нет групп' : 'Вы пока не состоите ни в одной группе' }}
+        {{ search ? 'Ничего не найдено' : (isTeacher ? 'У вас пока нет групп' : 'Вы пока не состоите ни в одной группе') }}
       </p>
       <p class="text-sm text-muted mt-1">
-        {{ isTeacher
-          ? 'Создайте первую группу, чтобы начать работу.'
-          : 'Введите инвайт-код, который дал преподаватель.' }}
+        {{ search
+          ? 'Измените поисковый запрос.'
+          : (isTeacher
+            ? 'Создайте первую группу, чтобы начать работу.'
+            : 'Введите инвайт-код, который дал преподаватель.') }}
       </p>
       <UButton
+        v-if="!search"
         class="mt-4"
         :label="isTeacher ? 'Создать группу' : 'Вступить по коду'"
         :icon="isTeacher ? 'i-lucide-plus' : 'i-lucide-ticket'"
@@ -203,7 +229,7 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
       class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
     >
       <UCard
-        v-for="group in groups"
+        v-for="group in sortedGroups"
         :key="group.id"
         class="flex flex-col"
       >

@@ -84,6 +84,17 @@ const averageScore = computed(() => {
   return Math.round((scored.reduce((sum, value) => sum + value, 0) / scored.length) * 10) / 10
 })
 
+const search = ref('')
+const sortedSubmissions = computed(() => {
+  let list = [...(analytics.value?.submissions ?? [])]
+  const term = search.value.trim().toLowerCase()
+  if (term) {
+    list = list.filter(item => item.username.toLowerCase().includes(term))
+  }
+  list.sort((a, b) => a.username.localeCompare(b.username))
+  return list
+})
+
 function statusColor(status: AnswerStatus | undefined): string {
   if (status === 'correct') {
     return 'bg-success'
@@ -246,19 +257,28 @@ async function openReview(submission: AnalyticsSubmission) {
                 {{ analytics.variant_title ?? `Вариант #${analytics.test_template_id}` }}
               </span>
             </div>
-            <div class="flex flex-wrap items-center gap-3 text-xs text-muted">
-              <span class="inline-flex items-center gap-1.5">
-                <span class="size-3 rounded-xs bg-success" /> верно
-              </span>
-              <span class="inline-flex items-center gap-1.5">
-                <span class="size-3 rounded-xs bg-warning" /> частично
-              </span>
-              <span class="inline-flex items-center gap-1.5">
-                <span class="size-3 rounded-xs bg-error" /> неверно
-              </span>
-              <span class="inline-flex items-center gap-1.5">
-                <span class="size-3 rounded-xs bg-elevated border border-default" /> нет ответа
-              </span>
+            <div class="flex flex-wrap items-center gap-3">
+              <UInput
+                v-model="search"
+                placeholder="Поиск по ученику"
+                icon="i-lucide-search"
+                size="sm"
+                class="w-full sm:w-52"
+              />
+              <div class="flex flex-wrap items-center gap-3 text-xs text-muted">
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-3 rounded-xs bg-success" /> верно
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-3 rounded-xs bg-warning" /> частично
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-3 rounded-xs bg-error" /> неверно
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-3 rounded-xs bg-elevated border border-default" /> нет ответа
+                </span>
+              </div>
             </div>
           </div>
         </template>
@@ -276,6 +296,21 @@ async function openReview(submission: AnalyticsSubmission) {
           </p>
           <p class="text-sm text-muted mt-1">
             Как только появятся попытки, здесь будет видна динамика по заданиям.
+          </p>
+        </div>
+        <div
+          v-else-if="!sortedSubmissions.length"
+          class="py-10 text-center"
+        >
+          <UIcon
+            name="i-lucide-user-search"
+            class="size-10 text-muted mx-auto mb-3"
+          />
+          <p class="font-medium text-highlighted">
+            Ничего не найдено
+          </p>
+          <p class="text-sm text-muted mt-1">
+            Измените поисковый запрос.
           </p>
         </div>
 
@@ -305,7 +340,7 @@ async function openReview(submission: AnalyticsSubmission) {
             </thead>
             <tbody>
               <tr
-                v-for="submission in analytics.submissions"
+                v-for="submission in sortedSubmissions"
                 :key="submission.attempt_id"
               >
                 <td class="sticky left-0 z-10 bg-default px-3 py-2 whitespace-nowrap">

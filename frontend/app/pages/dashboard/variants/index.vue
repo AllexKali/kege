@@ -21,13 +21,16 @@ const deleting = ref(false)
 const selected = ref<VariantResponse | null>(null)
 
 const columns: TableColumn<VariantResponse>[] = [
-  { accessorKey: 'external_kim', header: 'КИМ' },
-  { accessorKey: 'title', header: 'Название' },
+  { accessorKey: 'external_kim', header: 'КИМ', enableSorting: true },
+  { accessorKey: 'title', header: 'Название', enableSorting: true },
   { id: 'tasks', header: 'Заданий' },
   { id: 'visibility', header: 'Доступ' },
-  { id: 'created', header: 'Импортирован' },
+  { accessorKey: 'created_at', header: 'Импортирован', enableSorting: true },
   { id: 'actions', header: '' }
 ]
+
+// Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
+const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'created_at', desc: true }])
 
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -228,6 +231,7 @@ function formatDate(value?: string | null): string {
 
       <UTable
         v-else
+        v-model:sorting="sorting"
         :data="filtered"
         :columns="columns"
       >

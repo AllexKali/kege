@@ -16,6 +16,8 @@ const errorMessage = ref('')
 
 const search = ref('')
 const groupFilter = ref('all')
+// Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
+const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'username', desc: false }])
 
 const revealed = ref<Record<string, boolean>>({})
 
@@ -33,7 +35,7 @@ const busyId = ref<string | null>(null)
 const actionLoading = ref(false)
 
 const columns: TableColumn<StudentCredentials>[] = [
-  { accessorKey: 'username', header: 'Логин' },
+  { accessorKey: 'username', header: 'Логин', enableSorting: true },
   { id: 'password', header: 'Пароль' },
   { id: 'status', header: 'Статус' },
   { id: 'actions', header: '' }
@@ -304,6 +306,7 @@ async function confirmDelete() {
 
       <UTable
         v-else
+        v-model:sorting="sorting"
         :data="students"
         :columns="columns"
       >

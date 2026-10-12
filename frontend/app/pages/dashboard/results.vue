@@ -10,16 +10,20 @@ const toast = useToast()
 const attempts = ref<AttemptSummary[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
+const search = ref('')
 
 const columns: TableColumn<AttemptSummary>[] = [
-  { id: 'variant', accessorKey: 'variant_title', header: 'Вариант' },
+  { id: 'variant', accessorKey: 'variant_title', header: 'Вариант', enableSorting: true },
   { id: 'mode', header: 'Режим' },
   { id: 'status', accessorKey: 'is_finished', header: 'Статус' },
-  { id: 'score', accessorKey: 'score', header: 'Балл' },
-  { id: 'started', accessorKey: 'started_at', header: 'Начата' },
-  { id: 'finished', accessorKey: 'finished_at', header: 'Завершена' },
+  { id: 'score', accessorKey: 'score', header: 'Балл', enableSorting: true },
+  { id: 'started', accessorKey: 'started_at', header: 'Начата', enableSorting: true },
+  { id: 'finished', accessorKey: 'finished_at', header: 'Завершена', enableSorting: true },
   { id: 'actions', header: '' }
 ]
+
+// Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
+const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'started', desc: true }])
 
 const finished = computed(() => attempts.value.filter(item => item.is_finished))
 const bestScore = computed(() => {
@@ -27,6 +31,18 @@ const bestScore = computed(() => {
     .filter(item => item.is_finished && item.score != null)
     .map(item => item.score as number)
   return scores.length ? Math.max(...scores) : null
+})
+
+const filtered = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  if (!term) {
+    return attempts.value
+  }
+  return attempts.value.filter((item) => {
+    const variant = (item.variant_title ?? `Вариант #${item.test_template_id}`).toLowerCase()
+    const mode = item.mode ?? ''
+    return variant.includes(term) || mode.includes(term)
+  })
 })
 
 async function load() {
@@ -82,13 +98,21 @@ function scoreLabel(attempt: AttemptSummary): string {
 
 <template>
   <div class="space-y-6">
-    <div>
-      <h1 class="text-xl font-semibold text-highlighted">
-        Мои результаты
-      </h1>
-      <p class="text-sm text-muted">
-        История попыток, баллы и разбор ответов.
-      </p>
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div>
+        <h1 class="text-xl font-semibold text-highlighted">
+          Мои результаты
+        </h1>
+        <p class="text-sm text-muted">
+          История попыток, баллы и разбор ответов.
+        </p>
+      </div>
+      <UInput
+        v-model="search"
+        placeholder="Поиск по варианту"
+        icon="i-lucide-search"
+        class="w-full sm:w-64"
+      />
     </div>
 
     <UAlert
@@ -161,11 +185,30 @@ function scoreLabel(attempt: AttemptSummary): string {
       </div>
 
       <UCard
+        v-else-if="!filtered.length"
+        :ui="{ body: 'p-0 sm:p-0' }"
+      >
+        <div class="p-10 text-center">
+          <UIcon
+            name="i-lucide-search"
+            class="size-10 text-muted mx-auto mb-3"
+          />
+          <p class="font-medium text-highlighted">
+            Ничего не найдено
+          </p>
+          <p class="text-sm text-muted mt-1">
+            Измените поисковый запрос.
+          </p>
+        </div>
+      </UCard>
+
+      <UCard
         v-else
         :ui="{ body: 'p-0 sm:p-0' }"
       >
         <UTable
-          :data="attempts"
+          v-model:sorting="sorting"
+          :data="filtered"
           :columns="columns"
         >
           <template #variant-cell="{ row }">

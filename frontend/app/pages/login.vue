@@ -11,6 +11,7 @@ const toast = useToast()
 const state = reactive({ username: '', password: '' })
 const loading = ref(false)
 const errorMessage = ref('')
+const showPassword = ref(false)
 
 async function onSubmit() {
   errorMessage.value = ''
@@ -87,13 +88,25 @@ async function onSubmit() {
         >
           <UInput
             v-model="state.password"
-            type="password"
+            :type="showPassword ? 'text' : 'password'"
             placeholder="••••••••"
             icon="i-lucide-key-round"
             size="lg"
             autocomplete="current-password"
             class="w-full"
-          />
+          >
+            <template #trailing>
+              <UButton
+                color="neutral"
+                variant="ghost"
+                :icon="showPassword ? 'i-lucide-eye-off' : 'i-lucide-eye'"
+                size="xs"
+                class="cursor-pointer"
+                :aria-label="showPassword ? 'Скрыть пароль' : 'Показать пароль'"
+                @click="showPassword = !showPassword"
+              />
+            </template>
+          </UInput>
         </UFormField>
 
         <UButton

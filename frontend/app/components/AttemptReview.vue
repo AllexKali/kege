@@ -88,8 +88,8 @@ function paletteColor(status: AnswerStatus | null, answered: boolean): 'primary'
 
       <!-- eslint-disable vue/no-v-html -->
       <div
-        class="text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-        v-html="sanitizeHtml(activeTask.text)"
+        class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+        v-html="renderTaskHtml(activeTask.text)"
       />
       <!-- eslint-enable vue/no-v-html -->
 

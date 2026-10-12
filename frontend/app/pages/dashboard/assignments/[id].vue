@@ -230,6 +230,7 @@ async function checkActive() {
     )
     statuses.value[task.task_id] = res.status
     attemptScore.value = res.attempt_score
+    // Сохраняем правильный ключ, но не показываем в интерфейсе
     if (res.correct_key != null) {
       correctKeys.value[task.task_id] = res.correct_key
     }
@@ -388,18 +389,13 @@ async function submit() {
               :icon="statusMeta(statuses[activeTask.task_id]).icon"
               variant="subtle"
             />
-            <span
-              v-if="isTrainer && (correctKeys[activeTask.task_id] ?? '') !== ''"
-              class="text-sm text-muted"
-            >
-              Правильный ответ: <span class="font-mono text-success">{{ correctKeys[activeTask.task_id] }}</span>
-            </span>
+            <!-- Правильный ответ в тренажёре не показывается сразу - только после завершения тренировки -->
           </div>
 
           <!-- eslint-disable vue/no-v-html -->
           <div
-            class="text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-            v-html="sanitizeHtml(activeTask.text)"
+            class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+            v-html="renderTaskHtml(activeTask.text)"
           />
           <!-- eslint-enable vue/no-v-html -->
 
@@ -589,8 +585,8 @@ async function submit() {
 
             <!-- eslint-disable vue/no-v-html -->
             <div
-              class="text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-              v-html="sanitizeHtml(activeReview.text)"
+              class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+              v-html="renderTaskHtml(activeReview.text)"
             />
             <!-- eslint-enable vue/no-v-html -->
 

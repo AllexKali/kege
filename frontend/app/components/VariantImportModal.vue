@@ -22,13 +22,22 @@ watch(open, (value) => {
 
 async function submit() {
   errorMessage.value = ''
-  const number = Number(kim.value)
-  if (!number || Number.isNaN(number) || kim.value === null) {
+  if (kim.value === null || kim.value === undefined || String(kim.value).trim() === '') {
     errorMessage.value = 'Укажите номер варианта (КИМ)'
     return
   }
-  if (number <= 0) {
+  const number = Number(kim.value)
+  if (Number.isNaN(number)) {
+    errorMessage.value = 'Номер варианта должен быть числом'
+    return
+  }
+  if (!Number.isFinite(number) || number <= 0) {
     errorMessage.value = 'Номер варианта должен быть положительным числом'
+    return
+  }
+  // Проверяем, что это целое число
+  if (!Number.isInteger(number)) {
+    errorMessage.value = 'Номер варианта должен быть целым числом'
     return
   }
 
@@ -95,11 +104,10 @@ async function submit() {
           name="kim"
           required
         >
-          <UInputNumber
-            v-model="kim"
-            :min="1"
-            :max="999999"
-            placeholder="Например, 56789"
+          <UInput
+            v-model.number="kim"
+            type="number"
+            placeholder="Например, 56789 или 25221507"
             :disabled="loading"
             class="w-full"
           />

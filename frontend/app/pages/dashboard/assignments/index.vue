@@ -21,8 +21,29 @@ const deleting = ref(false)
 const editing = ref<AssignmentResponse | null>(null)
 const selected = ref<AssignmentResponse | null>(null)
 
+const search = ref('')
+// Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
+const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'variant', desc: false }])
+
+const filtered = computed(() => {
+  const term = search.value.trim().toLowerCase()
+  if (!term) {
+    return items.value
+  }
+  return items.value.filter((item) => {
+    const variant = (item.variant_title ?? `Вариант #${item.test_template_id}`).toLowerCase()
+    const target = (item.group_name ?? item.student_username ?? '').toLowerCase()
+    return variant.includes(term) || target.includes(term)
+  })
+})
+
 const columns: TableColumn<AssignmentResponse>[] = [
-  { id: 'variant', header: 'Вариант' },
+  {
+    id: 'variant',
+    header: 'Вариант',
+    enableSorting: true,
+    accessorFn: row => row.variant_title ?? `Вариант #${row.test_template_id}`
+  },
   { id: 'mode', header: 'Режим' },
   { id: 'target', header: 'Кому' },
   { id: 'window', header: 'Открытие / дедлайн' },
@@ -170,13 +191,21 @@ function openAssignment(assignment: AssignmentResponse) {
         </p>
       </div>
 
-      <UButton
-        v-if="auth.isTeacher.value"
-        label="Назначить вариант"
-        icon="i-lucide-plus"
-        color="primary"
-        @click="openCreate"
-      />
+      <div class="flex items-center gap-2">
+        <UInput
+          v-model="search"
+          placeholder="Поиск по варианту или назначению"
+          icon="i-lucide-search"
+          class="w-full sm:w-64"
+        />
+        <UButton
+          v-if="auth.isTeacher.value"
+          label="Назначить вариант"
+          icon="i-lucide-plus"
+          color="primary"
+          @click="openCreate"
+        />
+      </div>
     </div>
 
     <UAlert
@@ -200,7 +229,7 @@ function openAssignment(assignment: AssignmentResponse) {
     <!-- Учитель/админ: таблица с управлением -->
     <template v-else-if="auth.isTeacher.value">
       <div
-        v-if="!items.length"
+        v-if="!filtered.length"
         class="rounded-xl border border-dashed border-default p-10 text-center"
       >
         <UIcon
@@ -208,12 +237,13 @@ function openAssignment(assignment: AssignmentResponse) {
           class="size-10 text-muted mx-auto mb-3"
         />
         <p class="font-medium text-highlighted">
-          Назначений пока нет
+          {{ search ? 'Ничего не найдено' : 'Назначений пока нет' }}
         </p>
         <p class="text-sm text-muted mt-1">
-          Назначьте вариант группе или отдельному ученику.
+          {{ search ? 'Измените поисковый запрос.' : 'Назначьте вариант группе или отдельному ученику.' }}
         </p>
         <UButton
+          v-if="!search"
           class="mt-4"
           label="Назначить вариант"
           icon="i-lucide-plus"
@@ -228,14 +258,15 @@ function openAssignment(assignment: AssignmentResponse) {
       >
         <template #header>
           <UBadge
-            :label="`Всего: ${items.length}`"
+            :label="`Всего: ${filtered.length}`"
             color="neutral"
             variant="subtle"
           />
         </template>
 
         <UTable
-          :data="items"
+          v-model:sorting="sorting"
+          :data="filtered"
           :columns="columns"
         >
           <template #variant-cell="{ row }">
@@ -318,7 +349,7 @@ function openAssignment(assignment: AssignmentResponse) {
     <!-- Ученик: карточки назначенных заданий -->
     <template v-else>
       <div
-        v-if="!items.length"
+        v-if="!filtered.length"
         class="rounded-xl border border-dashed border-default p-10 text-center"
       >
         <UIcon
@@ -326,10 +357,10 @@ function openAssignment(assignment: AssignmentResponse) {
           class="size-10 text-muted mx-auto mb-3"
         />
         <p class="font-medium text-highlighted">
-          Пока нет назначенных заданий
+          {{ search ? 'Ничего не найдено' : 'Пока нет назначенных заданий' }}
         </p>
         <p class="text-sm text-muted mt-1">
-          Когда преподаватель назначит вариант, он появится здесь.
+          {{ search ? 'Измените поисковый запрос.' : 'Когда преподаватель назначит вариант, он появится здесь.' }}
         </p>
       </div>
 
@@ -338,7 +369,7 @@ function openAssignment(assignment: AssignmentResponse) {
         class="grid gap-4 lg:grid-cols-2"
       >
         <UCard
-          v-for="assignment in items"
+          v-for="assignment in filtered"
           :key="assignment.id"
         >
           <template #header>
