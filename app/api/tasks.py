@@ -1,3 +1,4 @@
+import logging
 from typing import Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
@@ -7,6 +8,7 @@ from sqlalchemy import delete, func, or_
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, Field
 
+from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.deps import require_role
 from app.models.models import (
@@ -118,11 +120,39 @@ async def import_variant(
         )
     except KEGEImportError as e:
         # Ошибки внешнего сервиса / некорректного номера варианта
+        log_event(
+            "kim_import_failed",
+            "импорт КИМ не удался",
+            level=logging.WARNING,
+            kim_number=kim_number,
+            user_id=str(current_user.id),
+            reason=str(e),
+        )
         raise HTTPException(status_code=502, detail=str(e))
     except Exception as e:
+        log_event(
+            "kim_import_failed",
+            "импорт КИМ завершился ошибкой",
+            level=logging.ERROR,
+            kim_number=kim_number,
+            user_id=str(current_user.id),
+            reason=str(e),
+        )
         raise HTTPException(status_code=500, detail=f"Ошибка при импорте варианта: {str(e)}")
 
     tasks_count = await _count_tasks(session, template.id)
+
+    log_event(
+        "kim_imported",
+        "КИМ импортирован",
+        kim_number=kim_number,
+        template_id=template.id,
+        tasks_count=tasks_count,
+        already_existed=existing_template is not None,
+        refreshed=refresh,
+        is_public=is_public,
+        user_id=str(current_user.id),
+    )
 
     return ImportVariantResponse(
         test_template_id=template.id,

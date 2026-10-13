@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
+from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.deps import get_current_user
 from app.core.grading import grade_answer, task_max_points
@@ -200,6 +201,18 @@ async def start_test_attempt(
             "files": [{"id": f.id, "name": f.name, "relative_url": f.relative_url} for f in task.files]
         })
 
+    log_event(
+        "attempt_started",
+        "ученик начал прохождение",
+        attempt_id=str(new_attempt.id),
+        assignment_id=assignment.id,
+        test_template_id=assignment.test_template_id,
+        mode=assignment.mode,
+        student_id=str(current_user.id),
+        username=current_user.username,
+        tasks_total=len(tasks_for_student),
+    )
+
     return {
         "attempt_id": new_attempt.id,
         "assignment_id": assignment.id,
@@ -270,6 +283,21 @@ async def submit_test_attempt(
 
     statuses = [row.status for row in answers_by_task.values()]
     max_score = sum(task_max_points(task.number, task.key) for task in tasks.values())
+
+    log_event(
+        "attempt_submitted",
+        "попытка сдана",
+        attempt_id=str(attempt.id),
+        assignment_id=attempt.assignment_id,
+        test_template_id=attempt.test_template_id,
+        student_id=str(current_user.id),
+        username=current_user.username,
+        correct_answers=statuses.count("correct"),
+        partial_answers=statuses.count("partial"),
+        total_tasks=len(tasks),
+        score=attempt.score,
+        max_score=max_score,
+    )
 
     return {
         "message": "Тест успешно сдан",
@@ -346,6 +374,18 @@ async def check_task_answer(
     await session.flush()
     attempt.score = await _attempt_score(session, attempt.id)
     await session.commit()
+
+    log_event(
+        "answer_checked",
+        "ответ проверен",
+        attempt_id=str(attempt.id),
+        task_id=str(task.id),
+        task_number=task.number,
+        status=status,
+        points=points,
+        student_id=str(current_user.id),
+        score=attempt.score,
+    )
 
     return {
         "task_id": task.id,

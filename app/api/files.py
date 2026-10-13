@@ -1,3 +1,4 @@
+import logging
 import mimetypes
 import uuid
 from urllib.parse import quote
@@ -8,6 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_current_user
+from app.core.business_log import log_event
 from app.core.database import get_db
 from app.models.models import TestAttempt, TestTemplate, User
 from app.services.file_service import (
@@ -75,6 +77,14 @@ async def download_variant_files_archive(
     try:
         content, files_count = await build_variant_archive(session, template_id)
     except FileFetchError as e:
+        log_event(
+            "file_archive_failed",
+            "не удалось собрать архив варианта",
+            level=logging.WARNING,
+            template_id=template_id,
+            user_id=str(current_user.id),
+            reason=str(e),
+        )
         raise HTTPException(status_code=502, detail=str(e))
 
     if files_count == 0:
@@ -104,8 +114,22 @@ async def download_task_file(
     try:
         content = await fetch_task_file_content(task_file)
     except FileFetchError as e:
+        log_event(
+            "file_fetch_failed",
+            "не удалось скачать файл задания",
+            level=logging.WARNING,
+            file_id=str(file_id),
+            reason=str(e),
+        )
         raise HTTPException(status_code=502, detail=str(e))
     except Exception as e:
+        log_event(
+            "file_fetch_failed",
+            "непредвиденная ошибка при скачивании файла задания",
+            level=logging.ERROR,
+            file_id=str(file_id),
+            reason=str(e),
+        )
         raise HTTPException(status_code=500, detail=f"Внутренняя ошибка сервера: {str(e)}")
 
     media_type = mimetypes.guess_type(task_file.name)[0] or "application/octet-stream"

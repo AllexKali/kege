@@ -69,7 +69,31 @@ docker compose -f docker-compose.yml -f docker-compose.monitoring.yml down
 
 Откройте Grafana → дашборд **KEGE — логи** (папка `KEGE`). Вверху страницы —
 переменные `service` (backend / postgres / frontend) и `level` (info / warning /
-error …) — панели фильтруются по ним.
+error …) — общие панели фильтруются по ним. Ниже добавлены панели
+бизнес-событий: «Бизнес-события backend», «Импорт КИМ», «Вход и пароли»,
+«Импорт КИМ и файлы».
+
+### Бизнес-события
+
+Кроме технических логов backend пишет **события** — короткие записи с полем
+`event` (см. `app/core/business_log.py`). По этому полю строятся панели и
+считаются метрики; остальные поля события (`username`, `kim_number`, `score`
+…) лежат рядом в JSON. Вызовы событий — в `app/api/*.py`.
+
+| `event` | Уровень | Когда пишется |
+|---------|---------|----------------|
+| `login_success` | info | успешный вход |
+| `login_failure` | warning | неверный логин или пароль |
+| `login_blocked` | warning | вход в деактивированную учётную запись |
+| `password_changed` | info | пароль изменён |
+| `password_change_failed` | warning | неверный текущий пароль |
+| `kim_imported` | info | КИМ импортирован с kompege.ru |
+| `kim_import_failed` | warning / error | импорт КИМ не удался (сбой API — error) |
+| `attempt_started` | info | ученик начал прохождение |
+| `attempt_submitted` | info | попытка сдана (есть `score`, `max_score`) |
+| `answer_checked` | info | ответ проверен в режиме тренажёра |
+| `file_fetch_failed` | warning / error | не удалось скачать файл задания |
+| `file_archive_failed` | warning | не удалось собрать архив варианта |
 
 Полезные запросы LogQL (Explore → datasource **Loki**):
 
@@ -82,6 +106,15 @@ error …) — панели фильтруются по ним.
 
 # поиск по тексту
 {service=~"backend|frontend"} |= "Traceback"
+
+# неудачные входы (и другие события авторизации)
+{service="backend"} | json | event=~"login_failure|login_blocked"
+
+# импорт КИМ: успехи и ошибки
+{service="backend"} | json | event=~"kim_imported|kim_import_failed"
+
+# сколько было сдач попыток (график по времени)
+sum(count_over_time({service="backend"} | json | event="attempt_submitted" [$__auto]))
 ```
 
 ## Продакшн

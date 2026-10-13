@@ -1,20 +1,20 @@
+import logging
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
+from app.core.business_log import log_event
 from app.core.database import get_db
 from app.core.security import verify_password, create_access_token, get_password_hash
 from app.models.models import User
 from app.schemas.user import Token, UserResponse, ChangePassword
 from app.api.deps import get_current_user
 
-# Импортируем get_current_user (путь может отличаться в зависимости от структуры вашего проекта)
-from app.api.deps import get_current_user  # <-- Убедитесь, что путь правильный, либо объявите её ниже
+router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
-router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
-router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
 @router.post("/login", response_model=Token)
 async def login(
@@ -27,16 +27,39 @@ async def login(
     user = result.scalar_one_or_none()
 
     if not user or not verify_password(form_data.password, user.password_hash):
+        # Событие для панели «Вход и пароли» в Grafana (без пароля, только логин).
+        log_event(
+            "login_failure",
+            "неудачный вход: неверный логин или пароль",
+            level=logging.WARNING,
+            username=form_data.username,
+            reason="bad_credentials",
+        )
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Неверный логин или пароль",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
     if not user.is_active:
+        log_event(
+            "login_blocked",
+            "вход отклонён: учётная запись деактивирована",
+            level=logging.WARNING,
+            username=user.username,
+            user_id=str(user.id),
+            reason="inactive",
+        )
         raise HTTPException(status_code=403, detail="Учетная запись деактивирована")
 
     access_token = create_access_token(data={"sub": user.username})
+    log_event(
+        "login_success",
+        "вход выполнен",
+        username=user.username,
+        user_id=str(user.id),
+        roles=[role.name for role in user.roles],
+    )
     return {"access_token": access_token, "token_type": "bearer"}
 
 
@@ -54,10 +77,24 @@ async def change_password(
 ):
     """Смена собственного пароля (нужно знать текущий пароль)."""
     if not verify_password(data.old_password, current_user.password_hash):
+        log_event(
+            "password_change_failed",
+            "смена пароля: неверный текущий пароль",
+            level=logging.WARNING,
+            username=current_user.username,
+            user_id=str(current_user.id),
+            reason="bad_password",
+        )
         raise HTTPException(status_code=400, detail="Неверный текущий пароль")
 
     current_user.password_hash = get_password_hash(data.new_password)
     # Ученик сменил пароль сам — изначальный пароль больше не хранится
     current_user.initial_password = None
     await session.commit()
+    log_event(
+        "password_changed",
+        "пароль изменён",
+        username=current_user.username,
+        user_id=str(current_user.id),
+    )
     return {"message": "Пароль успешно изменён"}
