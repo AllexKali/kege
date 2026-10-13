@@ -107,3 +107,71 @@ async def test_submit_ignores_foreign_tasks(client, student_headers, enrolled_as
     )
     assert resp.status_code == 200
     assert resp.json()["correct_answers"] == 0
+
+
+async def test_start_attempt_resumes_unfinished(client, student_headers, enrolled_assignment):
+    """Повторный start не создаёт новую попытку, а возвращает ту же."""
+    first = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    assert first["resumed"] is False
+
+    second = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    assert second["attempt_id"] == first["attempt_id"]
+    assert second["resumed"] is True
+
+
+async def test_draft_saved_and_restored_on_resume(client, student_headers, enrolled_assignment):
+    """Черновик ответов сохраняется и восстанавливается при возобновлении."""
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+    first_task = started["tasks"][0]
+
+    save = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": first_task["task_id"], "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 200, save.text
+    assert save.json()["saved"] == 1
+
+    resumed = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    assert resumed["resumed"] is True
+    restored = next(t for t in resumed["tasks"] if t["task_id"] == first_task["task_id"])
+    assert restored["user_answer"] == "42"
+
+
+async def test_resume_does_not_consume_limit(client, teacher_headers, student_headers, enrolled_assignment):
+    """Возобновление незавершённой попытки не упирается в лимит."""
+    resp = await client.post(
+        "/api/v1/assignments/",
+        json={
+            "test_template_id": enrolled_assignment["test_template_id"],
+            "group_id": enrolled_assignment["group_id"],
+            "max_attempts": 1,
+        },
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    limited_id = resp.json()["id"]
+
+    first = await _start(client, student_headers, limited_id)
+    second = await _start(client, student_headers, limited_id)
+    assert second["attempt_id"] == first["attempt_id"]
+    assert second["resumed"] is True
+
+
+async def test_draft_rejected_for_finished_attempt(client, student_headers, enrolled_assignment):
+    """После сдачи черновик по попытке сохранить нельзя."""
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+
+    await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": started["tasks"][0]["task_id"], "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    save = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": started["tasks"][0]["task_id"], "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 400

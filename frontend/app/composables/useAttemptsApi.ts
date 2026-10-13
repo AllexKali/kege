@@ -39,6 +39,13 @@ export function useAttemptsApi() {
       }),
 
     /** Подробный разбор попытки (правильные ответы — если разрешено). */
-    detail: (attemptId: string) => request<AttemptDetail>(`/api/v1/attempts/${attemptId}`)
+    detail: (attemptId: string) => request<AttemptDetail>(`/api/v1/attempts/${attemptId}`),
+
+    /** Черновик: сохранить ответы без проверки (режим «Проверочная»). */
+    saveDraft: (attemptId: string, answers: AttemptSubmitItem[]) =>
+      request<{ saved: number }>(`/api/v1/attempts/${attemptId}/answers`, {
+        method: 'PUT',
+        body: { answers }
+      })
   }
 }

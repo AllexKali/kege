@@ -176,6 +176,10 @@ export interface AttemptTask {
   number: number
   text: string
   files: AttemptFile[]
+  /** Сохранённый ранее ответ (при возобновлении попытки), иначе пусто. */
+  user_answer?: string
+  /** Статус проверки сохранённого ответа (только режим тренажёра). */
+  status?: AnswerStatus | null
 }
 
 export interface StartedAttempt {
@@ -184,6 +188,8 @@ export interface StartedAttempt {
   test_template_id?: number
   mode?: AssignmentMode
   started_at: string
+  /** true, если попытка была возобновлена, а не создана заново. */
+  resumed?: boolean
   tasks: AttemptTask[]
 }
 

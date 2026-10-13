@@ -90,6 +90,7 @@ error …) — общие панели фильтруются по ним. Ни�
 | `kim_imported` | info | КИМ импортирован с kompege.ru |
 | `kim_import_failed` | warning / error | импорт КИМ не удался (сбой API — error) |
 | `attempt_started` | info | ученик начал прохождение |
+| `attempt_resumed` | info | ученик продолжил незавершённую попытку |
 | `attempt_submitted` | info | попытка сдана (есть `score`, `max_score`) |
 | `answer_checked` | info | ответ проверен в режиме тренажёра |
 | `file_fetch_failed` | warning / error | не удалось скачать файл задания |

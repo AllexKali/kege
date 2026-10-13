@@ -43,6 +43,10 @@ class CheckAnswerRequest(BaseModel):
     user_answer: str = ""
 
 
+class SaveAnswersRequest(BaseModel):
+    answers: List[SubmitAnswerItem]
+
+
 # --- Вспомогательные функции ---
 
 async def _load_attempt(session: AsyncSession, attempt_id: uuid.UUID) -> TestAttempt:
@@ -147,25 +151,7 @@ async def start_test_attempt(
     if assignment.deadline and datetime.utcnow() > assignment.deadline:
         raise HTTPException(status_code=400, detail="Срок сдачи этого теста уже истек")
 
-    # 5. Проверяем лимит попыток, если он задан
-    if assignment.max_attempts is not None:
-        attempts_made = (
-            await session.execute(
-                select(func.count())
-                .select_from(TestAttempt)
-                .where(
-                    TestAttempt.assignment_id == assignment.id,
-                    TestAttempt.student_id == current_user.id,
-                )
-            )
-        ).scalar_one()
-        if attempts_made >= assignment.max_attempts:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Исчерпан лимит попыток ({assignment.max_attempts})",
-            )
-
-    # 4. Получаем задачи варианта (TestTemplateTask) вместе с самими задачами (Task), отсортированные по порядку
+    # 5. Получаем задачи варианта (TestTemplateTask) вместе с самими задачами (Task), отсортированные по порядку
     tasks_stmt = (
         select(Task, TestTemplateTask.order)
         .options(selectinload(Task.files))  # Подгружаем файлы сразу, иначе lazy-load упадёт в async-контексте
@@ -179,46 +165,95 @@ async def start_test_attempt(
     if not rows:
         raise HTTPException(status_code=400, detail="В этом варианте пока нет задач")
 
-    # 4. Создаем попытку (TestAttempt)
-    new_attempt = TestAttempt(
-        assignment_id=assignment.id,
-        test_template_id=assignment.test_template_id,
-        student_id=current_user.id,
-        started_at=datetime.utcnow()
-    )
-    session.add(new_attempt)
-    await session.commit()
-    await session.refresh(new_attempt)
+    # 6. Если у ученика уже есть незавершённая попытка по этому назначению —
+    #    продолжаем её, а не создаём новую: так не теряются ответы и не
+    #    расходуется лимит попыток.
+    attempt = (
+        await session.execute(
+            select(TestAttempt)
+            .where(
+                TestAttempt.assignment_id == assignment.id,
+                TestAttempt.student_id == current_user.id,
+                TestAttempt.finished_at.is_(None),
+            )
+            .order_by(TestAttempt.started_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    resumed = attempt is not None
 
-    # 5. Формируем список задач для ученика (скрываем правильные ответы!)
+    if attempt is None:
+        # 7. Проверяем лимит попыток, если он задан
+        if assignment.max_attempts is not None:
+            attempts_made = (
+                await session.execute(
+                    select(func.count())
+                    .select_from(TestAttempt)
+                    .where(
+                        TestAttempt.assignment_id == assignment.id,
+                        TestAttempt.student_id == current_user.id,
+                    )
+                )
+            ).scalar_one()
+            if attempts_made >= assignment.max_attempts:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Исчерпан лимит попыток ({assignment.max_attempts})",
+                )
+
+        # 8. Создаем попытку (TestAttempt)
+        attempt = TestAttempt(
+            assignment_id=assignment.id,
+            test_template_id=assignment.test_template_id,
+            student_id=current_user.id,
+            started_at=datetime.utcnow()
+        )
+        session.add(attempt)
+        await session.commit()
+        await session.refresh(attempt)
+
+    # 9. Ранее сохранённые ответы — чтобы ученик продолжил с того же места
+    answer_rows = (
+        await session.execute(
+            select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
+        )
+    ).scalars().all()
+    answers_by_task = {row.task_id: row for row in answer_rows}
+
+    # 10. Формируем список задач для ученика (скрываем правильные ответы!)
     tasks_for_student = []
     for task, order in rows:
+        saved = answers_by_task.get(task.id)
         tasks_for_student.append({
             "order": order,
             "task_id": task.id,
             "number": task.number,  # Номер задания из ЕГЭ (1-27)
             "text": task.text,
-            "files": [{"id": f.id, "name": f.name, "relative_url": f.relative_url} for f in task.files]
+            "files": [{"id": f.id, "name": f.name, "relative_url": f.relative_url} for f in task.files],
+            "user_answer": saved.user_answer if saved else "",
+            "status": saved.status if saved else None,
         })
 
     log_event(
-        "attempt_started",
-        "ученик начал прохождение",
-        attempt_id=str(new_attempt.id),
+        "attempt_resumed" if resumed else "attempt_started",
+        "ученик продолжил прохождение" if resumed else "ученик начал прохождение",
+        attempt_id=str(attempt.id),
         assignment_id=assignment.id,
         test_template_id=assignment.test_template_id,
         mode=assignment.mode,
         student_id=str(current_user.id),
         username=current_user.username,
         tasks_total=len(tasks_for_student),
+        resumed=resumed,
     )
 
     return {
-        "attempt_id": new_attempt.id,
+        "attempt_id": attempt.id,
         "assignment_id": assignment.id,
         "test_template_id": assignment.test_template_id,
         "mode": assignment.mode,
-        "started_at": new_attempt.started_at,
+        "started_at": attempt.started_at,
+        "resumed": resumed,
         "tasks": tasks_for_student
     }
 
@@ -309,6 +344,67 @@ async def submit_test_attempt(
         "max_score": max_score,
         "finished_at": attempt.finished_at
     }
+
+
+@router.put("/{attempt_id}/answers")
+async def save_attempt_answers(
+    attempt_id: uuid.UUID,
+    data: SaveAnswersRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+    """
+    Промежуточное сохранение ответов (черновик) без проверки.
+
+    Нужно для режима «Проверочная»: ответы сохраняются по ходу решения, чтобы
+    ученик мог закрыть страницу и продолжить попытку без потери введённого.
+    Начисление баллов происходит только при сдаче.
+    """
+    attempt = await _load_attempt(session, attempt_id)
+
+    if attempt.student_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Это чужая попытка")
+
+    if attempt.finished_at:
+        raise HTTPException(status_code=400, detail="Эта попытка уже завершена")
+
+    if not data.answers:
+        return {"saved": 0}
+
+    task_ids = {ans.task_id for ans in data.answers}
+    existing_rows = (
+        await session.execute(
+            select(StudentAnswer).where(
+                StudentAnswer.attempt_id == attempt.id,
+                StudentAnswer.task_id.in_(task_ids),
+            )
+        )
+    ).scalars().all()
+    answers_by_task = {row.task_id: row for row in existing_rows}
+
+    # Черновик не проверяем: сохраняем только введённый ответ, баллы — при сдаче.
+    tasks = await _variant_tasks(session, attempt.test_template_id)
+    for ans in data.answers:
+        if ans.task_id not in tasks:
+            continue  # Пропускаем чужие/несуществующие задачи
+
+        row = answers_by_task.get(ans.task_id)
+        if row is None:
+            row = StudentAnswer(
+                attempt_id=attempt.id,
+                task_id=ans.task_id,
+                user_answer=ans.user_answer,
+                is_correct=False,
+                status="incorrect",
+                points=0.0,
+            )
+            session.add(row)
+            answers_by_task[ans.task_id] = row
+        else:
+            row.user_answer = ans.user_answer
+
+    await session.commit()
+    return {"saved": len(data.answers)}
 
 
 @router.post("/{attempt_id}/check")

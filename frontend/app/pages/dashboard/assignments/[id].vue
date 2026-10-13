@@ -40,6 +40,10 @@ const review = ref<AttemptDetail | null>(null)
 const confirmSubmitOpen = ref(false)
 const downloadingFiles = ref(false)
 
+// Черновик ответов (режим «Проверочная») — сохраняется по ходу решения.
+let draftTimer: ReturnType<typeof setTimeout> | null = null
+let draftSaving = false
+
 const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer')
 const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
 
@@ -192,6 +196,12 @@ onBeforeUnmount(() => {
     clearInterval(clockTimer)
     clockTimer = null
   }
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+    draftTimer = null
+  }
+  // Последняя попытка сохранить черновик при уходе со страницы.
+  void saveDraft()
 })
 
 watch(assignmentId, () => {
@@ -201,6 +211,13 @@ watch(assignmentId, () => {
 
 const attemptsUsed = computed(
   () => myAttempts.value.filter(item => item.assignment_id === assignmentId.value).length
+)
+
+/** Незавершённая попытка по этому назначению (её можно продолжить, не тратя лимит). */
+const unfinishedAttempt = computed(
+  () => myAttempts.value.find(
+    item => item.assignment_id === assignmentId.value && !item.is_finished
+  ) ?? null
 )
 
 interface RunStatus {
@@ -223,7 +240,7 @@ const status = computed<RunStatus>(() => {
   if (deadline && current > deadline) {
     return { label: 'Срок истёк', color: 'error', canStart: false }
   }
-  if (a.max_attempts != null && attemptsUsed.value >= a.max_attempts) {
+  if (a.max_attempts != null && attemptsUsed.value >= a.max_attempts && !unfinishedAttempt.value) {
     return { label: 'Попытки исчерпаны', color: 'neutral', canStart: false }
   }
   return { label: 'Доступно', color: 'success', canStart: true }
@@ -287,10 +304,24 @@ async function start() {
     resetRun()
     attempt.value = started
     const initial: Record<string, string> = {}
+    const restored: Record<string, AnswerStatus> = {}
     for (const task of started.tasks) {
-      initial[task.task_id] = ''
+      // Возобновление: подставляем ранее сохранённые ответы.
+      initial[task.task_id] = task.user_answer ?? ''
+      // Статусы проверки осмысленны только в тренажёре (там проверка по заданиям).
+      if (isTrainer.value && task.status) {
+        restored[task.task_id] = task.status
+      }
     }
     answers.value = initial
+    statuses.value = restored
+    if (started.resumed) {
+      toast.add({
+        title: 'Продолжаем попытку',
+        description: 'Ранее сохранённые ответы восстановлены.',
+        color: 'info'
+      })
+    }
   } catch (err) {
     toast.add({
       title: 'Не удалось начать прохождение',
@@ -301,6 +332,45 @@ async function start() {
     starting.value = false
   }
 }
+
+// ---- Черновик ответов (режим «Проверочная») ----
+// Ответы сохраняются с задержкой по ходу решения, чтобы попытку можно было
+// продолжить без потери введённого. Баллы при этом не начисляются.
+async function saveDraft(): Promise<void> {
+  const current = attempt.value
+  if (!current || isTrainer.value || !isStudent.value || draftSaving) {
+    return
+  }
+  const payload = current.tasks
+    .filter(task => answerOf(task.task_id).trim() !== '')
+    .map(task => ({ task_id: task.task_id, user_answer: answerOf(task.task_id) }))
+  if (!payload.length) {
+    return
+  }
+  draftSaving = true
+  try {
+    await attemptsApi.saveDraft(current.attempt_id, payload)
+  } catch {
+    // Черновик вспомогательный: сбой сохранения не мешает решать задания.
+  } finally {
+    draftSaving = false
+  }
+}
+
+function scheduleDraftSave(): void {
+  if (isTrainer.value || !attempt.value || !isStudent.value) {
+    return
+  }
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+  }
+  draftTimer = setTimeout(() => {
+    draftTimer = null
+    void saveDraft()
+  }, 1500)
+}
+
+watch(answers, () => scheduleDraftSave(), { deep: true })
 
 async function checkActive() {
   const task = activeTask.value
@@ -842,19 +912,23 @@ async function submit() {
             />
             <div>
               <p class="font-medium text-highlighted">
-                {{ status.canStart ? 'Готовы приступить?' : 'Прохождение недоступно' }}
+                {{ !status.canStart
+                  ? 'Прохождение недоступно'
+                  : (unfinishedAttempt ? 'Продолжить попытку?' : 'Готовы приступить?') }}
               </p>
               <p class="text-sm text-muted mt-1">
-                {{ status.canStart
-                  ? (isTrainer
-                    ? 'Задания открываются по одному. После кнопки «Ответить» вы сразу увидите результат.'
-                    : 'Введите ответы на все задания, а затем нажмите «Отправить ответы».')
-                  : status.label }}
+                {{ !status.canStart
+                  ? status.label
+                  : (unfinishedAttempt
+                    ? 'У вас есть незавершённая попытка: сохранённые ответы восстановятся, лимит не потратится.'
+                    : (isTrainer
+                      ? 'Задания открываются по одному. После кнопки «Ответить» вы сразу увидите результат.'
+                      : 'Введите ответы на все задания, а затем нажмите «Отправить ответы».')) }}
               </p>
             </div>
             <UButton
-              label="Начать прохождение"
-              icon="i-lucide-play"
+              :label="unfinishedAttempt ? 'Продолжить' : 'Начать прохождение'"
+              :icon="unfinishedAttempt ? 'i-lucide-rotate-ccw' : 'i-lucide-play'"
               color="primary"
               size="lg"
               :loading="starting"

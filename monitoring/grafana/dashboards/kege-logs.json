@@ -246,7 +246,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"login_success|attempt_started|answer_checked|attempt_submitted\" [$__auto]))",
+          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"login_success|attempt_started|attempt_resumed|answer_checked|attempt_submitted\" [$__auto]))",
           "legendFormat": "{{event}}",
           "queryType": "range",
           "refId": "A"
