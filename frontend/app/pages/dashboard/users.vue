@@ -9,12 +9,6 @@ const auth = useAuth()
 const { copy } = useCopyToClipboard()
 const toast = useToast()
 
-const roleLabels: Record<string, string> = {
-  student: 'Ученик',
-  teacher: 'Учитель',
-  admin: 'Администратор'
-}
-
 const users = ref<UserResponse[]>([])
 const total = ref(0)
 const loading = ref(false)
@@ -54,7 +48,7 @@ const roleItems = computed(() => [
   { label: 'Все роли', value: 'all' },
   { label: 'Ученик', value: 'student' },
   { label: 'Учитель', value: 'teacher' },
-  { label: 'Администратор', value: 'admin' }
+  { label: 'Админ', value: 'admin' }
 ])
 
 function formatDate(value: string) {
@@ -347,7 +341,7 @@ async function confirmDelete() {
             <UBadge
               v-for="role in row.original.roles"
               :key="role.id"
-              :label="roleLabels[role.name] || role.name"
+              :label="roleLabel(role.name)"
               color="primary"
               variant="subtle"
             />

@@ -9,7 +9,7 @@ useHead({
 })
 
 useSeoMeta({
-  titleTemplate: titleChunk => titleChunk ? `${titleChunk} · КЕГЭ` : 'КЕГЭ — платформа подготовки',
+  titleTemplate: titleChunk => titleChunk ? `${titleChunk} · КЕГЭ` : 'КЕГЭ',
   description: 'Тренировочная платформа ЕГЭ по информатике: варианты с kompege.ru, группы, назначения и автоматическая проверка.'
 })
 </script>

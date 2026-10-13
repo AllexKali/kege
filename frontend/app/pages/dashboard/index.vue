@@ -102,10 +102,9 @@ const allLinks: QuickLink[] = [
             </h1>
             <p class="text-sm text-muted">
               Вы вошли в платформу КЕГЭ как <UBadge
-                :label="auth.primaryRole.value"
+                :label="roleLabel(auth.primaryRole.value)"
                 color="primary"
                 variant="subtle"
-                class="capitalize"
               />
             </p>
           </div>

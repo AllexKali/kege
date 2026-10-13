@@ -99,10 +99,9 @@ function signOut() {
           </template>
           <template #right>
             <UBadge
-              :label="auth.primaryRole.value"
+              :label="roleLabel(auth.primaryRole.value)"
               color="primary"
               variant="subtle"
-              class="capitalize"
             />
             <UColorModeButton />
           </template>

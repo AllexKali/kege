@@ -9,12 +9,6 @@ const form = reactive({ old_password: '', new_password: '', confirm: '' })
 const loading = ref(false)
 const errorMessage = ref('')
 
-const roleLabels: Record<string, string> = {
-  student: 'Ученик',
-  teacher: 'Учитель',
-  admin: 'Администратор'
-}
-
 const createdAt = computed(() => {
   if (!auth.user.value?.created_at) {
     return '—'
@@ -87,7 +81,7 @@ async function onChangePassword() {
             <UBadge
               v-for="role in auth.user.value?.roles || []"
               :key="role.id"
-              :label="roleLabels[role.name] || role.name"
+              :label="roleLabel(role.name)"
               color="primary"
               variant="subtle"
             />

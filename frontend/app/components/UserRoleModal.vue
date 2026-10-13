@@ -17,7 +17,7 @@ const errorMessage = ref('')
 const roleItems: { label: string, value: RoleName, description: string }[] = [
   { label: 'Ученик', value: 'student', description: 'Проходит назначенные варианты' },
   { label: 'Учитель', value: 'teacher', description: 'Ведёт группы, выдаёт задания, видит аналитику' },
-  { label: 'Администратор', value: 'admin', description: 'Полный доступ, включая управление пользователями' }
+  { label: 'Админ', value: 'admin', description: 'Полный доступ, включая управление пользователями' }
 ]
 
 const currentRole = computed<RoleName>(() => (props.user?.roles[0]?.name as RoleName) ?? 'student')

@@ -20,7 +20,7 @@ const errorMessage = ref('')
 
 const roleItems: { label: string, value: RoleName, description: string }[] = [
   { label: 'Учитель', value: 'teacher', description: 'Ведёт группы, выдаёт задания, видит аналитику' },
-  { label: 'Администратор', value: 'admin', description: 'Полный доступ, включая управление пользователями' },
+  { label: 'Админ', value: 'admin', description: 'Полный доступ, включая управление пользователями' },
   { label: 'Ученик', value: 'student', description: 'Проходит назначенные варианты' }
 ]
 
