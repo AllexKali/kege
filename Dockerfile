@@ -28,9 +28,6 @@ COPY --from=deps /usr/local/bin /usr/local/bin
 
 COPY . .
 
-# Create storage directory for files
-RUN mkdir -p storage/files
-
 EXPOSE 8000
 
 # Run migrations and start server

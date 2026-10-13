@@ -114,7 +114,7 @@ class TaskFile(Base):
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)         # Напр. "9.ods"
     relative_url: Mapped[str] = mapped_column(String(500), nullable=False) # "/files/c_vO-Q9as.ods"
-    local_path: Mapped[Optional[str]] = mapped_column(String(500), nullable=True) # Заполняется при 1-м скачивании
+    # Файлы не хранятся у нас: содержимое каждый раз скачивается с kompege.ru по relative_url.
 
     task: Mapped[Task] = relationship(Task, back_populates="files")
 

@@ -5,6 +5,7 @@ definePageMeta({ title: 'Вариант (КИМ)', roles: ['teacher', 'admin'] }
 
 const route = useRoute()
 const api = useVariantsApi()
+const { downloadFile } = useApi()
 const toast = useToast()
 const { user, isAdmin } = useAuth()
 
@@ -19,6 +20,12 @@ const editOpen = ref(false)
 const editing = ref<TaskPreview | null>(null)
 const search = ref('')
 const visibilitySaving = ref(false)
+const downloadingFiles = ref(false)
+
+/** Есть ли в варианте вложенные файлы (тогда доступно скачивание архивом). */
+const hasFiles = computed(
+  () => (variant.value?.tasks ?? []).some(task => (task.files?.length ?? 0) > 0)
+)
 
 async function load() {
   if (!Number.isFinite(variantId)) {
@@ -86,6 +93,30 @@ async function toggleVisibility() {
     })
   } finally {
     visibilitySaving.value = false
+  }
+}
+
+/** Имя ZIP-архива по названию варианта (без запрещённых в ФС символов). */
+function archiveFilename(): string {
+  const safe = (variant.value?.title ?? `variant-${variantId}`)
+    .replace(/[\\/:*?"<>|]+/g, '_')
+    .trim()
+  return `${safe || 'variant-files'}.zip`
+}
+
+/** Скачать все файлы варианта одним архивом (backend тянет их с kompege). */
+async function downloadAllFiles(): Promise<void> {
+  downloadingFiles.value = true
+  try {
+    await downloadFile(`/api/v1/files/variant/${variantId}/archive`, archiveFilename())
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось скачать файлы',
+      description: apiErrorMessage(err, 'Архив недоступен'),
+      color: 'error'
+    })
+  } finally {
+    downloadingFiles.value = false
   }
 }
 
@@ -197,16 +228,28 @@ function onTaskSaved(task: TaskResponse) {
             Автор: {{ variant.author_username }}
           </span>
         </div>
-        <UButton
-          v-if="canManage"
-          :label="variant.is_public ? 'Сделать личным' : 'Сделать общим'"
-          :icon="variant.is_public ? 'i-lucide-lock' : 'i-lucide-globe'"
-          color="neutral"
-          variant="subtle"
-          size="sm"
-          :loading="visibilitySaving"
-          @click="toggleVisibility"
-        />
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton
+            v-if="hasFiles"
+            label="Скачать все файлы"
+            icon="i-lucide-download"
+            color="neutral"
+            variant="subtle"
+            size="sm"
+            :loading="downloadingFiles"
+            @click="downloadAllFiles"
+          />
+          <UButton
+            v-if="canManage"
+            :label="variant.is_public ? 'Сделать личным' : 'Сделать общим'"
+            :icon="variant.is_public ? 'i-lucide-lock' : 'i-lucide-globe'"
+            color="neutral"
+            variant="subtle"
+            size="sm"
+            :loading="visibilitySaving"
+            @click="toggleVisibility"
+          />
+        </div>
       </div>
       <div class="space-y-3">
         <div

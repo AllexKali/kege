@@ -11,7 +11,7 @@
 #   - исходники НЕ монтируются: код берётся из собранных образов;
 #   - backend стартует без --reload и сам применяет миграции alembic при запуске;
 #   - frontend собирается в отдельный образ и отдаётся Node/Nitro;
-#   - файлы задач хранятся в именованном томе kege_files и не теряются при пересборке.
+#   - файлы задач не хранятся на сервере: они скачиваются с kompege.ru по запросу.
 
 services:
   db:
@@ -50,9 +50,6 @@ services:
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
-    volumes:
-      # Загруженные файлы задач переживают пересборку контейнера.
-      - kege_files:/app/storage/files
     depends_on:
       db:
         condition: service_healthy
@@ -73,4 +70,3 @@ services:
 
 volumes:
   kege_pgdata:
-  kege_files:

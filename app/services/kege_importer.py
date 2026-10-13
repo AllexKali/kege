@@ -254,7 +254,6 @@ async def import_kim_to_db(
                         task_id=task.id,
                         name=file_name,
                         relative_url=rel_url,
-                        local_path=None  # Заполнится позже при "ленивом" скачивании
                     )
                     session.add(new_file)
 

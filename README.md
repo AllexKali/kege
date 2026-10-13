@@ -122,7 +122,8 @@ docker volume ls                           # список томов
 | Analytics | `GET /api/v1/analytics/students/{id}` | teacher/admin; ученик — себе | Успеваемость ученика |
 | Analytics | `GET /api/v1/analytics/groups/{id}/tasks-stats` | teacher/admin | Срез по номерам заданий |
 | Analytics | `GET /api/v1/analytics/attempts/{id}/details` | teacher/admin | Разбор попытки |
-| Files | `GET /api/v1/files/{file_id}` | авторизованные | Скачать файл задачи |
+| Files | `GET /api/v1/files/{file_id}` | по UUID файла | Скачать файл задачи (каждый раз тянется с kompege.ru) |
+| Files | `GET /api/v1/files/variant/{id}/archive` | по доступу к варианту | Скачать все файлы варианта одним ZIP-архивом |
 
 ---
 

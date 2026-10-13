@@ -44,7 +44,6 @@ services:
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini
       - ./requirements-dev.txt:/app/requirements-dev.txt
-      - ./storage/files:/app/storage/files
     depends_on:
       db:
         condition: service_healthy

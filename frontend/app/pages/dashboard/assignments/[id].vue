@@ -15,6 +15,7 @@ const route = useRoute()
 const auth = useAuth()
 const api = useAssignmentsApi()
 const attemptsApi = useAttemptsApi()
+const { downloadFile } = useApi()
 const toast = useToast()
 
 const assignmentId = computed(() => Number(route.params.id))
@@ -37,11 +38,27 @@ const checking = ref(false)
 const result = ref<AttemptResult | null>(null)
 const review = ref<AttemptDetail | null>(null)
 const confirmSubmitOpen = ref(false)
+const downloadingFiles = ref(false)
 
 const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer')
 const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
-const activeTask = computed<AttemptTask | null>(() => tasks.value[activeIndex.value] ?? null)
-const activeReview = computed(() => review.value?.tasks[activeIndex.value] ?? null)
+
+// Слайд 0 — информационный (соглашения), далее задания. Палитра и навигация
+// работают по общему индексу, поэтому activeIndex === 0 — это инфо-слайд.
+const taskIndex = computed(() => activeIndex.value - 1)
+const onIntro = computed(() => activeIndex.value === 0)
+const activeTask = computed<AttemptTask | null>(
+  () => (taskIndex.value >= 0 ? tasks.value[taskIndex.value] ?? null : null)
+)
+const activeReview = computed(() =>
+  taskIndex.value >= 0 ? review.value?.tasks[taskIndex.value] ?? null : null
+)
+
+/** Есть ли в варианте вложенные файлы (тогда показываем кнопку архива). */
+const hasFiles = computed(() => {
+  const list = review.value ? review.value.tasks : tasks.value
+  return list.some(task => (task.files?.length ?? 0) > 0)
+})
 
 /** Табличное поле ввода ответа для заданий 25, 26 и 27. */
 const activeAnswerTable = computed(() =>
@@ -52,27 +69,44 @@ const answeredCount = computed(
 )
 
 interface PaletteItem {
-  taskId: string
+  kind: 'intro' | 'task'
+  taskId: string | null
   label: number
   status: AnswerStatus | null
   answered: boolean
 }
 
 const palette = computed<PaletteItem[]>(() => {
+  // Первый элемент — информационный слайд (соглашения + файлы).
+  const intro: PaletteItem = {
+    kind: 'intro',
+    taskId: null,
+    label: 0,
+    status: null,
+    answered: false
+  }
   if (review.value) {
-    return review.value.tasks.map(task => ({
+    return [
+      intro,
+      ...review.value.tasks.map(task => ({
+        kind: 'task' as const,
+        taskId: task.task_id,
+        label: task.order,
+        status: task.status,
+        answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
+      }))
+    ]
+  }
+  return [
+    intro,
+    ...tasks.value.map(task => ({
+      kind: 'task' as const,
       taskId: task.task_id,
       label: task.order,
-      status: task.status,
-      answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
+      status: statuses.value[task.task_id] ?? null,
+      answered: (answers.value[task.task_id] ?? '').trim() !== ''
     }))
-  }
-  return tasks.value.map(task => ({
-    taskId: task.task_id,
-    label: task.order,
-    status: statuses.value[task.task_id] ?? null,
-    answered: (answers.value[task.task_id] ?? '').trim() !== ''
-  }))
+  ]
 })
 
 interface StatusMeta {
@@ -211,6 +245,34 @@ function step(delta: number): void {
   const next = activeIndex.value + delta
   if (next >= 0 && next < palette.value.length) {
     activeIndex.value = next
+  }
+}
+
+/** Имя ZIP-архива по названию варианта (без запрещённых в файловых системах символов). */
+function archiveFilename(): string {
+  const title = assignment.value?.variant_title
+    ?? `variant-${assignment.value?.test_template_id ?? ''}`
+  const safe = title.replace(/[\\/:*?"<>|]+/g, '_').trim()
+  return `${safe || 'variant-files'}.zip`
+}
+
+/** Скачать все файлы варианта одним архивом (backend спросит их с kompege). */
+async function downloadAllFiles(): Promise<void> {
+  const templateId = assignment.value?.test_template_id
+  if (!templateId) {
+    return
+  }
+  downloadingFiles.value = true
+  try {
+    await downloadFile(`/api/v1/files/variant/${templateId}/archive`, archiveFilename())
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось скачать файлы',
+      description: apiErrorMessage(err, 'Архив недоступен'),
+      color: 'error'
+    })
+  } finally {
+    downloadingFiles.value = false
   }
 }
 
@@ -381,23 +443,31 @@ async function submit() {
           </div>
         </template>
 
-        <!-- Палитра номеров заданий -->
+        <!-- Палитра: первый элемент — информационный слайд, далее задания -->
         <div class="flex flex-wrap gap-2">
           <UButton
             v-for="(item, index) in palette"
             :key="index"
-            :label="String(item.label)"
+            :label="item.kind === 'intro' ? undefined : String(item.label)"
+            :icon="item.kind === 'intro' ? 'i-lucide-book-open-text' : undefined"
             :color="paletteColor(item)"
             :variant="index === activeIndex ? 'solid' : 'subtle'"
             size="sm"
-            :aria-label="`Задание ${item.label}`"
+            :aria-label="item.kind === 'intro' ? 'Соглашения и файлы' : `Задание ${item.label}`"
             @click="selectTask(index)"
           />
         </div>
 
+        <VariantIntro
+          v-if="onIntro"
+          :has-files="hasFiles"
+          :downloading="downloadingFiles"
+          class="mt-6 border-t border-default pt-6"
+          @download="downloadAllFiles"
+        />
         <!-- Текущее задание -->
         <div
-          v-if="activeTask"
+          v-else-if="activeTask"
           class="mt-6 space-y-4 border-t border-default pt-6"
         >
           <div class="flex flex-wrap items-center gap-2">
@@ -591,16 +661,25 @@ async function submit() {
             <UButton
               v-for="(item, index) in palette"
               :key="index"
-              :label="String(item.label)"
+              :label="item.kind === 'intro' ? undefined : String(item.label)"
+              :icon="item.kind === 'intro' ? 'i-lucide-book-open-text' : undefined"
               :color="paletteColor(item)"
               :variant="index === activeIndex ? 'solid' : 'subtle'"
               size="sm"
+              :aria-label="item.kind === 'intro' ? 'Соглашения и файлы' : `Задание ${item.label}`"
               @click="selectTask(index)"
             />
           </div>
 
+          <VariantIntro
+            v-if="onIntro"
+            :has-files="hasFiles"
+            :downloading="downloadingFiles"
+            class="mt-6"
+            @download="downloadAllFiles"
+          />
           <div
-            v-if="activeReview"
+            v-else-if="activeReview"
             class="mt-6 space-y-4"
           >
             <div class="flex flex-wrap items-center gap-2">

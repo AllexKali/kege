@@ -1,6 +1,9 @@
 """Тесты импорта вариантов и файлов: /api/v1/tasks/*, /api/v1/files/*"""
+import io
 import uuid
+import zipfile
 
+from app.services.file_service import FileFetchError
 from tests.conftest import FAKE_TASKS, create_group
 
 
@@ -442,25 +445,151 @@ async def test_teacher_cannot_assign_foreign_private_variant(
 
 # ------------------------------------------------------------------ файлы
 
-async def test_download_file_ok(client, monkeypatch, tmp_path):
-    path = tmp_path / "sample_a.ods"
-    path.write_bytes(b"fake-file-content")
+class _FakeFile:
+    """Заглушка TaskFile для тестов стриминга файлов."""
 
-    async def fake_get_or_download(file_id, session):
-        return str(path)
+    def __init__(self, name="a.ods", relative_url="/files/a.ods"):
+        self.name = name
+        self.relative_url = relative_url
 
-    monkeypatch.setattr("app.api.files.get_or_download_file", fake_get_or_download)
+
+async def test_download_file_streams_from_kompege(client, monkeypatch):
+    """Файл скачивается с kompege и отдаётся, на диск ничего не сохраняется."""
+
+    async def fake_get_task_file(session, file_id):
+        return _FakeFile()
+
+    async def fake_fetch(task_file):
+        return b"fake-file-content"
+
+    monkeypatch.setattr("app.api.files.get_task_file", fake_get_task_file)
+    monkeypatch.setattr("app.api.files.fetch_task_file_content", fake_fetch)
 
     resp = await client.get(f"/api/v1/files/{uuid.uuid4()}")
     assert resp.status_code == 200
     assert resp.content == b"fake-file-content"
+    assert "attachment" in resp.headers["content-disposition"]
 
 
 async def test_download_file_not_found(client, monkeypatch):
-    async def fake_get_or_download(file_id, session):
+    async def fake_get_task_file(session, file_id):
         raise FileNotFoundError("Файл не найден в БД")
 
-    monkeypatch.setattr("app.api.files.get_or_download_file", fake_get_or_download)
+    monkeypatch.setattr("app.api.files.get_task_file", fake_get_task_file)
 
     resp = await client.get(f"/api/v1/files/{uuid.uuid4()}")
     assert resp.status_code == 404
+
+
+async def test_download_file_remote_error(client, monkeypatch):
+    async def fake_get_task_file(session, file_id):
+        return _FakeFile()
+
+    async def fake_fetch(task_file):
+        raise FileFetchError("kompege недоступен")
+
+    monkeypatch.setattr("app.api.files.get_task_file", fake_get_task_file)
+    monkeypatch.setattr("app.api.files.fetch_task_file_content", fake_fetch)
+
+    resp = await client.get(f"/api/v1/files/{uuid.uuid4()}")
+    assert resp.status_code == 502
+
+
+# ------------------------------------------------------------------ архив файлов варианта
+
+def _patch_remote_files(monkeypatch):
+    """Подменяет скачивание файлов с kompege, чтобы не ходить в сеть."""
+
+    async def fake_fetch_remote(relative_url):
+        return f"content:{relative_url}".encode()
+
+    monkeypatch.setattr("app.services.file_service.fetch_remote_file", fake_fetch_remote)
+
+
+async def test_variant_archive_for_teacher(client, admin_headers, seeded_variant, monkeypatch):
+    _patch_remote_files(monkeypatch)
+    vid = seeded_variant["test_template_id"]
+
+    resp = await client.get(f"/api/v1/files/variant/{vid}/archive", headers=admin_headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.headers["content-type"] == "application/zip"
+
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as archive:
+        names = archive.namelist()
+        assert names == ["a.ods"]
+        assert archive.read("a.ods") == b"content:/files/a.ods"
+
+
+async def test_variant_archive_without_files(client, admin_headers, monkeypatch):
+    """Вариант без файлов — архив недоступен."""
+    async def fake_fetch_kim_data(kim_number):
+        return [
+            {"taskId": 9001, "number": 1, "text": "<p>1</p>", "key": "1", "files": []},
+        ]
+
+    monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch_kim_data)
+    resp = await client.post("/api/v1/tasks/import/12345?is_public=true", headers=admin_headers)
+    assert resp.status_code == 201, resp.text
+    vid = resp.json()["test_template_id"]
+
+    resp = await client.get(f"/api/v1/files/variant/{vid}/archive", headers=admin_headers)
+    assert resp.status_code == 404
+
+
+async def test_variant_archive_requires_access(client, teacher_headers, teacher2_headers, monkeypatch):
+    """Чужой личный вариант: архива нет (404), даже у другого учителя."""
+    _patch_remote_files(monkeypatch)
+
+    async def fake_fetch_kim_data(kim_number):
+        return [
+            {
+                "taskId": 9101,
+                "number": 1,
+                "text": "<p>1</p>",
+                "key": "1",
+                "files": [{"url": "/files/x.ods", "name": "x.ods"}],
+            },
+        ]
+
+    monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch_kim_data)
+    resp = await client.post("/api/v1/tasks/import/555", headers=teacher_headers)  # личный вариант
+    assert resp.status_code == 201, resp.text
+    vid = resp.json()["test_template_id"]
+
+    # Автор видит архив
+    resp = await client.get(f"/api/v1/files/variant/{vid}/archive", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+
+    # Другой учитель — нет
+    resp = await client.get(f"/api/v1/files/variant/{vid}/archive", headers=teacher2_headers)
+    assert resp.status_code == 404
+
+
+async def test_variant_archive_student_access(
+    client, student_headers, enrolled_assignment, monkeypatch
+):
+    """Ученик получает архив, если по варианту есть попытка прохождения."""
+    _patch_remote_files(monkeypatch)
+    vid = enrolled_assignment["test_template_id"]
+
+    # Без попытки — доступа нет
+    resp = await client.get(f"/api/v1/files/variant/{vid}/archive", headers=student_headers)
+    assert resp.status_code == 404
+
+    # Начинаем прохождение — попытка появляется
+    start = await client.post(
+        "/api/v1/attempts/start",
+        json={"assignment_id": enrolled_assignment["assignment_id"]},
+        headers=student_headers,
+    )
+    assert start.status_code == 201, start.text
+
+    resp = await client.get(f"/api/v1/files/variant/{vid}/archive", headers=student_headers)
+    assert resp.status_code == 200, resp.text
+    with zipfile.ZipFile(io.BytesIO(resp.content)) as archive:
+        assert archive.read("a.ods") == b"content:/files/a.ods"
+
+
+async def test_variant_archive_requires_auth(client, seeded_variant):
+    resp = await client.get(f"/api/v1/files/variant/{seeded_variant['test_template_id']}/archive")
+    assert resp.status_code == 401

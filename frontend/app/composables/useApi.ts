@@ -20,7 +20,31 @@ export function useApi() {
     })
   }
 
-  return { request }
+  /**
+   * Скачивает файл с backend'а (с JWT) и инициирует сохранение в браузере.
+   * Нужен там, где обычная ссылка <a href> не отправит заголовок Authorization.
+   */
+  async function downloadFile(path: string, filename: string): Promise<void> {
+    const headers = new Headers()
+    if (token.value) {
+      headers.set('Authorization', `Bearer ${token.value}`)
+    }
+    const blob = await $fetch<Blob>(path, {
+      baseURL: config.public.apiBase,
+      responseType: 'blob',
+      headers
+    })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = filename
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  }
+
+  return { request, downloadFile }
 }
 
 /** Достаёт человекочитаемое сообщение из ошибки FastAPI ($fetch). */

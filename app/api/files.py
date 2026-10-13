@@ -1,36 +1,113 @@
+import mimetypes
 import uuid
+from urllib.parse import quote
+
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-# Импортируем вашу готовую зависимость для БД
+from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.services.file_service import get_or_download_file
+from app.models.models import TestAttempt, TestTemplate, User
+from app.services.file_service import (
+    FileFetchError,
+    build_variant_archive,
+    fetch_task_file_content,
+    get_task_file,
+)
 
 router = APIRouter(prefix="/api/v1/files", tags=["Files"])
 
-@router.get("/{file_id}")
-async def download_task_file(
-    file_id: uuid.UUID, 
-    session: AsyncSession = Depends(get_db)  # Подставляем вашу get_db
+
+def _content_disposition(filename: str) -> str:
+    """Заголовок Content-Disposition с поддержкой не-ASCII имён (RFC 5987)."""
+    fallback = filename.encode("ascii", "ignore").decode("ascii") or "file"
+    fallback = fallback.replace('"', "").replace("\r", "").replace("\n", "")
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{quote(filename)}'
+
+
+def _role_names(user: User) -> set:
+    return {role.name for role in user.roles}
+
+
+async def _can_access_variant(session: AsyncSession, user: User, template: TestTemplate) -> bool:
+    """Доступен ли вариантный архив пользователю: staff с обычным доступом или ученик с попыткой."""
+    roles = _role_names(user)
+    if "admin" in roles:
+        return True
+    if "teacher" in roles:
+        return template.is_public or template.author_id == user.id
+    if "student" in roles:
+        attempt = (
+            await session.execute(
+                select(TestAttempt.id)
+                .where(
+                    TestAttempt.test_template_id == template.id,
+                    TestAttempt.student_id == user.id,
+                )
+                .limit(1)
+            )
+        ).first()
+        return attempt is not None
+    return False
+
+
+@router.get("/variant/{template_id}/archive")
+async def download_variant_files_archive(
+    template_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
 ):
     """
-    Эндпоинт для «ленивой» загрузки файла задачи.
-    Проверяет файл на диске, при необходимости скачивает с Kompege и отдает пользователю.
+    Скачать все файлы варианта одним ZIP-архивом.
+
+    Содержимое всегда заново скачивается с kompege.ru (файлы у нас не хранятся).
+    Доступ: администратор — любой вариант; учитель — общий или свой личный;
+    ученик — вариант, по которому у него уже есть попытка прохождения.
+    """
+    template = (
+        await session.execute(select(TestTemplate).where(TestTemplate.id == template_id))
+    ).scalar_one_or_none()
+    if not template or not await _can_access_variant(session, current_user, template):
+        raise HTTPException(status_code=404, detail="Вариант не найден")
+
+    try:
+        content, files_count = await build_variant_archive(session, template_id)
+    except FileFetchError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+
+    if files_count == 0:
+        raise HTTPException(status_code=404, detail="В этом варианте нет файлов")
+
+    headers = {"Content-Disposition": _content_disposition(f"variant-{template_id}-files.zip")}
+    return Response(content=content, media_type="application/zip", headers=headers)
+
+
+@router.get("/{file_id}")
+async def download_task_file(
+    file_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+):
+    """
+    Эндпоинт «прямой» загрузки файла задачи.
+
+    Файл каждый раз скачивается с kompege.ru и отдаётся пользователю —
+    на нашем сервере он не сохраняется. Авторизация не требуется: ссылка
+    строится по непредсказуемому UUID файла (нужна и для <img src>).
     """
     try:
-        local_path = await get_or_download_file(file_id, session)
-        
-        # Возвращаем файл клиенту, извлекая оригинальное имя из префикса
-        original_filename = local_path.split("_", 1)[-1]
-        
-        return FileResponse(
-            path=local_path, 
-            filename=original_filename
-        )
+        task_file = await get_task_file(session, file_id)
     except FileNotFoundError as e:
         raise HTTPException(status_code=404, detail=str(e))
-    except RuntimeError as e:
+
+    try:
+        content = await fetch_task_file_content(task_file)
+    except FileFetchError as e:
         raise HTTPException(status_code=502, detail=str(e))
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Внутренняя ошибка сервера: {str(e)}")
+
+    media_type = mimetypes.guess_type(task_file.name)[0] or "application/octet-stream"
+    headers = {"Content-Disposition": _content_disposition(task_file.name)}
+    return Response(content=content, media_type=media_type, headers=headers)
