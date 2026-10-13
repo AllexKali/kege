@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import type {
-  AssignmentAnalytics,
-  AssignmentResponse,
-  AnswerStatus,
   AnalyticsSubmission,
-  AttemptDetail
+  AnswerStatus,
+  AssignmentResponse,
+  AttemptDetail,
+  VariantAnalytics
 } from '~/types/api'
 
 definePageMeta({ title: 'Аналитика', roles: ['teacher', 'admin'] })
@@ -15,21 +15,70 @@ const attemptsApi = useAttemptsApi()
 const toast = useToast()
 
 const assignments = ref<AssignmentResponse[]>([])
-const assignmentId = ref<number | undefined>(undefined)
-const analytics = ref<AssignmentAnalytics | null>(null)
+const variantId = ref<number | null>(null)
+// 0 — «все группы».
+const groupId = ref(0)
+const analytics = ref<VariantAnalytics | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
+const search = ref('')
 
-const assignmentItems = computed(() => assignments.value.map(assignment => ({
-  value: assignment.id,
-  label: `#${assignment.id} · ${assignment.variant_title ?? `Вариант ${assignment.test_template_id}`} · ${targetLabel(assignment)}`
-})))
-
-function targetLabel(assignment: AssignmentResponse): string {
-  if (assignment.group_id != null) {
-    return assignment.group_name ?? 'Группа'
+// Варианты, по которым есть назначения (отсортированы по названию).
+const variantItems = computed(() => {
+  const seen = new Map<number, string>()
+  for (const assignment of assignments.value) {
+    if (!seen.has(assignment.test_template_id)) {
+      seen.set(
+        assignment.test_template_id,
+        assignment.variant_title ?? `Вариант #${assignment.test_template_id}`
+      )
+    }
   }
-  return assignment.student_username ?? 'Ученик'
+  return [...seen.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+})
+
+// Группы, которым назначен выбранный вариант (первый пункт — «все группы»).
+const groupItems = computed(() => {
+  const seen = new Map<number, string>()
+  for (const assignment of assignments.value) {
+    if (variantId.value != null && assignment.test_template_id !== variantId.value) {
+      continue
+    }
+    if (assignment.group_id != null) {
+      seen.set(assignment.group_id, assignment.group_name ?? `Группа #${assignment.group_id}`)
+    }
+  }
+  const groups = [...seen.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+  return [{ value: 0, label: 'Все группы' }, ...groups]
+})
+
+// Колонка «Группа» нужна, только когда показано несколько групп сразу.
+const showGroupColumn = computed(
+  () => groupId.value === 0 && groupItems.value.length > 2
+)
+
+async function loadAnalytics() {
+  if (variantId.value == null) {
+    analytics.value = null
+    return
+  }
+  loading.value = true
+  errorMessage.value = ''
+  try {
+    analytics.value = await analyticsApi.variant(
+      variantId.value,
+      groupId.value > 0 ? groupId.value : undefined
+    )
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить аналитику')
+    analytics.value = null
+  } finally {
+    loading.value = false
+  }
 }
 
 async function load() {
@@ -37,38 +86,27 @@ async function load() {
   errorMessage.value = ''
   try {
     assignments.value = await assignmentsApi.list()
-    if (assignments.value.length && assignmentId.value == null) {
-      assignmentId.value = assignments.value[0]!.id
-    }
-    if (assignmentId.value != null) {
-      analytics.value = await analyticsApi.assignment(assignmentId.value)
+    if (variantId.value == null) {
+      variantId.value = variantItems.value[0]?.value ?? null
     }
   } catch (err) {
-    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить аналитику')
-  } finally {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить назначения')
     loading.value = false
-  }
-}
-
-async function loadAnalytics() {
-  if (assignmentId.value == null) {
-    analytics.value = null
     return
   }
-  loading.value = true
-  errorMessage.value = ''
-  try {
-    analytics.value = await analyticsApi.assignment(assignmentId.value)
-  } catch (err) {
-    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить аналитику')
-    analytics.value = null
-  } finally {
-    loading.value = false
-  }
+  await loadAnalytics()
 }
 
 onMounted(load)
-watch(assignmentId, loadAnalytics)
+
+watch(variantId, () => {
+  // Сбрасываем группу, если она не относится к выбранному варианту.
+  if (!groupItems.value.some(item => item.value === groupId.value)) {
+    groupId.value = 0
+  }
+  loadAnalytics()
+})
+watch(groupId, loadAnalytics)
 
 const finishedSubmissions = computed(
   () => analytics.value?.submissions.filter(item => item.is_finished) ?? []
@@ -84,14 +122,12 @@ const averageScore = computed(() => {
   return Math.round((scored.reduce((sum, value) => sum + value, 0) / scored.length) * 10) / 10
 })
 
-const search = ref('')
-const sortedSubmissions = computed(() => {
+const displayedSubmissions = computed(() => {
   let list = [...(analytics.value?.submissions ?? [])]
   const term = search.value.trim().toLowerCase()
   if (term) {
     list = list.filter(item => item.username.toLowerCase().includes(term))
   }
-  list.sort((a, b) => a.username.localeCompare(b.username))
   return list
 })
 
@@ -126,6 +162,9 @@ const review = ref<AttemptDetail | null>(null)
 const reviewStudent = ref<string | null>(null)
 
 async function openReview(submission: AnalyticsSubmission) {
+  if (!submission.attempt_id) {
+    return
+  }
   reviewStudent.value = submission.username
   review.value = null
   reviewOpen.value = true
@@ -147,24 +186,44 @@ async function openReview(submission: AnalyticsSubmission) {
 
 <template>
   <div class="space-y-6">
-    <div class="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+    <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
       <div>
         <h1 class="text-xl font-semibold text-highlighted">
           Аналитика
         </h1>
         <p class="text-sm text-muted">
-          Результаты по назначению: баллы и статусы по каждому заданию.
+          Последняя попытка каждого ученика по варианту, сгруппировано по группам.
         </p>
       </div>
 
-      <USelect
-        v-model="assignmentId"
-        :items="assignmentItems"
-        placeholder="Выберите назначение"
-        icon="i-lucide-filter"
-        class="w-full sm:w-96"
-        :disabled="!assignments.length"
-      />
+      <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+        <UFormField
+          label="Вариант"
+          class="w-full sm:w-72"
+        >
+          <USelect
+            v-model="variantId"
+            :items="variantItems"
+            placeholder="Выберите вариант"
+            icon="i-lucide-file-text"
+            :disabled="!variantItems.length"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField
+          label="Группа"
+          class="w-full sm:w-60"
+        >
+          <USelect
+            v-model="groupId"
+            :items="groupItems"
+            icon="i-lucide-users"
+            :disabled="!groupItems.length || groupItems.length <= 1"
+            class="w-full"
+          />
+        </UFormField>
+      </div>
     </div>
 
     <UAlert
@@ -211,10 +270,10 @@ async function openReview(submission: AnalyticsSubmission) {
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <UCard>
           <p class="text-3xl font-semibold text-highlighted">
-            {{ analytics.submissions.length }}
+            {{ analytics.assigned_count }}
           </p>
           <p class="text-sm text-muted">
-            Всего попыток
+            Всего учеников
           </p>
         </UCard>
         <UCard>
@@ -248,6 +307,7 @@ async function openReview(submission: AnalyticsSubmission) {
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">
               <UBadge
+                v-if="analytics.mode"
                 :label="analytics.mode === 'trainer' ? 'Тренажёр' : 'Проверочная'"
                 :icon="analytics.mode === 'trainer' ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
                 :color="analytics.mode === 'trainer' ? 'primary' : 'neutral'"
@@ -292,14 +352,14 @@ async function openReview(submission: AnalyticsSubmission) {
             class="size-10 text-muted mx-auto mb-3"
           />
           <p class="font-medium text-highlighted">
-            Ученики ещё не приступали
+            Никого нет
           </p>
           <p class="text-sm text-muted mt-1">
-            Как только появятся попытки, здесь будет видна динамика по заданиям.
+            Вариант ещё никому не назначен в этом срезе.
           </p>
         </div>
         <div
-          v-else-if="!sortedSubmissions.length"
+          v-else-if="!displayedSubmissions.length"
           class="py-10 text-center"
         >
           <UIcon
@@ -339,43 +399,70 @@ async function openReview(submission: AnalyticsSubmission) {
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="submission in sortedSubmissions"
-                :key="submission.attempt_id"
+              <template
+                v-for="(submission, index) in displayedSubmissions"
+                :key="`${submission.assignment_id}-${submission.student_id}`"
               >
-                <td class="sticky left-0 z-10 bg-default px-3 py-2 whitespace-nowrap">
-                  <p class="font-medium text-highlighted">
-                    {{ submission.username }}
-                  </p>
-                  <p class="text-xs text-muted">
-                    {{ submission.is_finished ? 'Сдано' : 'В процессе' }}
-                  </p>
-                </td>
-                <td class="px-3 py-2 whitespace-nowrap font-mono text-toned">
-                  {{ submission.score ?? 0 }}/{{ analytics.max_score }}
-                </td>
-                <td
-                  v-for="task in analytics.tasks"
-                  :key="task.order"
-                  class="px-1 py-2"
+                <tr
+                  v-if="showGroupColumn && (index === 0 || displayedSubmissions[index - 1]?.group_name !== submission.group_name)"
+                  class="bg-elevated"
                 >
-                  <span
-                    class="block h-5 w-5 rounded-xs"
-                    :class="statusColor(submission.statuses[String(task.order)])"
-                    :title="statusTitle(task.order, submission)"
-                  />
-                </td>
-                <td class="px-3 py-2 text-right">
-                  <UButton
-                    label="Разбор"
-                    icon="i-lucide-search"
-                    color="neutral"
-                    variant="ghost"
-                    size="xs"
-                    @click="openReview(submission)"
-                  />
-                </td>
-              </tr>
+                  <td
+                    :colspan="analytics.tasks.length + 3"
+                    class="px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted"
+                  >
+                    {{ submission.group_name ?? 'Без группы' }}
+                  </td>
+                </tr>
+                <tr>
+                  <td class="sticky left-0 z-10 bg-default px-3 py-2 whitespace-nowrap">
+                    <p class="font-medium text-highlighted">
+                      {{ submission.username }}
+                    </p>
+                    <p class="text-xs text-muted">
+                      <template v-if="submission.is_finished">
+                        Сдано · попыток: {{ submission.attempts_count }}
+                      </template>
+                      <template v-else-if="submission.has_attempt">
+                        В процессе · попыток: {{ submission.attempts_count }}
+                      </template>
+                      <template v-else>
+                        Не приступал
+                      </template>
+                    </p>
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap font-mono text-toned">
+                    <template v-if="submission.has_attempt">
+                      {{ submission.score ?? 0 }}/{{ analytics.max_score }}
+                    </template>
+                    <template v-else>
+                      —
+                    </template>
+                  </td>
+                  <td
+                    v-for="task in analytics.tasks"
+                    :key="task.order"
+                    class="px-1 py-2"
+                  >
+                    <span
+                      class="block h-5 w-5 rounded-xs"
+                      :class="statusColor(submission.statuses[String(task.order)])"
+                      :title="statusTitle(task.order, submission)"
+                    />
+                  </td>
+                  <td class="px-3 py-2 text-right">
+                    <UButton
+                      label="Разбор"
+                      icon="i-lucide-search"
+                      color="neutral"
+                      variant="ghost"
+                      size="xs"
+                      :disabled="!submission.has_attempt"
+                      @click="openReview(submission)"
+                    />
+                  </td>
+                </tr>
+              </template>
             </tbody>
           </table>
         </div>

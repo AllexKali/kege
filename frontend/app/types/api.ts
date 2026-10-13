@@ -261,13 +261,19 @@ export interface AnalyticsTaskMeta {
 }
 
 export interface AnalyticsSubmission {
-  attempt_id: string
+  attempt_id: string | null
+  assignment_id: number
+  group_id: number | null
+  group_name: string | null
   student_id: string
   username: string
+  mode: AssignmentMode
   score: number | null
-  started_at: string
+  started_at: string | null
   finished_at: string | null
   is_finished: boolean
+  has_attempt: boolean
+  attempts_count: number
   execution_time_minutes: number | null
   statuses: Record<string, AnswerStatus>
 }
@@ -278,9 +284,26 @@ export interface AssignmentAnalytics {
   variant_title: string | null
   mode: 'trainer' | 'exam'
   group_id: number | null
+  group_name?: string | null
   deadline: string | null
   max_score: number
   tasks: AnalyticsTaskMeta[]
+  assigned_count?: number
+  submissions_count: number
+  submissions: AnalyticsSubmission[]
+}
+
+/** Аналитика по варианту (всем его назначениям): последняя попытка каждого ученика. */
+export interface VariantAnalytics {
+  test_template_id: number
+  variant_title: string | null
+  /** Выбранная группа или null, если показаны все группы. */
+  group_id: number | null
+  /** Режим, если он одинаков у всех назначений, иначе null. */
+  mode: 'trainer' | 'exam' | null
+  max_score: number
+  tasks: AnalyticsTaskMeta[]
+  assigned_count: number
   submissions_count: number
   submissions: AnalyticsSubmission[]
 }
