@@ -30,5 +30,6 @@ COPY . .
 
 EXPOSE 8000
 
-# Run migrations and start server
-CMD alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000
+# Run migrations and start server.
+# --log-config включает структурные JSON-логи (их собирает Grafana Alloy → Loki).
+CMD alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --log-config app/core/logging_config.json

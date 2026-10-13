@@ -1,4 +1,4 @@
-# Продакшн-стек для интранет-сервера: PostgreSQL + backend + frontend.
+# Продакшн-стек для интранет-сервера: PostgreSQL + backend + frontend + мониторинг.
 #
 # Это отдельный, самодостаточный compose-файл (не зависит от docker-compose.yml,
 # который используется для разработки с монтированием исходников и --reload).
@@ -11,7 +11,9 @@
 #   - исходники НЕ монтируются: код берётся из собранных образов;
 #   - backend стартует без --reload и сам применяет миграции alembic при запуске;
 #   - frontend собирается в отдельный образ и отдаётся Node/Nitro;
-#   - файлы задач не хранятся на сервере: они скачиваются с kompege.ru по запросу.
+#   - файлы задач не хранятся на сервере: они скачиваются с kompege.ru по запросу;
+#   - рядом поднимается стек мониторинга (Loki + Grafana + Alloy): логи всех
+#     сервисов с уровнями доступны в Grafana на порту GRAFANA_PORT (см. DEPLOY.md).
 
 services:
   db:
@@ -29,6 +31,27 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    # Логи БД с уровнями (LOG/INFO/NOTICE/WARNING/ERROR/...). Их собирает Alloy и шлёт в Loki.
+    command:
+      - postgres
+      - -c
+      - "log_line_prefix=%m [%p] %q%u@%d "
+      - -c
+      - log_min_messages=info
+      - -c
+      - log_connections=on
+      - -c
+      - log_disconnections=on
+      - -c
+      - log_checkpoints=on
+      - -c
+      - log_lock_waits=on
+      - -c
+      - log_temp_files=0
+      - -c
+      - log_min_duration_statement=1000
+      - -c
+      - log_timezone=UTC
 
   web:
     build:
@@ -68,5 +91,60 @@ services:
     depends_on:
       - web
 
+  # ---------------------------------------------------------------------------
+  # Мониторинг: Loki (хранилище логов) + Grafana (просмотр) + Alloy (сборщик).
+  # Alloy читает stdout контейнеров db/web/frontend и шлёт логи в Loki;
+  # Grafana показывает их на дашборде «KEGE — логи» с фильтром по сервису и уровню.
+  # Приложению ничего дополнительно передавать не нужно — только писать в stdout.
+  # Интерфейс: http://<адрес-сервера>:${GRAFANA_PORT:-3001} (логин admin,
+  # пароль — GRAFANA_ADMIN_PASSWORD из .env).
+  # ---------------------------------------------------------------------------
+  loki:
+    image: grafana/loki:3.7.8
+    container_name: kege_loki
+    restart: always
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - kege_loki_data:/loki
+
+  grafana:
+    image: grafana/grafana:13.2.4
+    container_name: kege_grafana
+    restart: always
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Задайте GRAFANA_ADMIN_PASSWORD в .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - kege_grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - loki
+
+  alloy:
+    image: grafana/alloy:v1.20.1
+    container_name: kege_alloy
+    restart: always
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - kege_alloy_data:/var/lib/alloy/data
+    depends_on:
+      - loki
+
 volumes:
   kege_pgdata:
+  kege_loki_data:
+  kege_grafana_data:
+  kege_alloy_data:

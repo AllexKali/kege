@@ -1,0 +1,14 @@
+# Автозагрузка дашбордов из каталога /var/lib/grafana/dashboards.
+apiVersion: 1
+
+providers:
+  - name: KEGE
+    orgId: 1
+    folder: KEGE
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false

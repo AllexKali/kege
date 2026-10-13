@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
 
+    # Логирование SQL-запросов SQLAlchemy (шумно — включать только для отладки)
+    SQL_ECHO: bool = False
+
     # CORS: список источников через запятую (для фронтенда)
     CORS_ORIGINS: str = (
         "http://localhost:3000,http://127.0.0.1:3000,"

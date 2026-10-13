@@ -1,0 +1,114 @@
+// ============================================================================
+// Сбор логов Docker-контейнеров проекта KEGE и отправка их в Loki.
+// ============================================================================
+//
+// Как это работает:
+//   1) Alloy находит контейнеры проекта через Docker-сокет;
+//   2) добавляет каждому логу метки `container` и `service`
+//      (backend / postgres / frontend);
+//   3) вытаскивает уровень (`level`) из JSON (backend, frontend) или из
+//      текстовых логов PostgreSQL;
+//   4) шлёт готовые строки в Loki, откуда их читает Grafana.
+//
+// Метка `level` — главное: по ней в Grafana строятся фильтры
+// «только error», «warning и выше» и т.п.
+
+// 1. Обнаружение контейнеров через Docker-сокет.
+discovery.docker "containers" {
+	host = "unix:///var/run/docker.sock"
+}
+
+// 2. Оставляем только контейнеры проекта и назначаем читаемые метки.
+discovery.relabel "containers" {
+	targets = discovery.docker.containers.targets
+
+	// Только наши контейнеры: kege_db, kege_web, kege_frontend.
+	// (Grafana/Loki/Alloy сами себя не собирают, чтобы не плодить шум.)
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/kege_(db|web|frontend)"
+		action        = "keep"
+	}
+
+	// container = kege_web (имя контейнера без ведущего слэша).
+	rule {
+		source_labels = ["__meta_docker_container_name"]
+		regex         = "/(.*)"
+		target_label  = "container"
+	}
+
+	// service = backend | postgres | frontend.
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "web"
+		target_label  = "service"
+		replacement   = "backend"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "db"
+		target_label  = "service"
+		replacement   = "postgres"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "frontend"
+		target_label  = "service"
+		replacement   = "frontend"
+	}
+}
+
+// 3. Чтение логов выбранных контейнеров.
+loki.source.docker "containers" {
+	host             = "unix:///var/run/docker.sock"
+	targets          = discovery.relabel.containers.output
+	forward_to       = [loki.process.pipeline.receiver]
+	refresh_interval = "5s"
+}
+
+// 4. Разбор уровня (`level`) из строк разных сервисов.
+loki.process "pipeline" {
+	forward_to = [loki.write.loki.receiver]
+
+	// 4.1. Структурные логи backend и frontend — это JSON:
+	//      {"ts":"...","level":"info","logger":"...","message":"..."}.
+	stage.json {
+		expressions = {
+			level = "level",
+		}
+	}
+
+	// 4.2. Текстовые логи PostgreSQL. Строка начинается с отметки времени и
+	//      содержит уровень сообщения после служебного префикса, например:
+	//      2026-10-13 12:00:00.000 UTC [123] postgres@kege LOG:  statement: ...
+	stage.regex {
+		expression = "^(?P<ts>\\d{4}-\\d{2}-\\d{2}[^\\n]*?)(?P<level>DEBUG[1-5]|LOG|INFO|NOTICE|WARNING|ERROR|FATAL|PANIC):"
+	}
+
+	// 4.3. Прочие текстовые логи (например, Nitro/consola) вида "[error] ...".
+	stage.regex {
+		expression = "(?i)^\\[(?P<level>trace|debug|info|log|warn|warning|error|fatal|panic)\\]"
+	}
+
+	// 4.4. Единый регистр уровней: ERROR -> error, LOG -> log.
+	stage.template {
+		source   = "level"
+		template = "{{ ToLower .Value }}"
+	}
+
+	// 4.5. Уровень становится меткой — по ней фильтруем в Grafana.
+	stage.labels {
+		values = {
+			level = "",
+		}
+	}
+}
+
+// 5. Запись в Loki.
+loki.write "loki" {
+	endpoint {
+		url = "http://loki:3100/loki/api/v1/push"
+	}
+}

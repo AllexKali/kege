@@ -5,7 +5,7 @@ from app.core.config import settings
 # Асинхронный движок SQLAlchemy
 engine = create_async_engine(
     settings.database_url_async,
-    echo=True,  # Логирует все SQL-запросы в консоль (удобно для разработки)
+    echo=settings.SQL_ECHO,  # логировать все SQL-запросы (только для отладки, SQL_ECHO=true)
 )
 
 # Фабрика асинхронных сессий
