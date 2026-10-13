@@ -1,0 +1,112 @@
+# Мониторинг логов: Loki + Grafana + Alloy
+
+Стек для сбора и просмотра логов проекта KEGE. Все три компонента — официальные
+образы Grafana Labs, конфигурация провижинится из этого каталога (файлы на диске,
+никакой ручной настройки в UI).
+
+## Как это устроено
+
+```
+kege_db  ─┐                     ┌─ Loki (хранение, 7 дней)
+kege_web ─┼─ stdout → Alloy ────┤
+kege_frontend ─┘                └─ Grafana (UI, дашборд «KEGE — логи»)
+```
+
+- **Alloy** находит контейнеры проекта через Docker-сокет (`/var/run/docker.sock`),
+  оставляет только `kege_db` / `kege_web` / `kege_frontend`, навешивает метки
+  `container` и `service` (`backend` / `postgres` / `frontend`) и разбирает уровень.
+- **Loki** хранит логи 7 дней (`retention_period: 168h`), данные — в томе
+  `kege_*_loki_data`.
+- **Grafana** читает Loki как источник данных и показывает дашборд, который
+  автоматически подхватывается из `grafana/dashboards/`.
+
+### Откуда берётся `level`
+
+`level` — главная метка (по ней в Grafana строятся фильтры «только error» и т.п.).
+Alloy извлекает её по-разному для разных сервисов:
+
+| Сервис | Формат логов | Как появляется `level` |
+|--------|--------------|------------------------|
+| backend (`kege_web`) | JSON | `app/core/logging.py` пишет `{"ts","level","logger","message",…}`; включается флагом uvicorn `--log-config app/core/logging_config.json` |
+| frontend (`kege_frontend`) | JSON | `frontend/server/middleware/log.ts` — одна строка на запрос, `level` из HTTP-кода (5xx → `error`, 4xx → `warn`) |
+| postgres (`kege_db`) | текст | Alloy вытаскивает `LOG`/`WARNING`/`ERROR`… регэкспом, затем приводит к нижнему регистру |
+
+Для строк без явного уровня (не JSON и не подходящий текст) метка `level` просто
+не ставится — такие логи видны при уровне `All`.
+
+## Запуск локально (dev)
+
+Надстройка над `docker-compose.yml` (из корня репозитория):
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+```
+
+Что происходит: к dev-стеку (БД + backend) добавляются Loki, Grafana и Alloy, а
+backend перезапускается со структурированными JSON-логами
+(`--log-config app/core/logging_config.json`). SQL-логи в этом режиме по умолчанию
+выключены, чтобы не забивать Loki; включить:
+
+```powershell
+$env:SQL_ECHO='true'
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+```
+
+Адреса:
+
+| Сервис  | Адрес                     | Учётка            |
+|---------|---------------------------|-------------------|
+| Grafana | http://localhost:3001     | `admin` / `admin` |
+| Loki    | http://localhost:3100     | без авторизации   |
+
+Остановка (данные мониторинга в отдельных томах, dev-БД не трогается):
+
+```powershell
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml down
+```
+
+## Просмотр логов
+
+Откройте Grafana → дашборд **KEGE — логи** (папка `KEGE`). Вверху страницы —
+переменные `service` (backend / postgres / frontend) и `level` (info / warning /
+error …) — панели фильтруются по ним.
+
+Полезные запросы LogQL (Explore → datasource **Loki**):
+
+```logql
+# только ошибки backend
+{service="backend"} | json | level="error"
+
+# медленные HTTP-запросы фронтенда
+{service="frontend"} | json | duration_ms > 1000
+
+# поиск по тексту
+{service=~"backend|frontend"} |= "Traceback"
+```
+
+## Продакшн
+
+В проде весь стек самодостаточен в `docker-compose.prod.yml` (сервисы `loki`,
+`grafana`, `alloy`). Пароль Grafana задаётся переменной
+`GRAFANA_ADMIN_PASSWORD` в `.env`, порт — `GRAFANA_PORT` (по умолчанию 3001).
+Команды деплоя — в [`../DEPLOY.md`](../DEPLOY.md).
+
+## Структура каталога
+
+| Файл | Назначение |
+|------|------------|
+| `alloy/config.alloy` | сбор stdout контейнеров `kege_*`, извлечение `level`, отправка в Loki |
+| `loki/loki-config.yml` | хранилище Loki, retention 7 дней, без анонимной статистики |
+| `grafana/provisioning/datasources/loki.yml` | источник данных Loki (uid `loki`) |
+| `grafana/provisioning/dashboards/dashboards.yml` | автозагрузка дашбордов из каталога |
+| `grafana/dashboards/kege-logs.json` | сам дашборд «KEGE — логи» |
+
+## Если логи не появляются
+
+1. Проверьте, что контейнеры запущены и их имена начинаются с `kege_`
+   (`docker ps`) — Alloy берёт только их.
+2. Логи самого Alloy: `docker logs kege_alloy` — ошибки подключения к Loki или
+   Docker-сокету видны там.
+3. Health Loki: `curl http://localhost:3100/ready`.
+4. В Grafana убедитесь, что выбраны «все» значения переменных `service`/`level` —
+   иначе фильтр может скрывать записи.

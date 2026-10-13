@@ -84,3 +84,26 @@ jobs:
 
       - name: Сборка
         run: npm run build
+
+  compose:
+    name: Docker Compose (валидация конфигов)
+    runs-on: ubuntu-latest
+
+    # Значения нужны только для того, чтобы `docker compose config` развернул
+    # подстановки ${VAR:?…}. Секреты здесь фиктивные — ничего не запускается.
+    env:
+      POSTGRES_PASSWORD: ci-password
+      SECRET_KEY: ci-secret-key-0123456789abcdef0123456789
+      GRAFANA_ADMIN_PASSWORD: ci-password
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Проверка продакшн-стека
+        run: docker compose -f docker-compose.prod.yml config -q
+
+      - name: Проверка dev-стека с мониторингом
+        run: docker compose -f docker-compose.yml -f docker-compose.monitoring.yml config -q
+
+      - name: Проверка JSON дашборда Grafana
+        run: python -m json.tool monitoring/grafana/dashboards/kege-logs.json > /dev/null

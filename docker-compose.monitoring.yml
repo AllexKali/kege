@@ -1,0 +1,83 @@
+# Локальный стек мониторинга для разработки: Loki + Grafana + Alloy.
+#
+# Это НАДСТРОЙКА над dev-стеком (docker-compose.yml). Сам по себе не запускается —
+# нужно указать оба файла. Запуск из корня репозитория:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+#
+# Затем:
+#   - Grafana:  http://localhost:${GRAFANA_PORT:-3001}  (логин admin, пароль admin)
+#   - Loki API: http://localhost:${LOKI_PORT:-3100}     (для отладки запросов)
+#   - дашборд «KEGE — логи» подхватывается автоматически.
+#
+# Alloy читает stdout контейнеров kege_db / kege_web / kege_frontend и шлёт их в Loki.
+# Backend уже пишет JSON-логи (Dockerfile CMD содержит --log-config), поэтому уровень
+# (level) извлекается автоматически; PostgreSQL настроен на уровневые логи в prod-стеке,
+# а в dev использует настройки по умолчанию.
+#
+# Остановить и убрать данные мониторинга:
+#   docker compose -f docker-compose.yml -f docker-compose.monitoring.yml down
+#   docker volume rm kege_kege_mon_loki_data kege_kege_mon_grafana_data kege_kege_mon_alloy_data
+
+services:
+  # Переопределяем backend: в обычном dev uvicorn пишет текстовые логи (--reload без
+  # --log-config). Для мониторинга включаем структурированный JSON, иначе Alloy не
+  # сможет вытащить поле level. SQL_ECHO по умолчанию выключаем, чтобы Loki не
+  # забивался SQL-запросами (вернуть можно так: SQL_ECHO=true docker compose ... up -d).
+  web:
+    environment:
+      SQL_ECHO: ${SQL_ECHO:-false}
+    command: >
+      sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload --log-config app/core/logging_config.json"
+
+  loki:
+    image: grafana/loki:3.7.8
+    container_name: kege_loki
+    restart: always
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - kege_mon_loki_data:/loki
+    ports:
+      - "${LOKI_PORT:-3100}:3100"
+
+  grafana:
+    image: grafana/grafana:13.2.4
+    container_name: kege_grafana
+    restart: always
+    environment:
+      # В dev пароль по умолчанию простой — это локальная машина разработчика.
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - kege_mon_grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - loki
+
+  alloy:
+    image: grafana/alloy:v1.20.1
+    container_name: kege_alloy
+    restart: always
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - kege_mon_alloy_data:/var/lib/alloy/data
+    depends_on:
+      - loki
+
+volumes:
+  kege_mon_loki_data:
+  kege_mon_grafana_data:
+  kege_mon_alloy_data:

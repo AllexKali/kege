@@ -18,6 +18,8 @@ Backend-платформа для проведения тренировочны�
 # 1. Backend + БД (PostgreSQL) в Docker
 docker compose up -d
 docker compose ps            # убедиться, что kege_db и kege_web запущены (healthy)
+# (необязательно) сразу с мониторингом логов — см. «Логи и мониторинг» ниже:
+# docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
 
 # 2. Роли и администратор (только при первом запуске / после сброса БД)
 docker compose exec -T web python seed.py
@@ -75,6 +77,30 @@ docker compose logs -f web                 # логи backend в реально�
 docker compose exec -T web python -m pytest -q   # прогнать тесты
 docker volume ls                           # список томов
 ```
+
+### Логи и мониторинг (Loki + Grafana)
+
+По умолчанию dev-backend пишет обычные текстовые логи — удобно читать в терминале
+(`docker compose logs -f web`). Чтобы те же логи смотреть в Grafana, поднимите рядом
+стек мониторинга: **Loki** (хранилище), **Grafana** (веб-интерфейс) и **Alloy**
+(сборщик stdout контейнеров).
+
+```powershell
+# Backend + БД + мониторинг одним заходом
+docker compose -f docker-compose.yml -f docker-compose.monitoring.yml up -d
+
+# Grafana:  http://localhost:3001   (admin / admin)
+# Loki API: http://localhost:3100  (для отладки запросов)
+```
+
+Надстройка `docker-compose.monitoring.yml` включает у backend структурированные
+JSON-логи (`--log-config app/core/logging_config.json`). Именно их Alloy раскладывает
+по полям, а `level` (`info` / `warning` / `error`) становится меткой — по ней в Grafana
+строятся фильтры. SQL-логи в этом режиме по умолчанию выключены, чтобы не забивать
+Loki (вернуть: `$env:SQL_ECHO='true'` перед запуском). Остановка — тот же compose с
+`down`; данные мониторинга лежат в отдельных томах и dev-БД не затрагивают.
+
+Подробнее (устройство, метки, дашборд, продакшн-стек) — [`monitoring/README.md`](monitoring/README.md).
 
 ---
 
