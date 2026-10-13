@@ -124,7 +124,7 @@ export function renderMathHtml(html: string): string {
         fragment.appendChild(doc.createTextNode(value.slice(lastIndex, match.index)))
       }
       const displayMode = match[2] !== undefined
-      const tex = displayMode ? match[2] : match[1]
+      const tex = (displayMode ? match[2] : match[1]) ?? ''
       const wrapper = doc.createElement('span')
       wrapper.innerHTML = renderTex(tex, displayMode, match[0])
       fragment.appendChild(wrapper)

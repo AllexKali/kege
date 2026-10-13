@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import re
 from collections import Counter
 
 # Номера заданий, которые по спецификации ФИПИ оцениваются в два первичных балла.
@@ -20,9 +21,22 @@ STATUS_PARTIAL = "partial"
 STATUS_INCORRECT = "incorrect"
 
 
+_ESCAPED_WHITESPACE_RE = re.compile(r"\\[nrt]")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
 def normalize(value: str | None) -> str:
-    """Приводит ответ к сравнимому виду: обрезает пробелы и регистр."""
-    return (value or "").strip().lower()
+    """Приводит ответ к сравнимому виду.
+
+    Убирает регистр и любые разделители (пробелы, переводы строк, табуляции)
+    к одиночному пробелу. Ответ задания 25 — это таблица, и в КИМ она часто
+    записана буквенными последовательностями ``\\n`` вместо реальных переводов
+    строк (``a b\\nc d``); такие записи тоже считаем разделителем, чтобы ответ
+    ученика совпадал с ключом независимо от способа ввода.
+    """
+    text = (value or "").lower()
+    text = _ESCAPED_WHITESPACE_RE.sub(" ", text)
+    return _WHITESPACE_RE.sub(" ", text).strip()
 
 
 def _split_parts(value: str | None) -> list[str]:

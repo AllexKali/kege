@@ -37,7 +37,7 @@ const actionLoading = ref(false)
 const columns: TableColumn<StudentCredentials>[] = [
   { accessorKey: 'username', header: 'Логин', enableSorting: true },
   { id: 'password', header: 'Пароль' },
-  { id: 'status', header: 'Статус' },
+  { id: 'status', header: 'Статус', enableSorting: true, accessorFn: row => (row.is_active ? 'Активен' : 'Заблокирован') },
   { id: 'actions', header: '' }
 ]
 

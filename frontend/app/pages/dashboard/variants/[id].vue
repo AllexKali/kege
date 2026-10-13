@@ -40,6 +40,16 @@ function toggle(taskId: string) {
   expanded.value[taskId] = !expanded.value[taskId]
 }
 
+/** Короткое представление ключа для строки-заголовка задания. */
+function keyPreview(key: string): string {
+  return formatAnswerLines(key).replace(/\n/g, ' · ') || '—'
+}
+
+/** Показывать ли ключ задания таблицей (задания 25, 26, 27). */
+function hasTableKey(task: TaskPreview): boolean {
+  return answerTableConfig(task.number) !== null
+}
+
 function openEdit(task: TaskPreview) {
   editing.value = task
   editOpen.value = true
@@ -176,7 +186,7 @@ function onTaskSaved(task: TaskResponse) {
               size="sm"
               icon="i-lucide-eye-off"
             />
-            <span class="font-mono text-sm text-highlighted shrink-0">{{ task.key }}</span>
+            <span class="font-mono text-sm text-highlighted shrink-0 max-w-40 truncate">{{ keyPreview(task.key) }}</span>
             <UIcon
               :name="expanded[task.task_id] ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
               class="size-4 text-muted shrink-0"
@@ -194,6 +204,25 @@ function onTaskSaved(task: TaskResponse) {
               v-html="renderTaskHtml(task.text)"
             />
             <!-- eslint-enable vue/no-v-html -->
+
+            <!-- eslint-enable vue/no-v-html -->
+
+            <div class="space-y-2">
+              <p class="text-xs font-medium text-muted uppercase tracking-wide">
+                Ответ (ключ)
+              </p>
+              <AnswerTable
+                v-if="hasTableKey(task)"
+                :model-value="task.key"
+                :rows="answerTableConfig(task.number)?.rows ?? 0"
+                :cols="answerTableConfig(task.number)?.cols ?? 0"
+                readonly
+              />
+              <span
+                v-else
+                class="font-mono whitespace-pre-line text-sm text-highlighted"
+              >{{ formatAnswerLines(task.key) || '—' }}</span>
+            </div>
 
             <div
               v-if="task.files.length"

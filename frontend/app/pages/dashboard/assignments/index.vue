@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { AssignmentMode, AssignmentResponse, AttemptSummary } from '~/types/api'
+import type { AssignmentMode, AssignmentResponse, AttemptSummary, GroupResponse } from '~/types/api'
 
 definePageMeta({ title: 'Назначения' })
 
 const auth = useAuth()
 const api = useAssignmentsApi()
 const attemptsApi = useAttemptsApi()
+const groupsApi = useGroupsApi()
 const router = useRouter()
 const toast = useToast()
 
 const items = ref<AssignmentResponse[]>([])
 const attempts = ref<AttemptSummary[]>([])
+const groups = ref<GroupResponse[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 
@@ -22,6 +24,12 @@ const editing = ref<AssignmentResponse | null>(null)
 const selected = ref<AssignmentResponse | null>(null)
 
 const search = ref('')
+// Фильтры учителя по цели назначения и режиму.
+const groupFilter = ref('all')
+const modeFilter = ref('all')
+// Вкладки ученика: активные / завершённые / недоступные / все.
+type StudentTab = 'active' | 'finished' | 'unavailable' | 'all'
+const studentTab = ref<StudentTab>('active')
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
 const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'variant', desc: false }])
 
@@ -44,13 +52,93 @@ const columns: TableColumn<AssignmentResponse>[] = [
     enableSorting: true,
     accessorFn: row => row.variant_title ?? `Вариант #${row.test_template_id}`
   },
-  { id: 'mode', header: 'Режим' },
-  { id: 'target', header: 'Кому' },
-  { id: 'window', header: 'Открытие / дедлайн' },
-  { id: 'attempts', header: 'Попытки' },
-  { id: 'answers', header: 'Ответы' },
+  { id: 'mode', header: 'Режим', enableSorting: true, accessorFn: row => modeLabel(row.mode) },
+  { id: 'target', header: 'Кому', enableSorting: true, accessorFn: row => targetLabel(row) },
+  {
+    id: 'window',
+    header: 'Открытие / дедлайн',
+    enableSorting: true,
+    accessorFn: row => parseUtc(row.start_time)?.getTime() ?? 0
+  },
+  {
+    id: 'attempts',
+    header: 'Попытки',
+    enableSorting: true,
+    accessorFn: row => row.max_attempts ?? Number.MAX_SAFE_INTEGER
+  },
+  { id: 'answers', header: 'Ответы', enableSorting: true, accessorFn: row => (row.show_answers ? 1 : 0) },
   { id: 'actions', header: '' }
 ]
+
+// Учитель: фильтрация по группе и режиму поверх поиска.
+const groupItems = computed(() => [
+  { label: 'Все группы', value: 'all' },
+  ...groups.value.map(group => ({ label: group.name, value: String(group.id) }))
+])
+
+const modeItems = [
+  { label: 'Все режимы', value: 'all' },
+  { label: 'Тренажёр', value: 'trainer' },
+  { label: 'Проверочная', value: 'exam' }
+]
+
+const teacherFiltered = computed(() => filtered.value.filter((item) => {
+  if (groupFilter.value !== 'all' && String(item.group_id ?? '') !== groupFilter.value) {
+    return false
+  }
+  if (modeFilter.value !== 'all' && item.mode !== modeFilter.value) {
+    return false
+  }
+  return true
+}))
+
+// Ученик: вкладки, чтобы отделить доступное от завершённого и недоступного.
+function studentBucket(assignment: AssignmentResponse): Exclude<StudentTab, 'all'> {
+  const status = statusOf(assignment)
+  if (status.label === 'Срок истёк') {
+    return 'unavailable'
+  }
+  if (status.label === 'Попытки исчерпаны') {
+    return 'finished'
+  }
+  return 'active'
+}
+
+const studentCounts = computed(() => {
+  const counts = { active: 0, finished: 0, unavailable: 0, all: filtered.value.length }
+  for (const assignment of filtered.value) {
+    counts[studentBucket(assignment)] += 1
+  }
+  return counts
+})
+
+const studentTabs = computed(() => [
+  { label: 'Активные', value: 'active', badge: studentCounts.value.active },
+  { label: 'Завершённые', value: 'finished', badge: studentCounts.value.finished },
+  { label: 'Недоступные', value: 'unavailable', badge: studentCounts.value.unavailable },
+  { label: 'Все', value: 'all', badge: studentCounts.value.all }
+])
+
+const studentVisible = computed(() => {
+  if (studentTab.value === 'all') {
+    return filtered.value
+  }
+  return filtered.value.filter(assignment => studentBucket(assignment) === studentTab.value)
+})
+
+// Доступные — выше остальных, далее по времени открытия.
+const studentSorted = computed(() => [...studentVisible.value].sort((a, b) => {
+  const byAvailable = Number(statusOf(b).canStart) - Number(statusOf(a).canStart)
+  if (byAvailable !== 0) {
+    return byAvailable
+  }
+  const aTime = parseUtc(a.start_time)?.getTime() ?? 0
+  const bTime = parseUtc(b.start_time)?.getTime() ?? 0
+  if (aTime !== bTime) {
+    return aTime - bTime
+  }
+  return a.id - b.id
+}))
 
 async function load() {
   loading.value = true
@@ -67,7 +155,38 @@ async function load() {
   }
 }
 
-onMounted(load)
+async function loadGroups() {
+  try {
+    groups.value = await groupsApi.list()
+  } catch {
+    groups.value = []
+  }
+}
+
+onMounted(() => {
+  load()
+  if (auth.isTeacher.value) {
+    loadGroups()
+  }
+})
+
+// Тикающие часы: статус задания («Ещё не открыто» → «Доступно», «Срок истёк»)
+// пересчитывается сам, чтобы страница обновлялась без ручной перезагрузки.
+const now = ref(Date.now())
+let clockTimer: ReturnType<typeof setInterval> | null = null
+
+onMounted(() => {
+  clockTimer = setInterval(() => {
+    now.value = Date.now()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (clockTimer) {
+    clearInterval(clockTimer)
+    clockTimer = null
+  }
+})
 
 function openCreate() {
   editing.value = null
@@ -157,13 +276,13 @@ interface AssignmentStatus {
 }
 
 function statusOf(assignment: AssignmentResponse): AssignmentStatus {
-  const now = Date.now()
+  const current = now.value
   const start = parseUtc(assignment.start_time)?.getTime()
   const deadline = parseUtc(assignment.deadline)?.getTime()
-  if (start && now < start) {
+  if (start && current < start) {
     return { label: 'Ещё не открыто', color: 'warning', canStart: false }
   }
-  if (deadline && now > deadline) {
+  if (deadline && current > deadline) {
     return { label: 'Срок истёк', color: 'error', canStart: false }
   }
   if (assignment.max_attempts != null && attemptsUsed(assignment) >= assignment.max_attempts) {
@@ -191,7 +310,23 @@ function openAssignment(assignment: AssignmentResponse) {
         </p>
       </div>
 
-      <div class="flex items-center gap-2">
+      <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <USelect
+          v-if="auth.isTeacher.value"
+          v-model="groupFilter"
+          :items="groupItems"
+          icon="i-lucide-users-round"
+          aria-label="Фильтр по группе"
+          class="w-full sm:w-48"
+        />
+        <USelect
+          v-if="auth.isTeacher.value"
+          v-model="modeFilter"
+          :items="modeItems"
+          icon="i-lucide-sliders-horizontal"
+          aria-label="Фильтр по режиму"
+          class="w-full sm:w-44"
+        />
         <UInput
           v-model="search"
           placeholder="Поиск по варианту или назначению"
@@ -227,9 +362,10 @@ function openAssignment(assignment: AssignmentResponse) {
     </div>
 
     <!-- Учитель/админ: таблица с управлением -->
+    <!-- Учитель/админ: таблица с управлением -->
     <template v-else-if="auth.isTeacher.value">
       <div
-        v-if="!filtered.length"
+        v-if="!teacherFiltered.length"
         class="rounded-xl border border-dashed border-default p-10 text-center"
       >
         <UIcon
@@ -237,13 +373,15 @@ function openAssignment(assignment: AssignmentResponse) {
           class="size-10 text-muted mx-auto mb-3"
         />
         <p class="font-medium text-highlighted">
-          {{ search ? 'Ничего не найдено' : 'Назначений пока нет' }}
+          {{ (search || groupFilter !== 'all' || modeFilter !== 'all') ? 'Ничего не найдено' : 'Назначений пока нет' }}
         </p>
         <p class="text-sm text-muted mt-1">
-          {{ search ? 'Измените поисковый запрос.' : 'Назначьте вариант группе или отдельному ученику.' }}
+          {{ (search || groupFilter !== 'all' || modeFilter !== 'all')
+            ? 'Измените фильтры или поисковый запрос.'
+            : 'Назначьте вариант группе или отдельному ученику.' }}
         </p>
         <UButton
-          v-if="!search"
+          v-if="!search && groupFilter === 'all' && modeFilter === 'all'"
           class="mt-4"
           label="Назначить вариант"
           icon="i-lucide-plus"
@@ -258,7 +396,7 @@ function openAssignment(assignment: AssignmentResponse) {
       >
         <template #header>
           <UBadge
-            :label="`Всего: ${filtered.length}`"
+            :label="`Всего: ${teacherFiltered.length}`"
             color="neutral"
             variant="subtle"
           />
@@ -266,7 +404,7 @@ function openAssignment(assignment: AssignmentResponse) {
 
         <UTable
           v-model:sorting="sorting"
-          :data="filtered"
+          :data="teacherFiltered"
           :columns="columns"
         >
           <template #variant-cell="{ row }">
@@ -348,6 +486,16 @@ function openAssignment(assignment: AssignmentResponse) {
 
     <!-- Ученик: карточки назначенных заданий -->
     <template v-else>
+      <UTabs
+        v-if="filtered.length"
+        :model-value="studentTab"
+        :items="studentTabs"
+        :content="false"
+        color="primary"
+        variant="pill"
+        @update:model-value="value => studentTab = value as StudentTab"
+      />
+
       <div
         v-if="!filtered.length"
         class="rounded-xl border border-dashed border-default p-10 text-center"
@@ -365,11 +513,27 @@ function openAssignment(assignment: AssignmentResponse) {
       </div>
 
       <div
+        v-else-if="!studentVisible.length"
+        class="rounded-xl border border-dashed border-default p-10 text-center"
+      >
+        <UIcon
+          name="i-lucide-inbox"
+          class="size-10 text-muted mx-auto mb-3"
+        />
+        <p class="font-medium text-highlighted">
+          В этой вкладке пусто
+        </p>
+        <p class="text-sm text-muted mt-1">
+          Выберите другую вкладку, чтобы увидеть остальные задания.
+        </p>
+      </div>
+
+      <div
         v-else
         class="grid gap-4 lg:grid-cols-2"
       >
         <UCard
-          v-for="assignment in filtered"
+          v-for="assignment in studentSorted"
           :key="assignment.id"
         >
           <template #header>

@@ -42,6 +42,11 @@ const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer
 const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
 const activeTask = computed<AttemptTask | null>(() => tasks.value[activeIndex.value] ?? null)
 const activeReview = computed(() => review.value?.tasks[activeIndex.value] ?? null)
+
+/** Табличное поле ввода ответа для заданий 25, 26 и 27. */
+const activeAnswerTable = computed(() =>
+  activeTask.value ? answerTableConfig(activeTask.value.number) : null
+)
 const answeredCount = computed(
   () => tasks.value.filter(task => (answers.value[task.task_id] ?? '').trim() !== '').length
 )
@@ -136,6 +141,25 @@ function resetRun() {
 }
 
 onMounted(load)
+
+// Тикающие часы: статус назначения (открытие/дедлайн) пересчитывается сам,
+// поэтому страница становится доступной без ручного обновления.
+const now = ref(Date.now())
+let clockTimer: ReturnType<typeof setInterval> | null = null
+
+onMounted(() => {
+  clockTimer = setInterval(() => {
+    now.value = Date.now()
+  }, 1000)
+})
+
+onBeforeUnmount(() => {
+  if (clockTimer) {
+    clearInterval(clockTimer)
+    clockTimer = null
+  }
+})
+
 watch(assignmentId, () => {
   resetRun()
   load()
@@ -156,13 +180,13 @@ const status = computed<RunStatus>(() => {
   if (!a) {
     return { label: '', color: 'neutral', canStart: false }
   }
-  const now = Date.now()
+  const current = now.value
   const start = parseUtc(a.start_time)?.getTime()
   const deadline = parseUtc(a.deadline)?.getTime()
-  if (start && now < start) {
+  if (start && current < start) {
     return { label: 'Ещё не открыто', color: 'warning', canStart: false }
   }
-  if (deadline && now > deadline) {
+  if (deadline && current > deadline) {
     return { label: 'Срок истёк', color: 'error', canStart: false }
   }
   if (a.max_attempts != null && attemptsUsed.value >= a.max_attempts) {
@@ -420,7 +444,16 @@ async function submit() {
           </div>
 
           <div class="flex flex-wrap items-end gap-3">
+            <AnswerTable
+              v-if="activeAnswerTable"
+              :key="activeTask.task_id"
+              :model-value="answerOf(activeTask.task_id)"
+              :rows="activeAnswerTable.rows"
+              :cols="activeAnswerTable.cols"
+              @update:model-value="setAnswer(activeTask.task_id, $event)"
+            />
             <UInput
+              v-else
               :model-value="answerOf(activeTask.task_id)"
               placeholder="Введите ответ"
               icon="i-lucide-pencil-line"
@@ -437,6 +470,13 @@ async function submit() {
               @click="checkActive"
             />
           </div>
+
+          <p
+            v-if="activeAnswerTable"
+            class="text-xs text-muted"
+          >
+            Заполните таблицу. Ответ можно скопировать и вставить — значения разложатся по ячейкам.
+          </p>
 
           <UAlert
             v-if="isTrainer && statuses[activeTask.task_id]"
@@ -613,14 +653,14 @@ async function submit() {
             <div class="grid gap-2 text-sm sm:grid-cols-2">
               <p class="text-muted">
                 Ваш ответ:
-                <span class="font-mono text-highlighted">{{ activeReview.user_answer || '—' }}</span>
+                <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeReview.user_answer) || '—' }}</span>
               </p>
               <p
                 v-if="activeReview.key != null"
                 class="text-muted"
               >
                 Правильный:
-                <span class="font-mono text-highlighted">{{ activeReview.key }}</span>
+                <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeReview.key) }}</span>
               </p>
             </div>
           </div>

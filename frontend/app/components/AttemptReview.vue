@@ -116,14 +116,14 @@ function paletteColor(status: AnswerStatus | null, answered: boolean): 'primary'
       <div class="grid gap-2 text-sm sm:grid-cols-2">
         <p class="text-muted">
           Ваш ответ:
-          <span class="font-mono text-highlighted">{{ activeTask.user_answer || '—' }}</span>
+          <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeTask.user_answer) || '—' }}</span>
         </p>
         <p
           v-if="activeTask.key != null"
           class="text-muted"
         >
           Правильный:
-          <span class="font-mono text-success">{{ activeTask.key }}</span>
+          <span class="font-mono whitespace-pre-line text-success">{{ formatAnswerLines(activeTask.key) }}</span>
         </p>
       </div>
     </div>

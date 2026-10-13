@@ -40,7 +40,7 @@ frontend/
     app.vue                 # UApp + NuxtLayout + NuxtPage
     app.config.ts           # тема Nuxt UI (primary/neutral)
     assets/css/main.css     # Tailwind + Nuxt UI
-    components/             # AppLogo, PlaceholderPage, AttemptReview, модалки групп/учеников/вариантов/назначений
+    components/             # AppLogo, PlaceholderPage, AttemptReview, AnswerTable, модалки групп/учеников/вариантов/назначений
     composables/            # useApi, useAuth, useDashboardNav, use{Users,Groups,Variants,Assignments,Attempts,Analytics}Api
     layouts/                # default (публичный), dashboard (кабинет)
     middleware/auth.global.ts
@@ -161,3 +161,25 @@ frontend/
   администратору. Ученик видит только названия своих групп.
 - `utils/datetime.ts`: бэкенд хранит «наивный» UTC — помощники `utcToLocalInput`,
   `localInputToUtc`, `formatDateTime` конвертируют в локальное время и обратно.
+
+## Пятая итерация (табличный ввод и живой статус)
+
+### Табличный ответ для заданий 25, 26, 27
+
+- Компонент `AnswerTable`: для задания 25 — таблица 10×2, для 26 и 27 — 1×2.
+- Ячейки собираются в одну строку ответа (ячейки через пробел, строки — через
+  перевод строки, пустые строки отбрасываются), поэтому он совместим с обычным
+  текстовым ответом и с ключами КИМ, где строки записаны буквенными `\n`.
+- **Умная вставка:** скопированный из консоли ответ вида `123 345`
+  раскладывается по ячейкам начиная с той, куда вставили. Навигация клавишами
+  Enter (вниз) и Backspace (в предыдущую ячейку).
+- Разбор попытки (`AttemptReview` и страница прохождения) показывает табличные
+  ответы и ключи построчно (`formatAnswerLines`).
+
+### Живой статус доступности
+
+- Страница прохождения `/dashboard/assignments/[id]` и список
+  `/dashboard/assignments` пересчитывают статус (не открыто → доступно → срок
+  истёк) по «тикающим» часам. Когда наступает время открытия, кнопка «Начать
+  прохождение» становится активной без перезагрузки страницы.
+

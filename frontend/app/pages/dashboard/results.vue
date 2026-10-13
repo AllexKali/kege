@@ -14,8 +14,8 @@ const search = ref('')
 
 const columns: TableColumn<AttemptSummary>[] = [
   { id: 'variant', accessorKey: 'variant_title', header: 'Вариант', enableSorting: true },
-  { id: 'mode', header: 'Режим' },
-  { id: 'status', accessorKey: 'is_finished', header: 'Статус' },
+  { id: 'mode', header: 'Режим', enableSorting: true, accessorFn: row => row.mode ?? '' },
+  { id: 'status', header: 'Статус', enableSorting: true, accessorFn: row => (row.is_finished ? 1 : 0) },
   { id: 'score', accessorKey: 'score', header: 'Балл', enableSorting: true },
   { id: 'started', accessorKey: 'started_at', header: 'Начата', enableSorting: true },
   { id: 'finished', accessorKey: 'finished_at', header: 'Завершена', enableSorting: true },

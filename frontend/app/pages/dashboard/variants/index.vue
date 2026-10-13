@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { VariantResponse } from '~/types/api'
+import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Варианты (КИМ)', roles: ['teacher', 'admin'] })
 
@@ -26,11 +27,11 @@ const renaming = ref(false)
 const renameTarget = ref<VariantResponse | null>(null)
 
 const columns: TableColumn<VariantResponse>[] = [
-  { accessorKey: 'external_kim', header: 'КИМ', enableSorting: true },
-  { accessorKey: 'title', header: 'Название', enableSorting: true },
-  { id: 'tasks', header: 'Заданий' },
-  { id: 'visibility', header: 'Доступ' },
-  { accessorKey: 'created_at', header: 'Импортирован', enableSorting: true },
+  { accessorKey: 'external_kim', header: sortableHeader('КИМ'), enableSorting: true },
+  { accessorKey: 'title', header: sortableHeader('Название'), enableSorting: true },
+  { id: 'tasks', header: sortableHeader('Заданий'), enableSorting: true, accessorFn: row => row.tasks_count },
+  { id: 'visibility', header: sortableHeader('Доступ'), enableSorting: true, accessorFn: row => (row.is_public ? 'Общий' : 'Личный') },
+  { accessorKey: 'created_at', header: sortableHeader('Импортирован'), enableSorting: true },
   { id: 'actions', header: '' }
 ]
 

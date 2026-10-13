@@ -32,3 +32,15 @@ def test_partial_only_for_two_point_task_numbers():
     assert task_max_points(26, "42") == 1
     assert is_two_point_task(26, "a b") is True
     assert is_two_point_task(25, "a b") is False
+
+
+def test_table_answer_normalizes_separators():
+    """Задание 25: ключ-таблица записан буквенными \\n, ответ приходит строками."""
+    key = "1103299319 1693\\n1103309477 1693\\n1103322107 16187"
+    as_rows = "1103299319 1693\n1103309477 1693\n1103322107 16187"
+    as_spaces = "1103299319 1693 1103309477 1693 1103322107 16187"
+    assert grade_answer(25, key, as_rows) == ("correct", 1.0)
+    assert grade_answer(25, key, as_spaces) == ("correct", 1.0)
+    # Лишние/недостающие значения — неверно (задание весит 1 балл).
+    assert grade_answer(25, key, "1103299319 1693") == ("incorrect", 0.0)
+    assert grade_answer(25, key, as_spaces + " 999") == ("incorrect", 0.0)
