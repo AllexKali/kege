@@ -4,7 +4,8 @@ import type {
   TaskResponse,
   TaskUpdate,
   VariantDetailResponse,
-  VariantResponse
+  VariantResponse,
+  VariantScope
 } from '~/types/api'
 
 /**
@@ -14,17 +15,29 @@ export function useVariantsApi() {
   const { request } = useApi()
 
   return {
-    /** Список импортированных вариантов с числом заданий. */
-    list: () => request<VariantResponse[]>('/api/v1/tasks/variants'),
+    /**
+     * Список доступных вариантов с числом заданий.
+     * `scope` — 'shared' (общие) или 'personal' (личные); без него — все доступные.
+     */
+    list: (scope?: VariantScope) =>
+      request<VariantResponse[]>('/api/v1/tasks/variants', {
+        query: scope ? { scope } : undefined
+      }),
 
     /** Полный предпросмотр варианта: задачи, ответы, решения, файлы. */
     get: (id: number) => request<VariantDetailResponse>(`/api/v1/tasks/variants/${id}`),
 
-    /** Импорт варианта с kompege.ru по номеру КИМ (может занимать время). */
-    import: (kimNumber: number, title?: string) =>
+    /**
+     * Импорт варианта с kompege.ru по номеру КИМ (может занимать время).
+     * `isPublic` — сделать вариант общим (виден всем учителям); по умолчанию личный.
+     */
+    import: (kimNumber: number, title?: string, isPublic?: boolean) =>
       request<ImportVariantResponse>(`/api/v1/tasks/import/${kimNumber}`, {
         method: 'POST',
-        query: title ? { title } : undefined
+        query: {
+          ...(title ? { title } : {}),
+          ...(isPublic !== undefined ? { is_public: isPublic } : {})
+        }
       }),
 
     /** Переименование варианта. */
@@ -32,6 +45,13 @@ export function useVariantsApi() {
       request<VariantResponse>(`/api/v1/tasks/variants/${id}`, {
         method: 'PATCH',
         body: { title }
+      }),
+
+    /** Смена доступа варианта: общий (виден всем учителям) или личный (только автор). */
+    setVisibility: (id: number, isPublic: boolean) =>
+      request<VariantResponse>(`/api/v1/tasks/variants/${id}`, {
+        method: 'PATCH',
+        body: { is_public: isPublic }
       }),
 
     /** Удаление варианта. `force` позволяет стереть историю попыток (ответ 409 без него). */

@@ -218,7 +218,7 @@ async def seeded_variant(client, admin_headers, monkeypatch):
 
     monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch_kim_data)
 
-    resp = await client.post("/api/v1/tasks/import/777", headers=admin_headers)
+    resp = await client.post("/api/v1/tasks/import/777?is_public=true", headers=admin_headers)
     assert resp.status_code == 201, resp.text
     return {"test_template_id": resp.json()["test_template_id"], "tasks": FAKE_TASKS}
 

@@ -11,6 +11,7 @@ const toast = useToast()
 
 const kim = ref<number | null>(null)
 const title = ref('')
+const isPublic = ref(false)
 const loading = ref(false)
 const errorMessage = ref('')
 
@@ -18,6 +19,7 @@ watch(open, (value) => {
   if (value) {
     kim.value = null
     title.value = ''
+    isPublic.value = false
     errorMessage.value = ''
   }
 })
@@ -45,7 +47,7 @@ async function submit() {
 
   loading.value = true
   try {
-    const res = await api.import(number, title.value.trim() || undefined)
+    const res = await api.import(number, title.value.trim() || undefined, isPublic.value)
     if (res.already_existed) {
       toast.add({
         title: 'Этот вариант уже импортирован',
@@ -130,6 +132,13 @@ async function submit() {
             class="w-full"
           />
         </UFormField>
+
+        <UCheckbox
+          v-model="isPublic"
+          label="Сделать общим (виден всем учителям)"
+          description="Снимите галочку, чтобы вариант был личным — его увидите только вы."
+          :disabled="loading"
+        />
 
         <p
           v-if="loading"

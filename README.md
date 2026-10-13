@@ -101,9 +101,10 @@ docker volume ls                           # список томов
 | Groups | `POST /api/v1/groups/join` | авторизованные | Вступить по инвайт-коду |
 | Groups | `POST /api/v1/groups/{id}/students` | teacher/admin | Добавить ученика (по `username` или `student_id`) |
 | Groups | `DELETE /api/v1/groups/{id}/students/{sid}` | teacher/admin | Исключить ученика из группы |
-| Tasks | `POST /api/v1/tasks/import/{kim_number}` | teacher/admin | Импорт варианта с kompege.ru |
-| Tasks | `GET /api/v1/tasks/variants` | teacher/admin | Список импортированных вариантов |
-| Tasks | `GET /api/v1/tasks/variants/{id}` | teacher/admin | Предпросмотр варианта (задачи, ответы, файлы) |
+| Tasks | `POST /api/v1/tasks/import/{kim_number}` | teacher/admin | Импорт варианта с kompege.ru (`?is_public=true` — общий; по умолчанию личный, виден только автору) |
+| Tasks | `GET /api/v1/tasks/variants` | teacher/admin | Список доступных вариантов: общие + свои личные (admin — все); `?scope=shared\|personal` — фильтр по доступу |
+| Tasks | `GET /api/v1/tasks/variants/{id}` | teacher/admin | Предпросмотр варианта (задачи, ответы, файлы); чужой личный недоступен |
+| Tasks | `PATCH /api/v1/tasks/variants/{id}` | автор/admin | Переименовать и/или сменить доступ варианта (`is_public`) |
 | Tasks | `DELETE /api/v1/tasks/variants/{id}` | автор/admin | Удалить вариант (`?force=true` — вместе с историей) |
 | Tasks | `PATCH /api/v1/tasks/{id}` | teacher/admin | Правка задачи: ключ, текст, решение, скрытие |
 | Assignments | `POST /api/v1/assignments/` | teacher/admin | Назначить вариант группе (`group_id`) **или** ученику (`student_id`); опции: `mode` (`trainer`/`exam`), `start_time`, `deadline`, `max_attempts`, `show_answers` |

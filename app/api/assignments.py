@@ -135,11 +135,19 @@ async def create_assignment(
     # 1. Проверяем, существует ли шаблон теста (вариант)
     template_stmt = select(TestTemplate).where(TestTemplate.id == assignment_in.test_template_id)
     template_res = await session.execute(template_stmt)
-    if not template_res.scalar_one_or_none():
+    template = template_res.scalar_one_or_none()
+    if not template:
         raise HTTPException(status_code=404, detail="Вариант (TestTemplate) не найден")
 
     user_roles = [role.name for role in current_user.roles]
     is_admin = "admin" in user_roles
+
+    # Личный вариант другого учителя назначать нельзя (администратор может всё).
+    if not is_admin and not template.is_public and template.author_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Вариант недоступен: он личный и принадлежит другому учителю",
+        )
 
     # 2. Проверяем цель назначения: группа или ученик
     if assignment_in.group_id is not None:

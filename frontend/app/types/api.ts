@@ -55,9 +55,13 @@ export interface VariantResponse {
   title: string
   is_public: boolean
   author_id: string | null
+  author_username?: string | null
   tasks_count: number
   created_at?: string | null
 }
+
+/** Область видимости вариантов на вкладке «Варианты». */
+export type VariantScope = 'shared' | 'personal'
 
 export interface TaskFilePreview {
   id: string
@@ -83,6 +87,7 @@ export interface VariantDetailResponse {
   title: string
   is_public: boolean
   author_id: string | null
+  author_username?: string | null
   tasks_count: number
   tasks: TaskPreview[]
 }

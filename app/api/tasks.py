@@ -1,9 +1,9 @@
-from typing import List, Optional
+from typing import Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import delete, func
+from sqlalchemy import delete, func, or_
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, Field
 
@@ -40,6 +40,7 @@ class VariantResponse(BaseModel):
     title: str
     is_public: bool
     author_id: Optional[uuid.UUID]
+    author_username: Optional[str] = None
     tasks_count: int
     created_at: Optional[object] = None
 
@@ -48,6 +49,11 @@ class VariantResponse(BaseModel):
 
 
 # --- Эндпоинты ---
+
+def _is_admin(user: User) -> bool:
+    """Является ли пользователь супер-администратором."""
+    return any(role.name == "admin" for role in user.roles)
+
 
 async def _count_tasks(session: AsyncSession, template_id: int) -> int:
     stmt = select(func.count()).select_from(TestTemplateTask).where(
@@ -72,6 +78,10 @@ async def import_variant(
         None,
         max_length=255,
         description="Своё название варианта; если не задано — берётся описание с kompege.ru",
+    ),
+    is_public: bool = Query(
+        False,
+        description="Сделать вариант общим (виден всем учителям). По умолчанию — личный (только автор)",
     ),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),  # Импортировать могут только учителя/админы
@@ -99,7 +109,12 @@ async def import_variant(
 
     try:
         template = await import_kim_to_db(
-            kim_number, session, author_id=current_user.id, force_refresh=refresh, title=title
+            kim_number,
+            session,
+            author_id=current_user.id,
+            force_refresh=refresh,
+            title=title,
+            is_public=is_public,
         )
     except KEGEImportError as e:
         # Ошибки внешнего сервиса / некорректного номера варианта
@@ -120,13 +135,44 @@ async def import_variant(
 
 @router.get("/variants", response_model=List[VariantResponse])
 async def list_variants(
+    scope: Optional[str] = Query(
+        None,
+        pattern="^(shared|personal)$",
+        description="shared — только общие, personal — только личные; без параметра — все доступные",
+    ),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Список всех импортированных вариантов (шаблонов тестов) с числом заданий."""
-    stmt = select(TestTemplate).order_by(TestTemplate.created_at.desc())
-    res = await session.execute(stmt)
-    templates = res.scalars().all()
+    """
+    Список доступных вариантов (шаблонов тестов) с числом заданий.
+
+    Учитель видит общие варианты (`is_public`) и свои личные; супер-администратор — все.
+    `?scope=shared` — только общие, `?scope=personal` — только личные (не общие).
+    """
+    conditions = []
+    if not _is_admin(current_user):
+        conditions.append(
+            or_(TestTemplate.is_public.is_(True), TestTemplate.author_id == current_user.id)
+        )
+    if scope == "shared":
+        conditions.append(TestTemplate.is_public.is_(True))
+    elif scope == "personal":
+        conditions.append(TestTemplate.is_public.is_(False))
+
+    stmt = select(TestTemplate)
+    if conditions:
+        stmt = stmt.where(*conditions)
+    stmt = stmt.order_by(TestTemplate.created_at.desc())
+    templates = (await session.execute(stmt)).scalars().all()
+
+    # Имена авторов — чтобы в таблице было видно, чей вариант.
+    author_ids = {t.author_id for t in templates if t.author_id is not None}
+    author_names: Dict[uuid.UUID, str] = {}
+    if author_ids:
+        rows = await session.execute(
+            select(User.id, User.username).where(User.id.in_(author_ids))
+        )
+        author_names = {uid: username for uid, username in rows.all()}
 
     result = []
     for t in templates:
@@ -137,6 +183,7 @@ async def list_variants(
                 title=t.title,
                 is_public=t.is_public,
                 author_id=t.author_id,
+                author_username=author_names.get(t.author_id) if t.author_id else None,
                 tasks_count=await _count_tasks(session, t.id),
                 created_at=t.created_at,
             )
@@ -174,6 +221,7 @@ class VariantDetailResponse(BaseModel):
     title: str
     is_public: bool
     author_id: Optional[uuid.UUID]
+    author_username: Optional[str] = None
     tasks_count: int
     tasks: List[TaskPreview]
 
@@ -189,6 +237,10 @@ async def get_variant_details(
         await session.execute(select(TestTemplate).where(TestTemplate.id == variant_id))
     ).scalar_one_or_none()
     if not template:
+        raise HTTPException(status_code=404, detail="Вариант не найден")
+
+    # Личный вариант другого учителя недоступен (администратор видит всё).
+    if not _is_admin(current_user) and not template.is_public and template.author_id != current_user.id:
         raise HTTPException(status_code=404, detail="Вариант не найден")
 
     rows = (
@@ -222,38 +274,50 @@ async def get_variant_details(
         title=template.title,
         is_public=template.is_public,
         author_id=template.author_id,
+        author_username=(
+            await session.execute(select(User.username).where(User.id == template.author_id))
+        ).scalar_one_or_none() if template.author_id else None,
         tasks_count=len(tasks),
         tasks=tasks,
     )
 
 
 class VariantUpdate(BaseModel):
-    title: str = Field(..., min_length=1, max_length=255, description="Новое название варианта")
+    title: Optional[str] = Field(None, min_length=1, max_length=255, description="Новое название варианта")
+    is_public: Optional[bool] = Field(
+        None, description="Общий доступ: True — виден всем учителям, False — только автору"
+    )
 
 
 @router.patch("/variants/{variant_id}", response_model=VariantResponse)
-async def rename_variant(
+async def update_variant(
     variant_id: int,
     payload: VariantUpdate,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Переименование варианта. Менять может автор варианта или супер-администратор."""
+    """Переименование и/или смена доступа варианта. Менять может автор или супер-администратор."""
     template = (
         await session.execute(select(TestTemplate).where(TestTemplate.id == variant_id))
     ).scalar_one_or_none()
     if not template:
         raise HTTPException(status_code=404, detail="Вариант не найден")
 
-    is_admin = "admin" in [r.name for r in current_user.roles]
-    if not is_admin and template.author_id != current_user.id:
+    if not _is_admin(current_user) and template.author_id != current_user.id:
         raise HTTPException(status_code=403, detail="Изменять чужие варианты может только супер-администратор")
 
-    new_title = payload.title.strip()
-    if not new_title:
-        raise HTTPException(status_code=400, detail="Название не может быть пустым")
+    if payload.title is None and payload.is_public is None:
+        raise HTTPException(status_code=400, detail="Укажите название и/или доступ")
 
-    template.title = new_title
+    if payload.title is not None:
+        new_title = payload.title.strip()
+        if not new_title:
+            raise HTTPException(status_code=400, detail="Название не может быть пустым")
+        template.title = new_title
+
+    if payload.is_public is not None:
+        template.is_public = payload.is_public
+
     await session.commit()
     await session.refresh(template)
 
@@ -263,6 +327,9 @@ async def rename_variant(
         title=template.title,
         is_public=template.is_public,
         author_id=template.author_id,
+        author_username=(
+            await session.execute(select(User.username).where(User.id == template.author_id))
+        ).scalar_one_or_none() if template.author_id else None,
         tasks_count=await _count_tasks(session, template.id),
         created_at=template.created_at,
     )

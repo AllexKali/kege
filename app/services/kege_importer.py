@@ -133,6 +133,7 @@ async def import_kim_to_db(
     author_id: Optional[uuid.UUID] = None,
     force_refresh: bool = False,
     title: Optional[str] = None,
+    is_public: bool = False,
 ) -> TestTemplate:
     """
     1. Проверяет, не был ли вариант импортирован ранее (без обращения к сети).
@@ -142,6 +143,10 @@ async def import_kim_to_db(
 
     Название варианта: если передан `title` — берём его, иначе название,
     заданное на kompege.ru (поле `description`), иначе «Вариант КИМ №…».
+
+    Доступ: `is_public=True` — вариант видят все учителя (общий), иначе он
+    доступен только автору (`author_id`). Применяется только при создании
+    нового варианта; для уже существующего доступ не меняется.
 
     При `force_refresh=True` уже существующий вариант пересинхронизируется с
     kompege.ru (условия и ответы задач обновляются, состав пересобирается).
@@ -190,7 +195,7 @@ async def import_kim_to_db(
             external_kim=kim_number,
             title=explicit_title or description or auto_title,
             author_id=author_id,
-            is_public=True
+            is_public=is_public
         )
         session.add(new_template)
         await session.flush()  # Получаем сгенерированный new_template.id до коммита

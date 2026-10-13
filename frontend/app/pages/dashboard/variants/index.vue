@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { VariantResponse } from '~/types/api'
+import type { VariantResponse, VariantScope } from '~/types/api'
 import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Варианты (КИМ)', roles: ['teacher', 'admin'] })
@@ -8,8 +8,11 @@ definePageMeta({ title: 'Варианты (КИМ)', roles: ['teacher', 'admin']
 const api = useVariantsApi()
 const router = useRouter()
 const toast = useToast()
+const { user, isAdmin } = useAuth()
 
-const items = ref<VariantResponse[]>([])
+const sharedItems = ref<VariantResponse[]>([])
+const personalItems = ref<VariantResponse[]>([])
+const activeScope = ref<VariantScope>('shared')
 const loading = ref(false)
 const errorMessage = ref('')
 const search = ref('')
@@ -33,13 +36,23 @@ const columns: TableColumn<VariantResponse>[] = [
   { accessorKey: 'external_kim', header: sortableHeader('КИМ'), enableSorting: true },
   { accessorKey: 'title', header: sortableHeader('Название'), enableSorting: true },
   { id: 'tasks', header: sortableHeader('Заданий'), enableSorting: true, accessorFn: row => row.tasks_count },
-  { id: 'visibility', header: sortableHeader('Доступ'), enableSorting: true, accessorFn: row => (row.is_public ? 'Общий' : 'Личный') },
+  { id: 'author', header: sortableHeader('Автор'), enableSorting: true, accessorFn: row => row.author_username ?? '—' },
   { accessorKey: 'created_at', header: sortableHeader('Импортирован'), enableSorting: true },
   { id: 'actions', header: '' }
 ]
 
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
 const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'created_at', desc: true }])
+
+const tabItems = computed(() => [
+  { label: `Общие (${sharedItems.value.length})`, value: 'shared', icon: 'i-lucide-globe' },
+  { label: `Личные (${personalItems.value.length})`, value: 'personal', icon: 'i-lucide-lock' }
+])
+
+/** Варианты текущей вкладки. */
+const items = computed(() =>
+  activeScope.value === 'shared' ? sharedItems.value : personalItems.value
+)
 
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -50,6 +63,27 @@ const filtered = computed(() => {
     item.title.toLowerCase().includes(term)
     || String(item.external_kim ?? '').includes(term)
   )
+})
+
+/** Может ли текущий пользователь менять доступ/название варианта. */
+function canManage(variant: VariantResponse): boolean {
+  return isAdmin.value || (!!user.value && variant.author_id === user.value.id)
+}
+
+const emptyTitle = computed(() => {
+  if (search.value) {
+    return 'Ничего не найдено'
+  }
+  return activeScope.value === 'shared' ? 'Общих вариантов пока нет' : 'Личных вариантов пока нет'
+})
+
+const emptyHint = computed(() => {
+  if (search.value) {
+    return 'Измените поисковый запрос.'
+  }
+  return activeScope.value === 'shared'
+    ? 'Общие варианты видят все учителя. Импортируйте вариант и отметьте «Сделать общим».'
+    : 'Личные варианты видите только вы. Импортируйте вариант по номеру КИМ с kompege.ru.'
 })
 
 const deleteDescription = computed(() => {
@@ -66,7 +100,12 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
-    items.value = await api.list()
+    const [shared, personal] = await Promise.all([
+      api.list('shared'),
+      api.list('personal')
+    ])
+    sharedItems.value = shared
+    personalItems.value = personal
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить варианты')
   } finally {
@@ -110,14 +149,11 @@ async function confirmRename() {
   }
   renaming.value = true
   try {
-    const updated = await api.rename(target.id, title)
-    const index = items.value.findIndex(v => v.id === updated.id)
-    if (index !== -1) {
-      items.value[index] = updated
-    }
+    await api.rename(target.id, title)
     toast.add({ title: 'Название обновлено', color: 'success' })
     renameOpen.value = false
     renameTarget.value = null
+    await load()
   } catch (err) {
     toast.add({
       title: 'Не удалось переименовать вариант',
@@ -167,21 +203,54 @@ async function confirmDelete() {
   }
 }
 
+async function toggleVisibility(variant: VariantResponse) {
+  const next = !variant.is_public
+  try {
+    await api.setVisibility(variant.id, next)
+    toast.add({
+      title: next ? 'Вариант теперь общий' : 'Вариант теперь личный',
+      description: next ? 'Его видят все учителя.' : 'Его видите только вы.',
+      color: 'success'
+    })
+    await load()
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось изменить доступ',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  }
+}
+
 function menuItems(variant: VariantResponse): DropdownMenuItem[][] {
-  return [
-    [{
+  const primary: DropdownMenuItem[] = [
+    {
       label: 'Открыть',
       icon: 'i-lucide-eye',
       onSelect: () => openVariant(variant)
-    }, {
+    },
+    {
       label: 'Назначить',
       icon: 'i-lucide-send',
       onSelect: () => openAssign(variant)
-    }],
+    }
+  ]
+
+  // Переименование, смена доступа и удаление — только для своих вариантов (или администратора).
+  if (!canManage(variant)) {
+    return [primary]
+  }
+
+  return [
+    primary,
     [{
       label: 'Переименовать',
       icon: 'i-lucide-pencil',
       onSelect: () => openRename(variant)
+    }, {
+      label: variant.is_public ? 'Сделать личным' : 'Сделать общим',
+      icon: variant.is_public ? 'i-lucide-lock' : 'i-lucide-globe',
+      onSelect: () => toggleVisibility(variant)
     }],
     [{
       label: 'Удалить',
@@ -223,6 +292,15 @@ function formatDate(value?: string | null): string {
         @click="importOpen = true"
       />
     </div>
+
+    <UTabs
+      :model-value="activeScope"
+      :items="tabItems"
+      :content="false"
+      color="primary"
+      variant="pill"
+      @update:model-value="value => activeScope = value as VariantScope"
+    />
 
     <UAlert
       v-if="errorMessage"
@@ -268,12 +346,10 @@ function formatDate(value?: string | null): string {
           class="size-10 text-muted mx-auto mb-3"
         />
         <p class="font-medium text-highlighted">
-          {{ search ? 'Ничего не найдено' : 'Вариантов пока нет' }}
+          {{ emptyTitle }}
         </p>
         <p class="text-sm text-muted mt-1">
-          {{ search
-            ? 'Измените поисковый запрос.'
-            : 'Импортируйте первый вариант по номеру КИМ с kompege.ru.' }}
+          {{ emptyHint }}
         </p>
         <UButton
           v-if="!search"
@@ -315,12 +391,10 @@ function formatDate(value?: string | null): string {
           />
         </template>
 
-        <template #visibility-cell="{ row }">
-          <UBadge
-            :label="row.original.is_public ? 'Общий' : 'Личный'"
-            :color="row.original.is_public ? 'success' : 'neutral'"
-            variant="subtle"
-          />
+        <template #author-cell="{ row }">
+          <span class="text-sm text-toned">
+            {{ row.original.author_username ?? '—' }}
+          </span>
         </template>
 
         <template #created_at-cell="{ row }">

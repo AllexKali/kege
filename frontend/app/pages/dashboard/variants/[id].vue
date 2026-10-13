@@ -6,6 +6,7 @@ definePageMeta({ title: 'Вариант (КИМ)', roles: ['teacher', 'admin'] }
 const route = useRoute()
 const api = useVariantsApi()
 const toast = useToast()
+const { user, isAdmin } = useAuth()
 
 const variantId = Number(route.params.id)
 
@@ -17,6 +18,7 @@ const expanded = ref<Record<string, boolean>>({})
 const editOpen = ref(false)
 const editing = ref<TaskPreview | null>(null)
 const search = ref('')
+const visibilitySaving = ref(false)
 
 async function load() {
   if (!Number.isFinite(variantId)) {
@@ -53,6 +55,38 @@ function hasTableKey(task: TaskPreview): boolean {
 function openEdit(task: TaskPreview) {
   editing.value = task
   editOpen.value = true
+}
+
+/** Может ли текущий пользователь менять доступ варианта (автор или администратор). */
+const canManage = computed(
+  () => !!variant.value
+    && (isAdmin.value || (!!user.value && variant.value.author_id === user.value.id))
+)
+
+async function toggleVisibility() {
+  const current = variant.value
+  if (!current) {
+    return
+  }
+  const next = !current.is_public
+  visibilitySaving.value = true
+  try {
+    await api.setVisibility(current.id, next)
+    variant.value = { ...current, is_public: next }
+    toast.add({
+      title: next ? 'Вариант теперь общий' : 'Вариант теперь личный',
+      description: next ? 'Его видят все учителя.' : 'Его видите только вы.',
+      color: 'success'
+    })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось изменить доступ',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    visibilitySaving.value = false
+  }
 }
 
 const filteredTasks = computed(() => {
@@ -154,9 +188,25 @@ function onTaskSaved(task: TaskResponse) {
             :label="variant.is_public ? 'Общий доступ' : 'Личный'"
             :color="variant.is_public ? 'success' : 'neutral'"
             variant="subtle"
-            icon="i-lucide-lock"
+            :icon="variant.is_public ? 'i-lucide-globe' : 'i-lucide-lock'"
           />
+          <span
+            v-if="variant.author_username"
+            class="text-sm text-muted"
+          >
+            Автор: {{ variant.author_username }}
+          </span>
         </div>
+        <UButton
+          v-if="canManage"
+          :label="variant.is_public ? 'Сделать личным' : 'Сделать общим'"
+          :icon="variant.is_public ? 'i-lucide-lock' : 'i-lucide-globe'"
+          color="neutral"
+          variant="subtle"
+          size="sm"
+          :loading="visibilitySaving"
+          @click="toggleVisibility"
+        />
       </div>
       <div class="space-y-3">
         <div

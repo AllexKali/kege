@@ -1,7 +1,7 @@
 """Тесты импорта вариантов и файлов: /api/v1/tasks/*, /api/v1/files/*"""
 import uuid
 
-from tests.conftest import FAKE_TASKS
+from tests.conftest import FAKE_TASKS, create_group
 
 
 # Задания 19/20/21: один taskId, но разные условия и ответы;
@@ -301,6 +301,142 @@ async def test_list_variants(client, admin_headers, seeded_variant):
 
 async def test_list_variants_forbidden_for_student(client, student_headers):
     resp = await client.get("/api/v1/tasks/variants", headers=student_headers)
+    assert resp.status_code == 403
+
+
+# ------------------------------------------------------------------ доступ к вариантам
+
+async def _import_variant(client, headers, monkeypatch, kim: int, is_public: bool | None = None) -> int:
+    """Импортирует вариант от имени переданного пользователя и возвращает его id."""
+    async def fake_fetch(kim_number):
+        return FAKE_TASKS
+
+    monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch)
+    url = f"/api/v1/tasks/import/{kim}"
+    if is_public is not None:
+        url += f"?is_public={'true' if is_public else 'false'}"
+    resp = await client.post(url, headers=headers)
+    assert resp.status_code == 201, resp.text
+    return resp.json()["test_template_id"]
+
+
+async def test_import_defaults_to_personal(client, teacher_headers, monkeypatch):
+    """По умолчанию новый вариант — личный (не общий)."""
+    vid = await _import_variant(client, teacher_headers, monkeypatch, kim=88801)
+    lst = await client.get("/api/v1/tasks/variants", headers=teacher_headers)
+    item = next(v for v in lst.json() if v["id"] == vid)
+    assert item["is_public"] is False
+
+
+async def test_personal_variant_hidden_from_other_teacher(
+    client, teacher_headers, teacher2_headers, admin_headers, monkeypatch
+):
+    """Личный вариант виден только автору (и администратору), но не другим учителям."""
+    vid = await _import_variant(client, teacher_headers, monkeypatch, kim=88802)
+
+    assert any(
+        v["id"] == vid
+        for v in (await client.get("/api/v1/tasks/variants", headers=teacher_headers)).json()
+    )
+    assert all(
+        v["id"] != vid
+        for v in (await client.get("/api/v1/tasks/variants", headers=teacher2_headers)).json()
+    )
+    assert any(
+        v["id"] == vid
+        for v in (await client.get("/api/v1/tasks/variants", headers=admin_headers)).json()
+    )
+
+    # Прямой доступ к чужому личному варианту закрыт
+    forbidden = await client.get(f"/api/v1/tasks/variants/{vid}", headers=teacher2_headers)
+    assert forbidden.status_code == 404
+
+
+async def test_shared_variant_visible_to_all_teachers(
+    client, teacher_headers, teacher2_headers, monkeypatch
+):
+    """Общий вариант (is_public=true) виден другим учителям."""
+    vid = await _import_variant(client, teacher_headers, monkeypatch, kim=88803, is_public=True)
+    listing2 = (await client.get("/api/v1/tasks/variants", headers=teacher2_headers)).json()
+    item = next(v for v in listing2 if v["id"] == vid)
+    assert item["is_public"] is True
+    assert item["author_username"] == "teacher"
+
+
+async def test_toggle_variant_visibility(
+    client, teacher_headers, teacher2_headers, monkeypatch
+):
+    """Автор может открыть доступ к своему личному варианту."""
+    vid = await _import_variant(client, teacher_headers, monkeypatch, kim=88804)
+    assert all(
+        v["id"] != vid
+        for v in (await client.get("/api/v1/tasks/variants", headers=teacher2_headers)).json()
+    )
+
+    resp = await client.patch(
+        f"/api/v1/tasks/variants/{vid}", json={"is_public": True}, headers=teacher_headers
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["is_public"] is True
+
+    assert any(
+        v["id"] == vid
+        for v in (await client.get("/api/v1/tasks/variants", headers=teacher2_headers)).json()
+    )
+
+
+async def test_cannot_change_foreign_variant_visibility(
+    client, teacher_headers, teacher2_headers, monkeypatch
+):
+    """Чужой личный вариант нельзя перевести в общий."""
+    vid = await _import_variant(client, teacher_headers, monkeypatch, kim=88805)
+    resp = await client.patch(
+        f"/api/v1/tasks/variants/{vid}", json={"is_public": True}, headers=teacher2_headers
+    )
+    assert resp.status_code == 403
+
+
+async def test_list_variants_scope_filter(client, teacher_headers, monkeypatch):
+    """scope=shared/personal фильтрует варианты по доступу."""
+    personal_id = await _import_variant(
+        client, teacher_headers, monkeypatch, kim=88806, is_public=False
+    )
+    shared_id = await _import_variant(
+        client, teacher_headers, monkeypatch, kim=88807, is_public=True
+    )
+
+    shared = (
+        await client.get("/api/v1/tasks/variants?scope=shared", headers=teacher_headers)
+    ).json()
+    personal = (
+        await client.get("/api/v1/tasks/variants?scope=personal", headers=teacher_headers)
+    ).json()
+
+    assert any(v["id"] == shared_id for v in shared)
+    assert all(v["id"] != personal_id for v in shared)
+    assert any(v["id"] == personal_id for v in personal)
+    assert all(v["id"] != shared_id for v in personal)
+
+
+async def test_patch_variant_without_changes_is_rejected(client, teacher_headers, monkeypatch):
+    vid = await _import_variant(client, teacher_headers, monkeypatch, kim=88809)
+    resp = await client.patch(
+        f"/api/v1/tasks/variants/{vid}", json={}, headers=teacher_headers
+    )
+    assert resp.status_code == 400
+
+
+async def test_teacher_cannot_assign_foreign_private_variant(
+    client, teacher_headers, teacher2_headers, monkeypatch
+):
+    """Нельзя назначить чужой личный вариант."""
+    vid = await _import_variant(client, teacher_headers, monkeypatch, kim=88808)
+    group_id = await create_group(client, teacher2_headers)
+    resp = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": vid, "group_id": group_id},
+        headers=teacher2_headers,
+    )
     assert resp.status_code == 403
 
 
