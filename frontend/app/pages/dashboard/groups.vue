@@ -24,6 +24,12 @@ const activeGroupId = ref<number | null>(null)
 const groupToDelete = ref<GroupResponse | null>(null)
 const deleting = ref(false)
 
+// Массовое создание учеников прямо из карточки группы.
+const bulkOpen = ref(false)
+const bulkGroupId = ref<number | undefined>(undefined)
+const resultOpen = ref(false)
+const resultItems = ref<{ username: string, password: string | null }[]>([])
+
 const isTeacher = computed(() => auth.isTeacher.value)
 
 async function load() {
@@ -90,6 +96,18 @@ function openRename(group: GroupResponse) {
 function openMembers(group: GroupResponse) {
   activeGroupId.value = group.id
   membersOpen.value = true
+}
+
+function openBulkCreate() {
+  bulkGroupId.value = activeGroupId.value ?? undefined
+  membersOpen.value = false
+  bulkOpen.value = true
+}
+
+function onBulkCreated(items: { username: string, password: string | null }[]) {
+  resultItems.value = items
+  resultOpen.value = true
+  load()
 }
 
 function askDelete(group: GroupResponse) {
@@ -306,6 +324,19 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
       v-model:open="membersOpen"
       :group-id="activeGroupId"
       @changed="load"
+      @create-students="openBulkCreate"
+    />
+
+    <StudentBulkCreateModal
+      v-model:open="bulkOpen"
+      :groups="groups"
+      :default-group-id="bulkGroupId"
+      @created="onBulkCreated"
+    />
+
+    <CredentialsResultModal
+      v-model:open="resultOpen"
+      :items="resultItems"
     />
 
     <JoinGroupModal

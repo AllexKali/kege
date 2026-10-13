@@ -198,6 +198,10 @@ function openEdit(assignment: AssignmentResponse) {
   formOpen.value = true
 }
 
+function openAnalytics(assignment: AssignmentResponse) {
+  router.push({ path: '/dashboard/analytics', query: { assignment: String(assignment.id) } })
+}
+
 function askDelete(assignment: AssignmentResponse) {
   selected.value = assignment
   confirmOpen.value = true
@@ -227,6 +231,11 @@ async function confirmDelete() {
 
 function menuItems(assignment: AssignmentResponse): DropdownMenuItem[][] {
   return [
+    [{
+      label: 'Аналитика',
+      icon: 'i-lucide-chart-column',
+      onSelect: () => openAnalytics(assignment)
+    }],
     [{
       label: 'Изменить настройки',
       icon: 'i-lucide-settings',
@@ -461,6 +470,14 @@ function openAssignment(assignment: AssignmentResponse) {
 
           <template #actions-cell="{ row }">
             <div class="flex justify-end gap-1">
+              <UButton
+                label="Аналитика"
+                icon="i-lucide-chart-column"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                @click="openAnalytics(row.original)"
+              />
               <UButton
                 label="Настройки"
                 icon="i-lucide-settings"

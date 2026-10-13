@@ -4,8 +4,13 @@ import type { GroupResponse, PasswordPolicy } from '~/types/api'
 /** Массовое создание учеников списком логинов. */
 const open = defineModel<boolean>('open', { default: false })
 
-const props = withDefaults(defineProps<{ groups?: GroupResponse[] }>(), {
-  groups: () => []
+const props = withDefaults(defineProps<{
+  groups?: GroupResponse[]
+  /** Группа, выбранная по умолчанию (при создании из карточки группы). */
+  defaultGroupId?: number
+}>(), {
+  groups: () => [],
+  defaultGroupId: undefined
 })
 const emit = defineEmits<{ created: [{ username: string, password: string | null }[]] }>()
 
@@ -51,7 +56,7 @@ watch(open, (value) => {
     rawList.value = ''
     mode.value = 'generate'
     password.value = ''
-    groupId.value = undefined
+    groupId.value = props.defaultGroupId
     errorMessage.value = ''
   }
 })
@@ -145,6 +150,21 @@ async function save() {
           />
         </UFormField>
 
+        <UFormField
+          v-if="groups.length"
+          label="Сразу добавить в группу"
+          name="group"
+          hint="необязательно"
+        >
+          <USelect
+            v-model="groupId"
+            :items="groupItems"
+            placeholder="Не добавлять в группу"
+            icon="i-lucide-users-round"
+            class="w-full"
+          />
+        </UFormField>
+
         <div>
           <p class="text-sm font-medium text-highlighted mb-2">
             Пароли
@@ -172,21 +192,6 @@ async function save() {
             type="password"
             icon="i-lucide-key-round"
             autocomplete="new-password"
-            class="w-full"
-          />
-        </UFormField>
-
-        <UFormField
-          v-if="groups.length"
-          label="Сразу добавить в группу"
-          name="group"
-          hint="необязательно"
-        >
-          <USelect
-            v-model="groupId"
-            :items="groupItems"
-            placeholder="Не добавлять в группу"
-            icon="i-lucide-users-round"
             class="w-full"
           />
         </UFormField>

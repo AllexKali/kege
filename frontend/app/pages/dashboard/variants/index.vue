@@ -26,6 +26,9 @@ const renameValue = ref('')
 const renaming = ref(false)
 const renameTarget = ref<VariantResponse | null>(null)
 
+const assignOpen = ref(false)
+const assignVariantId = ref<number | null>(null)
+
 const columns: TableColumn<VariantResponse>[] = [
   { accessorKey: 'external_kim', header: sortableHeader('КИМ'), enableSorting: true },
   { accessorKey: 'title', header: sortableHeader('Название'), enableSorting: true },
@@ -92,6 +95,11 @@ function openRename(variant: VariantResponse) {
   renameTarget.value = variant
   renameValue.value = variant.title
   renameOpen.value = true
+}
+
+function openAssign(variant: VariantResponse) {
+  assignVariantId.value = variant.id
+  assignOpen.value = true
 }
 
 async function confirmRename() {
@@ -165,6 +173,10 @@ function menuItems(variant: VariantResponse): DropdownMenuItem[][] {
       label: 'Открыть',
       icon: 'i-lucide-eye',
       onSelect: () => openVariant(variant)
+    }, {
+      label: 'Назначить',
+      icon: 'i-lucide-send',
+      onSelect: () => openAssign(variant)
     }],
     [{
       label: 'Переименовать',
@@ -318,6 +330,14 @@ function formatDate(value?: string | null): string {
         <template #actions-cell="{ row }">
           <div class="flex justify-end gap-1">
             <UButton
+              label="Назначить"
+              icon="i-lucide-send"
+              color="primary"
+              variant="ghost"
+              size="sm"
+              @click="openAssign(row.original)"
+            />
+            <UButton
               label="Открыть"
               icon="i-lucide-eye"
               color="neutral"
@@ -342,6 +362,11 @@ function formatDate(value?: string | null): string {
     <VariantImportModal
       v-model:open="importOpen"
       @imported="onImported"
+    />
+
+    <AssignmentModal
+      v-model:open="assignOpen"
+      :initial-variant-id="assignVariantId"
     />
 
     <UModal

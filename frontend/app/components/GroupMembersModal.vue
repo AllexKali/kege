@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { GroupDetailResponse } from '~/types/api'
+import type { GroupDetailResponse, UserResponse } from '~/types/api'
 
 /**
  * Состав группы: список учеников, добавление/исключение (для учителя)
@@ -8,9 +8,10 @@ import type { GroupDetailResponse } from '~/types/api'
 const open = defineModel<boolean>('open', { default: false })
 
 const props = defineProps<{ groupId: number | null }>()
-const emit = defineEmits<{ changed: [] }>()
+const emit = defineEmits<{ 'changed': [], 'create-students': [] }>()
 
 const api = useGroupsApi()
+const usersApi = useUsersApi()
 const auth = useAuth()
 const { copy } = useCopyToClipboard()
 const toast = useToast()
@@ -23,7 +24,93 @@ const adding = ref(false)
 const removingId = ref<string | null>(null)
 const pendingRemove = ref<{ id: string, username: string } | null>(null)
 
+// Список всех учеников с галочками, чтобы добавлять в группу без ввода логина.
+const allStudents = ref<UserResponse[]>([])
+const studentsLoading = ref(false)
+const studentSearch = ref('')
+const selectedIds = ref<string[]>([])
+const addingSelected = ref(false)
+
 const canManage = computed(() => auth.isTeacher.value)
+
+const memberIds = computed(() => new Set((group.value?.students ?? []).map(student => student.id)))
+
+const addableStudents = computed(() =>
+  allStudents.value.filter(student => !memberIds.value.has(student.id))
+)
+
+const selectedCount = computed(() => selectedIds.value.length)
+
+async function loadStudents() {
+  if (!canManage.value) {
+    return
+  }
+  studentsLoading.value = true
+  try {
+    const term = studentSearch.value.trim()
+    const res = await usersApi.list({ role: 'student', limit: 200, search: term || undefined })
+    allStudents.value = res.items
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось загрузить список учеников',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+    allStudents.value = []
+  } finally {
+    studentsLoading.value = false
+  }
+}
+
+function isSelected(id: string): boolean {
+  return selectedIds.value.includes(id)
+}
+
+function toggleSelected(id: string) {
+  selectedIds.value = isSelected(id)
+    ? selectedIds.value.filter(value => value !== id)
+    : [...selectedIds.value, id]
+}
+
+function selectAllAddable() {
+  selectedIds.value = addableStudents.value.map(student => student.id)
+}
+
+function clearSelection() {
+  selectedIds.value = []
+}
+
+async function addSelected() {
+  if (!group.value || !selectedIds.value.length) {
+    return
+  }
+  const groupId = group.value.id
+  const ids = [...selectedIds.value]
+  addingSelected.value = true
+  try {
+    const results = await Promise.allSettled(
+      ids.map(id => api.addStudent(groupId, { student_id: id }))
+    )
+    const ok = results.filter(result => result.status === 'fulfilled').length
+    const failed = results.length - ok
+    if (ok) {
+      toast.add({ title: `Добавлено учеников: ${ok}`, color: 'success' })
+    }
+    if (failed) {
+      toast.add({
+        title: `Не удалось добавить: ${failed}`,
+        description: 'Возможно, ученик уже состоит в группе.',
+        color: 'warning'
+      })
+    }
+    selectedIds.value = []
+    await load()
+    await loadStudents()
+    emit('changed')
+  } finally {
+    addingSelected.value = false
+  }
+}
 
 async function load() {
   if (!props.groupId) {
@@ -45,8 +132,22 @@ watch(open, (value) => {
     group.value = null
     newUsername.value = ''
     pendingRemove.value = null
+    studentSearch.value = ''
+    selectedIds.value = []
     load()
+    loadStudents()
   }
+})
+
+let searchTimer: ReturnType<typeof setTimeout> | undefined
+watch(studentSearch, () => {
+  if (searchTimer) {
+    clearTimeout(searchTimer)
+  }
+  searchTimer = setTimeout(() => {
+    selectedIds.value = []
+    loadStudents()
+  }, 300)
 })
 
 async function addStudent() {
@@ -175,6 +276,122 @@ async function confirmRemove() {
               :disabled="!newUsername.trim()"
               @click="addStudent"
             />
+          </div>
+
+          <div
+            v-if="canManage"
+            class="rounded-lg border border-default"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-default px-3 py-2">
+              <p class="text-sm font-medium text-highlighted">
+                Добавить из списка учеников
+              </p>
+              <div class="flex items-center gap-1">
+                <UButton
+                  label="Создать учеников"
+                  icon="i-lucide-user-round-plus"
+                  color="primary"
+                  variant="ghost"
+                  size="xs"
+                  @click="emit('create-students')"
+                />
+                <UButton
+                  label="Выбрать всех"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  :disabled="!addableStudents.length"
+                  @click="selectAllAddable"
+                />
+                <UButton
+                  v-if="selectedCount"
+                  label="Снять"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  @click="clearSelection"
+                />
+              </div>
+            </div>
+
+            <div class="border-b border-default px-3 py-2">
+              <UInput
+                v-model="studentSearch"
+                placeholder="Поиск по логину"
+                icon="i-lucide-search"
+                size="sm"
+                class="w-full"
+              />
+            </div>
+
+            <div
+              v-if="studentsLoading"
+              class="flex items-center justify-center py-6"
+            >
+              <UIcon
+                name="i-lucide-loader-circle"
+                class="size-5 animate-spin text-muted"
+              />
+            </div>
+
+            <div
+              v-else-if="!addableStudents.length"
+              class="px-3 py-6 text-center text-sm text-muted"
+            >
+              {{ studentSearch ? 'Ничего не найдено' : 'Все ученики уже состоят в группе' }}
+            </div>
+
+            <ul
+              v-else
+              class="max-h-56 divide-y divide-default overflow-y-auto"
+            >
+              <li
+                v-for="student in addableStudents"
+                :key="student.id"
+                class="flex items-center gap-3 px-3 py-2"
+              >
+                <UCheckbox
+                  :model-value="isSelected(student.id)"
+                  @update:model-value="toggleSelected(student.id)"
+                />
+                <UAvatar
+                  :alt="student.username"
+                  size="xs"
+                />
+                <button
+                  type="button"
+                  class="min-w-0 flex-1 truncate text-left text-sm text-highlighted"
+                  @click="toggleSelected(student.id)"
+                >
+                  {{ student.username }}
+                </button>
+                <UBadge
+                  v-if="!student.is_active"
+                  label="заблокирован"
+                  color="error"
+                  variant="subtle"
+                  size="sm"
+                />
+              </li>
+            </ul>
+
+            <div
+              v-if="addableStudents.length"
+              class="flex items-center justify-end gap-2 border-t border-default px-3 py-2"
+            >
+              <span class="text-sm text-muted">
+                Выбрано: {{ selectedCount }}
+              </span>
+              <UButton
+                label="Добавить выбранных"
+                icon="i-lucide-user-plus"
+                color="primary"
+                size="sm"
+                :loading="addingSelected"
+                :disabled="!selectedCount"
+                @click="addSelected"
+              />
+            </div>
           </div>
 
           <div>

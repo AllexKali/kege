@@ -17,7 +17,11 @@ import type {
  */
 const open = defineModel<boolean>('open', { default: false })
 
-const props = defineProps<{ assignment?: AssignmentResponse | null }>()
+const props = defineProps<{
+  assignment?: AssignmentResponse | null
+  /** Предвыбранный вариант при открытии в режиме создания (со страницы «Варианты»). */
+  initialVariantId?: number | null
+}>()
 const emit = defineEmits<{ saved: [AssignmentResponse] }>()
 
 const assignmentsApi = useAssignmentsApi()
@@ -100,7 +104,7 @@ watch(open, (value) => {
     showAnswers.value = a.show_answers
     mode.value = a.mode
   } else {
-    variantId.value = undefined
+    variantId.value = props.initialVariantId ?? undefined
     targetType.value = 'group'
     groupId.value = undefined
     studentId.value = undefined

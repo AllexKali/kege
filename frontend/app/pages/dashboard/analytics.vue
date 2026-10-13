@@ -12,6 +12,7 @@ definePageMeta({ title: 'Аналитика', roles: ['teacher', 'admin'] })
 const assignmentsApi = useAssignmentsApi()
 const analyticsApi = useAnalyticsApi()
 const attemptsApi = useAttemptsApi()
+const route = useRoute()
 const toast = useToast()
 
 const assignments = ref<AssignmentResponse[]>([])
@@ -22,6 +23,16 @@ const analytics = ref<VariantAnalytics | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
 const search = ref('')
+
+// Назначение, из которого пришли (кнопка «Аналитика» на странице назначений):
+// показываем только его учеников, а не весь вариант.
+const focusedAssignmentId = ref<number | null>(null)
+
+const focusedAssignment = computed(() =>
+  focusedAssignmentId.value != null
+    ? assignments.value.find(item => item.id === focusedAssignmentId.value) ?? null
+    : null
+)
 
 // Варианты, по которым есть назначения (отсортированы по названию).
 const variantItems = computed(() => {
@@ -58,7 +69,7 @@ const groupItems = computed(() => {
 
 // Колонка «Группа» нужна, только когда показано несколько групп сразу.
 const showGroupColumn = computed(
-  () => groupId.value === 0 && groupItems.value.length > 2
+  () => focusedAssignmentId.value == null && groupId.value === 0 && groupItems.value.length > 2
 )
 
 async function loadAnalytics() {
@@ -86,8 +97,29 @@ async function load() {
   errorMessage.value = ''
   try {
     assignments.value = await assignmentsApi.list()
+
+    // Фокус на конкретном назначении (переход со страницы «Назначения»).
+    const queryAssignment = Number(route.query.assignment)
+    if (Number.isFinite(queryAssignment) && queryAssignment > 0) {
+      const target = assignments.value.find(item => item.id === queryAssignment)
+      if (target) {
+        focusedAssignmentId.value = target.id
+        variantId.value = target.test_template_id
+        groupId.value = target.group_id ?? 0
+      }
+    }
+
     if (variantId.value == null) {
-      variantId.value = variantItems.value[0]?.value ?? null
+      const queryVariant = Number(route.query.variant)
+      variantId.value = Number.isFinite(queryVariant) && queryVariant > 0
+        ? queryVariant
+        : variantItems.value[0]?.value ?? null
+    }
+    if (groupId.value === 0) {
+      const queryGroup = Number(route.query.group)
+      if (Number.isFinite(queryGroup) && queryGroup > 0) {
+        groupId.value = queryGroup
+      }
     }
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить назначения')
@@ -108,8 +140,23 @@ watch(variantId, () => {
 })
 watch(groupId, loadAnalytics)
 
+// Срез по выбранному варианту/группе; при фокусе на назначении — только его ученики.
+const scopedSubmissions = computed(() => {
+  const list = analytics.value?.submissions ?? []
+  if (focusedAssignmentId.value == null) {
+    return list
+  }
+  return list.filter(item => item.assignment_id === focusedAssignmentId.value)
+})
+
+const assignedCount = computed(() =>
+  focusedAssignmentId.value != null
+    ? scopedSubmissions.value.length
+    : analytics.value?.assigned_count ?? 0
+)
+
 const finishedSubmissions = computed(
-  () => analytics.value?.submissions.filter(item => item.is_finished) ?? []
+  () => scopedSubmissions.value.filter(item => item.is_finished)
 )
 
 const averageScore = computed(() => {
@@ -123,7 +170,7 @@ const averageScore = computed(() => {
 })
 
 const displayedSubmissions = computed(() => {
-  let list = [...(analytics.value?.submissions ?? [])]
+  let list = [...scopedSubmissions.value]
   const term = search.value.trim().toLowerCase()
   if (term) {
     list = list.filter(item => item.username.toLowerCase().includes(term))
@@ -208,6 +255,7 @@ async function openReview(submission: AnalyticsSubmission) {
             icon="i-lucide-file-text"
             :disabled="!variantItems.length"
             class="w-full"
+            @update:model-value="focusedAssignmentId = null"
           />
         </UFormField>
 
@@ -221,9 +269,38 @@ async function openReview(submission: AnalyticsSubmission) {
             icon="i-lucide-users"
             :disabled="!groupItems.length || groupItems.length <= 1"
             class="w-full"
+            @update:model-value="focusedAssignmentId = null"
           />
         </UFormField>
       </div>
+    </div>
+
+    <div
+      v-if="focusedAssignment"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2"
+    >
+      <div class="flex items-center gap-2 text-sm">
+        <UIcon
+          name="i-lucide-filter"
+          class="size-4 shrink-0 text-primary"
+        />
+        <span class="text-highlighted">
+          {{ focusedAssignment.variant_title ?? `Вариант #${focusedAssignment.test_template_id}` }}
+          <span class="text-muted">
+            · {{ focusedAssignment.group_id != null
+              ? `Группа: ${focusedAssignment.group_name ?? focusedAssignment.group_id}`
+              : `Ученик: ${focusedAssignment.student_username ?? focusedAssignment.student_id}` }}
+          </span>
+        </span>
+      </div>
+      <UButton
+        label="Показать все"
+        icon="i-lucide-x"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        @click="focusedAssignmentId = null"
+      />
     </div>
 
     <UAlert
@@ -270,7 +347,7 @@ async function openReview(submission: AnalyticsSubmission) {
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <UCard>
           <p class="text-3xl font-semibold text-highlighted">
-            {{ analytics.assigned_count }}
+            {{ assignedCount }}
           </p>
           <p class="text-sm text-muted">
             Всего учеников
@@ -344,7 +421,7 @@ async function openReview(submission: AnalyticsSubmission) {
         </template>
 
         <div
-          v-if="!analytics.submissions.length"
+          v-if="!scopedSubmissions.length"
           class="py-10 text-center"
         >
           <UIcon
