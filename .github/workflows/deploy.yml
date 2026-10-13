@@ -1,0 +1,61 @@
+name: Deploy (intranet)
+
+# Автоматический деплой на интранет-сервер.
+#
+# ВАЖНО: интранет-сервер обычно недоступен из интернета, поэтому используем
+# self-hosted runner GitHub Actions, установленный НА САМОМ сервере.
+# Подробная инструкция по установке — в файле DEPLOY.md.
+#
+# Запускается:
+#   - при push тега вида v1.0.0 (релиз);
+#   - вручную из вкладки Actions → Deploy (intranet) → Run workflow.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-intranet
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Сборка и запуск на сервере
+    # Метки задаются при регистрации runner'а (см. DEPLOY.md).
+    # По умолчанию: self-hosted + kege.
+    runs-on: [self-hosted, kege]
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # НЕ чистим рабочую папку, иначе удалится локальный .env с секретами.
+          clean: false
+
+      - name: Проверка наличия .env
+        run: |
+          if [ ! -f .env ]; then
+            echo "::error::Файл .env не найден. Скопируйте .env.prod.example в .env и заполните значения (см. DEPLOY.md)."
+            exit 1
+          fi
+
+      - name: Сборка и перезапуск контейнеров
+        run: docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
+
+      - name: Ожидание здоровья backend
+        run: |
+          # подтягиваем переменные из .env, чтобы учесть изменённый BACKEND_PORT
+          set -a; [ -f .env ] && . ./.env; set +a
+          for i in $(seq 1 30); do
+            if curl -fsS "http://localhost:${BACKEND_PORT:-8000}/health" >/dev/null; then
+              echo "Backend отвечает."
+              exit 0
+            fi
+            echo "Попытка $i/30: backend ещё не готов..."
+            sleep 3
+          done
+          echo "::error::Backend не поднялся за отведённое время. Логи: docker compose -f docker-compose.prod.yml logs web"
+          exit 1
+
+      - name: Очистка неиспользуемых образов
+        run: docker image prune -f

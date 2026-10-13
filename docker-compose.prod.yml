@@ -1,0 +1,76 @@
+# Продакшн-стек для интранет-сервера: PostgreSQL + backend + frontend.
+#
+# Это отдельный, самодостаточный compose-файл (не зависит от docker-compose.yml,
+# который используется для разработки с монтированием исходников и --reload).
+#
+# Запуск на сервере:
+#   cp .env.prod.example .env      # и отредактировать значения
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# Отличия от dev-стека:
+#   - исходники НЕ монтируются: код берётся из собранных образов;
+#   - backend стартует без --reload и сам применяет миграции alembic при запуске;
+#   - frontend собирается в отдельный образ и отдаётся Node/Nitro;
+#   - файлы задач хранятся в именованном томе kege_files и не теряются при пересборке.
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: kege_db
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kege}
+    volumes:
+      - kege_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-kege}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  web:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: kege_web
+    restart: always
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env}
+      POSTGRES_HOST: db
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-kege}
+      SECRET_KEY: ${SECRET_KEY:?Задайте SECRET_KEY в .env}
+      ALGORITHM: ${ALGORITHM:-HS256}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+      # Origin'ы фронтенда для CORS (через запятую). Должны совпадать с адресом,
+      # по которому пользователи открывают фронтенд в браузере.
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+    ports:
+      - "${BACKEND_PORT:-8000}:8000"
+    volumes:
+      # Загруженные файлы задач переживают пересборку контейнера.
+      - kege_files:/app/storage/files
+    depends_on:
+      db:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: kege_frontend
+    restart: always
+    environment:
+      # Адрес бэкенда, к которому обращается БРАУЗЕР (не localhost, если фронт открывают с других машин).
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-http://localhost:8000}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - web
+
+volumes:
+  kege_pgdata:
+  kege_files:

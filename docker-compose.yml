@@ -51,5 +51,23 @@ services:
     command: >
       sh -c "alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
+  # Собранный фронтенд (Nuxt 4, SPA).
+  # В dev по умолчанию НЕ поднимается, чтобы не конфликтовать с `npm run dev` на порту 3000.
+  # Запуск: docker compose --profile frontend up -d
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: kege_frontend
+    restart: always
+    profiles: ["frontend"]
+    environment:
+      # Адрес бэкенда, к которому обращается браузер ученика/учителя.
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-http://localhost:8000}
+    ports:
+      - "${FRONTEND_PORT:-3000}:3000"
+    depends_on:
+      - web
+
 volumes:
   kege_pgdata:

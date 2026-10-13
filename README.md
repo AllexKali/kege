@@ -117,6 +117,7 @@ docker volume ls                           # список томов
 | Attempts | `GET /api/v1/attempts/` | авторизованные | История своих попыток (название варианта, режим, балл и максимум) |
 | Attempts | `GET /api/v1/attempts/{id}` | владелец (после сдачи) / teacher/admin | Разбор попытки со статусами по заданиям; `answers_revealed` зависит от `show_answers` назначения |
 | Analytics | `GET /api/v1/analytics/assignments/{id}` | teacher/admin | Сводка по назначению: матрица «ученики × задания» со статусами, включая незавершённые тренировки |
+| Analytics | `GET /api/v1/analytics/variants/{id}` | teacher/admin | Аналитика по варианту: последняя попытка каждого ученика, `?group_id=` — фильтр по группе |
 | Analytics | `GET /api/v1/analytics/students/{id}` | teacher/admin; ученик — себе | Успеваемость ученика |
 | Analytics | `GET /api/v1/analytics/groups/{id}/tasks-stats` | teacher/admin | Срез по номерам заданий |
 | Analytics | `GET /api/v1/analytics/attempts/{id}/details` | teacher/admin | Разбор попытки |
@@ -195,6 +196,12 @@ npm install
 npm run dev      # http://localhost:3000
 ```
 
+Собранный фронтенд можно поднять и в контейнере (профиль `frontend`):
+
+```powershell
+docker compose --profile frontend up -d --build   # фронт на http://localhost:3000
+```
+
 Backend должен быть запущен (например, `docker compose up -d`) — фронт обращается к
 `http://localhost:8000`. Базовый URL задаётся переменной `NUXT_PUBLIC_API_BASE`
 (см. `frontend/.env.example`).
@@ -223,7 +230,35 @@ docker-compose exec web pip install -r requirements-dev.txt
 docker-compose exec web python -m pytest -q
 ```
 
-Результат: `148 passed`.
+Результат: `173 passed`.
+
+### CI (GitHub Actions)
+
+На каждый push и pull request запускается workflow [`ci.yml`](.github/workflows/ci.yml):
+
+- **backend** — поднимает PostgreSQL 16 и прогоняет `pytest`;
+- **frontend** — `npm ci`, `npm run lint`, `npx vue-tsc --noEmit`, `npm run build`.
+
+То есть те же проверки, что и локально, но автоматически на каждый коммит.
+
+---
+
+## CI/CD и деплой в интранет
+
+Полная пошаговая инструкция — в [`DEPLOY.md`](DEPLOY.md). Кратко:
+
+- [`docker-compose.prod.yml`](docker-compose.prod.yml) — продакшн-стек (PostgreSQL + backend + frontend);
+- [`.env.prod.example`](.env.prod.example) — образец настроек (секреты, адреса, CORS);
+- [`frontend/Dockerfile`](frontend/Dockerfile) — сборка фронтенда в отдельный образ (multi-stage);
+- [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) — автоматический деплой по тегу `v*`
+  через self-hosted runner, установленный на интранет-сервере.
+
+Ручной запуск продакшн-стека на сервере:
+
+```bash
+cp .env.prod.example .env    # заполнить SECRET_KEY, пароль БД, адреса
+docker compose -f docker-compose.prod.yml up -d --build
+```
 
 ---
 
