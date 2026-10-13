@@ -406,6 +406,7 @@ async function submit() {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
     />
 
     <div

@@ -308,6 +308,7 @@ function formatDate(value?: string | null): string {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
     />
 
     <UCard :ui="{ body: 'p-0 sm:p-0' }">
@@ -322,6 +323,7 @@ function formatDate(value?: string | null): string {
             v-model="search"
             placeholder="Поиск по названию или номеру КИМ"
             icon="i-lucide-search"
+            aria-label="Поиск по названию или номеру КИМ"
             class="w-full sm:w-72"
           />
         </div>
@@ -338,7 +340,7 @@ function formatDate(value?: string | null): string {
       </div>
 
       <div
-        v-else-if="!filtered.length"
+        v-else-if="!errorMessage && !filtered.length"
         class="p-10 text-center"
       >
         <UIcon
@@ -362,7 +364,7 @@ function formatDate(value?: string | null): string {
       </div>
 
       <UTable
-        v-else
+        v-else-if="!errorMessage"
         v-model:sorting="sorting"
         :data="filtered"
         :columns="columns"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
 import type { AttemptDetail, AttemptSummary } from '~/types/api'
+import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Мои результаты', roles: ['student'] })
 
@@ -13,12 +14,12 @@ const errorMessage = ref('')
 const search = ref('')
 
 const columns: TableColumn<AttemptSummary>[] = [
-  { id: 'variant', accessorKey: 'variant_title', header: 'Вариант', enableSorting: true },
-  { id: 'mode', header: 'Режим', enableSorting: true, accessorFn: row => row.mode ?? '' },
-  { id: 'status', header: 'Статус', enableSorting: true, accessorFn: row => (row.is_finished ? 1 : 0) },
-  { id: 'score', accessorKey: 'score', header: 'Балл', enableSorting: true },
-  { id: 'started', accessorKey: 'started_at', header: 'Начата', enableSorting: true },
-  { id: 'finished', accessorKey: 'finished_at', header: 'Завершена', enableSorting: true },
+  { id: 'variant', header: sortableHeader('Вариант'), enableSorting: true, accessorFn: row => variantLabel(row) },
+  { id: 'mode', header: sortableHeader('Режим'), enableSorting: true, accessorFn: row => modeLabel(row.mode) },
+  { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => (row.is_finished ? 1 : 0) },
+  { id: 'score', accessorKey: 'score', header: sortableHeader('Балл'), enableSorting: true },
+  { id: 'started', accessorKey: 'started_at', header: sortableHeader('Начата'), enableSorting: true },
+  { id: 'finished', accessorKey: 'finished_at', header: sortableHeader('Завершена'), enableSorting: true },
   { id: 'actions', header: '' }
 ]
 
@@ -39,9 +40,9 @@ const filtered = computed(() => {
     return attempts.value
   }
   return attempts.value.filter((item) => {
-    const variant = (item.variant_title ?? `Вариант #${item.test_template_id}`).toLowerCase()
-    const mode = item.mode ?? ''
-    return variant.includes(term) || mode.includes(term)
+    return variantLabel(item).toLowerCase().includes(term)
+      || modeLabel(item.mode).toLowerCase().includes(term)
+      || String(item.test_template_id).includes(term)
   })
 })
 
@@ -87,8 +88,20 @@ function variantLabel(attempt: AttemptSummary): string {
   return attempt.variant_title ?? `Вариант #${attempt.test_template_id}`
 }
 
+/** Отображаемое название режима прохождения. */
+function modeLabel(mode: string | null | undefined): string {
+  if (!mode) {
+    return ''
+  }
+  return mode === 'trainer' ? 'Тренажёр' : 'Проверочная'
+}
+
 function scoreLabel(attempt: AttemptSummary): string {
-  const score = attempt.score ?? 0
+  // Незавершённая попытка ещё не имеет балла — не показываем выдуманный 0.
+  if (attempt.score == null) {
+    return '—'
+  }
+  const score = attempt.score
   if (attempt.max_score != null) {
     return `${score} / ${attempt.max_score}`
   }
@@ -109,7 +122,7 @@ function scoreLabel(attempt: AttemptSummary): string {
       </div>
       <UInput
         v-model="search"
-        placeholder="Поиск по варианту"
+        placeholder="Поиск по варианту или режиму"
         icon="i-lucide-search"
         class="w-full sm:w-64"
       />
@@ -121,6 +134,7 @@ function scoreLabel(attempt: AttemptSummary): string {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
     />
 
     <div
@@ -133,7 +147,7 @@ function scoreLabel(attempt: AttemptSummary): string {
       />
     </div>
 
-    <template v-else>
+    <template v-else-if="!errorMessage">
       <div class="grid gap-4 sm:grid-cols-3">
         <UCard>
           <p class="text-3xl font-semibold text-highlighted">
@@ -225,7 +239,7 @@ function scoreLabel(attempt: AttemptSummary): string {
           <template #mode-cell="{ row }">
             <UBadge
               v-if="row.original.mode"
-              :label="row.original.mode === 'trainer' ? 'Тренажёр' : 'Проверочная'"
+              :label="modeLabel(row.original.mode)"
               :icon="row.original.mode === 'trainer' ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
               :color="row.original.mode === 'trainer' ? 'primary' : 'neutral'"
               variant="subtle"

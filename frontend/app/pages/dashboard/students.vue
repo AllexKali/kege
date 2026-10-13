@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { GroupResponse, StudentCredentials } from '~/types/api'
+import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Ученики', roles: ['teacher', 'admin'] })
 
@@ -35,9 +36,9 @@ const busyId = ref<string | null>(null)
 const actionLoading = ref(false)
 
 const columns: TableColumn<StudentCredentials>[] = [
-  { accessorKey: 'username', header: 'Логин', enableSorting: true },
+  { accessorKey: 'username', header: sortableHeader('Логин'), enableSorting: true },
   { id: 'password', header: 'Пароль' },
-  { id: 'status', header: 'Статус', enableSorting: true, accessorFn: row => (row.is_active ? 'Активен' : 'Заблокирован') },
+  { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => (row.is_active ? 'Активен' : 'Заблокирован') },
   { id: 'actions', header: '' }
 ]
 
@@ -239,6 +240,7 @@ async function confirmDelete() {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: () => loadStudents() }]"
     />
 
     <UCard :ui="{ body: 'p-0 sm:p-0' }">
@@ -256,12 +258,14 @@ async function confirmDelete() {
               v-model="groupFilter"
               :items="groupItems"
               icon="i-lucide-users-round"
+              aria-label="Фильтр по группе"
               class="w-full sm:w-52"
             />
             <UInput
               v-model="search"
               placeholder="Поиск по логину"
               icon="i-lucide-search"
+              aria-label="Поиск по логину"
               class="w-full sm:w-60"
             />
           </div>
@@ -279,7 +283,7 @@ async function confirmDelete() {
       </div>
 
       <div
-        v-else-if="!students.length"
+        v-else-if="!errorMessage && !students.length"
         class="p-10 text-center"
       >
         <UIcon
@@ -305,7 +309,7 @@ async function confirmDelete() {
       </div>
 
       <UTable
-        v-else
+        v-else-if="!errorMessage"
         v-model:sorting="sorting"
         :data="students"
         :columns="columns"
@@ -339,7 +343,8 @@ async function confirmDelete() {
                 color="neutral"
                 variant="ghost"
                 size="xs"
-                aria-label="Показать пароль"
+                :aria-label="revealed[row.original.id] ? 'Скрыть пароль' : 'Показать пароль'"
+                :aria-pressed="!!revealed[row.original.id]"
                 @click="revealed[row.original.id] = !revealed[row.original.id]"
               />
               <UButton

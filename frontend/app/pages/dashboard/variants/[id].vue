@@ -187,6 +187,7 @@ function onTaskSaved(task: TaskResponse) {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
     />
 
     <div

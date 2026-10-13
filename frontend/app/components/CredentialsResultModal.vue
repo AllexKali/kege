@@ -26,10 +26,20 @@ function copyOne(item: { username: string, password: string | null }) {
   copy(`${item.username}\t${item.password ?? ''}`, 'Логин и пароль скопированы')
 }
 
+/**
+ * Экранирует поле для CSV (RFC 4180): оборачивает в кавычки и удваивает
+ * внутренние кавычки. Значения, начинающиеся с =,+,-,@, нейтрализуем, чтобы
+ * таблицы не восприняли их как формулу (CSV-инъекция).
+ */
+function csvField(value: string): string {
+  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value
+  return `"${safe.replace(/"/g, '""')}"`
+}
+
 function downloadCsv() {
   const rows = [
-    'login,password',
-    ...props.items.map(item => `${item.username},${item.password ?? ''}`)
+    ['login', 'password'].map(csvField).join(','),
+    ...props.items.map(item => [item.username, item.password ?? ''].map(csvField).join(','))
   ]
   const blob = new Blob(['\uFEFF' + rows.join('\r\n')], { type: 'text/csv;charset=utf-8' })
   const url = URL.createObjectURL(blob)

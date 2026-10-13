@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { RoleName, UserResponse } from '~/types/api'
+import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Пользователи', roles: ['admin'] })
 
@@ -37,10 +38,10 @@ const actionLoading = ref(false)
 const currentUserId = computed(() => auth.user.value?.id ?? null)
 
 const columns: TableColumn<UserResponse>[] = [
-  { accessorKey: 'username', header: 'Логин', enableSorting: true },
+  { accessorKey: 'username', header: sortableHeader('Логин'), enableSorting: true },
   { id: 'roles', header: 'Роли' },
-  { id: 'status', header: 'Статус', enableSorting: true, accessorFn: row => (row.is_active ? 'Активен' : 'Заблокирован') },
-  { id: 'created_at', header: 'Создан', enableSorting: true, accessorFn: row => new Date(row.created_at).getTime() },
+  { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => (row.is_active ? 'Активен' : 'Заблокирован') },
+  { id: 'created_at', header: sortableHeader('Создан'), enableSorting: true, accessorFn: row => new Date(row.created_at).getTime() },
   { id: 'actions', header: '' }
 ]
 
@@ -250,6 +251,7 @@ async function confirmDelete() {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: () => loadUsers() }]"
     />
 
     <UCard :ui="{ body: 'p-0 sm:p-0' }">
@@ -265,12 +267,14 @@ async function confirmDelete() {
               v-model="roleFilter"
               :items="roleItems"
               icon="i-lucide-shield"
+              aria-label="Фильтр по роли"
               class="w-full sm:w-52"
             />
             <UInput
               v-model="search"
               placeholder="Поиск по логину"
               icon="i-lucide-search"
+              aria-label="Поиск по логину"
               class="w-full sm:w-60"
             />
           </div>
@@ -288,7 +292,7 @@ async function confirmDelete() {
       </div>
 
       <div
-        v-else-if="!users.length"
+        v-else-if="!errorMessage && !users.length"
         class="p-10 text-center"
       >
         <UIcon
@@ -306,7 +310,7 @@ async function confirmDelete() {
       </div>
 
       <UTable
-        v-else
+        v-else-if="!errorMessage"
         v-model:sorting="sorting"
         :data="users"
         :columns="columns"

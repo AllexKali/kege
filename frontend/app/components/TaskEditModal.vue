@@ -33,6 +33,12 @@ async function save() {
     return
   }
   errorMessage.value = ''
+  // Пустой ключ бэкенд примет, но проверка ответов по нему всегда будет
+  // «неверно» — не даём случайно сломать задание.
+  if (!key.value.trim()) {
+    errorMessage.value = 'Укажите правильный ответ'
+    return
+  }
   loading.value = true
   try {
     const body: TaskUpdate = {

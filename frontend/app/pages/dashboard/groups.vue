@@ -177,6 +177,7 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
           v-model="search"
           placeholder="Поиск по названию группы"
           icon="i-lucide-search"
+          aria-label="Поиск по названию группы"
           class="w-full sm:w-64"
         />
         <UButton
@@ -202,6 +203,7 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
     />
 
     <div
@@ -215,7 +217,7 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
     </div>
 
     <div
-      v-else-if="!filteredGroups.length"
+      v-else-if="!errorMessage && !filteredGroups.length"
       class="rounded-xl border border-dashed border-default p-10 text-center"
     >
       <UIcon
@@ -243,7 +245,7 @@ function menuItems(group: GroupResponse): DropdownMenuItem[][] {
     </div>
 
     <div
-      v-else
+      v-else-if="!errorMessage"
       class="grid gap-4 sm:grid-cols-2 lg:grid-cols-3"
     >
       <UCard

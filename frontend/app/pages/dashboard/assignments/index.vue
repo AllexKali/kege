@@ -358,6 +358,7 @@ function openAssignment(assignment: AssignmentResponse) {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
     />
 
     <div
@@ -372,7 +373,7 @@ function openAssignment(assignment: AssignmentResponse) {
 
     <!-- Учитель/админ: таблица с управлением -->
     <!-- Учитель/админ: таблица с управлением -->
-    <template v-else-if="auth.isTeacher.value">
+    <template v-else-if="!errorMessage && auth.isTeacher.value">
       <div
         v-if="!teacherFiltered.length"
         class="rounded-xl border border-dashed border-default p-10 text-center"
@@ -501,8 +502,8 @@ function openAssignment(assignment: AssignmentResponse) {
       </UCard>
     </template>
 
-    <!-- Ученик: карточки назначенных заданий -->
-    <template v-else>
+    <template v-else-if="!errorMessage">
+      <!-- Ученик: карточки назначенных заданий -->
       <UTabs
         v-if="filtered.length"
         :model-value="studentTab"

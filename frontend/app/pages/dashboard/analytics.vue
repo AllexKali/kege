@@ -16,13 +16,15 @@ const route = useRoute()
 const toast = useToast()
 
 const assignments = ref<AssignmentResponse[]>([])
-const variantId = ref<number | null>(null)
+const variantId = ref<number | undefined>(undefined)
 // 0 — «все группы».
 const groupId = ref(0)
 const analytics = ref<VariantAnalytics | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
 const search = ref('')
+// Счётчик запросов: ответы устаревших запросов игнорируются (гонка при смене фильтров).
+let analyticsRequest = 0
 
 // Назначение, из которого пришли (кнопка «Аналитика» на странице назначений):
 // показываем только его учеников, а не весь вариант.
@@ -77,18 +79,27 @@ async function loadAnalytics() {
     analytics.value = null
     return
   }
+  const requestId = ++analyticsRequest
   loading.value = true
   errorMessage.value = ''
   try {
-    analytics.value = await analyticsApi.variant(
+    const result = await analyticsApi.variant(
       variantId.value,
       groupId.value > 0 ? groupId.value : undefined
     )
+    if (requestId === analyticsRequest) {
+      analytics.value = result
+    }
   } catch (err) {
-    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить аналитику')
-    analytics.value = null
+    // Не перетираем актуальный срез ответом устаревшего запроса.
+    if (requestId === analyticsRequest) {
+      errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить аналитику')
+      analytics.value = null
+    }
   } finally {
-    loading.value = false
+    if (requestId === analyticsRequest) {
+      loading.value = false
+    }
   }
 }
 
@@ -113,7 +124,7 @@ async function load() {
       const queryVariant = Number(route.query.variant)
       variantId.value = Number.isFinite(queryVariant) && queryVariant > 0
         ? queryVariant
-        : variantItems.value[0]?.value ?? null
+        : variantItems.value[0]?.value
     }
     if (groupId.value === 0) {
       const queryGroup = Number(route.query.group)
@@ -126,19 +137,22 @@ async function load() {
     loading.value = false
     return
   }
-  await loadAnalytics()
+  // Аналитика подтянется по watch на variantId/groupId (refs только что изменились).
 }
 
 onMounted(load)
 
-watch(variantId, () => {
+// Один watch на оба параметра: смена варианта и группы не порождает два запроса.
+watch([variantId, groupId], () => {
   // Сбрасываем группу, если она не относится к выбранному варианту.
   if (!groupItems.value.some(item => item.value === groupId.value)) {
     groupId.value = 0
+    return
   }
+  // Новый срез — старый поиск может скрыть всех учеников, сбрасываем его.
+  search.value = ''
   loadAnalytics()
 })
-watch(groupId, loadAnalytics)
 
 // Срез по выбранному варианту/группе; при фокусе на назначении — только его ученики.
 const scopedSubmissions = computed(() => {
@@ -149,10 +163,9 @@ const scopedSubmissions = computed(() => {
   return list.filter(item => item.assignment_id === focusedAssignmentId.value)
 })
 
-const assignedCount = computed(() =>
-  focusedAssignmentId.value != null
-    ? scopedSubmissions.value.length
-    : analytics.value?.assigned_count ?? 0
+// Считаем уникальных учеников: в срез может попасть один ученик из нескольких групп.
+const assignedCount = computed(
+  () => new Set(scopedSubmissions.value.map(item => item.student_id)).size
 )
 
 const finishedSubmissions = computed(
@@ -166,8 +179,15 @@ const averageScore = computed(() => {
   if (!scored.length) {
     return null
   }
-  return Math.round((scored.reduce((sum, value) => sum + value, 0) / scored.length) * 10) / 10
+  return scored.reduce((sum, value) => sum + value, 0) / scored.length
 })
+
+/** Средний балл с русским разделителем дробной части (4,5). */
+const averageScoreLabel = computed(() =>
+  averageScore.value == null
+    ? '—'
+    : averageScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
+)
 
 const displayedSubmissions = computed(() => {
   let list = [...scopedSubmissions.value]
@@ -309,6 +329,7 @@ async function openReview(submission: AnalyticsSubmission) {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
     />
 
     <div
@@ -321,7 +342,7 @@ async function openReview(submission: AnalyticsSubmission) {
       />
     </div>
 
-    <template v-else-if="!assignments.length">
+    <template v-else-if="!errorMessage && !assignments.length">
       <div class="rounded-xl border border-dashed border-default p-10 text-center">
         <UIcon
           name="i-lucide-calendar-clock"
@@ -343,7 +364,7 @@ async function openReview(submission: AnalyticsSubmission) {
       </div>
     </template>
 
-    <template v-else-if="analytics">
+    <template v-else-if="!errorMessage && analytics">
       <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
         <UCard>
           <p class="text-3xl font-semibold text-highlighted">
@@ -363,7 +384,7 @@ async function openReview(submission: AnalyticsSubmission) {
         </UCard>
         <UCard>
           <p class="text-3xl font-semibold text-highlighted">
-            {{ averageScore ?? '—' }}
+            {{ averageScoreLabel }}
           </p>
           <p class="text-sm text-muted">
             Средний балл
@@ -399,6 +420,7 @@ async function openReview(submission: AnalyticsSubmission) {
                 v-model="search"
                 placeholder="Поиск по ученику"
                 icon="i-lucide-search"
+                aria-label="Поиск по ученику"
                 size="sm"
                 class="w-full sm:w-52"
               />
@@ -509,8 +531,8 @@ async function openReview(submission: AnalyticsSubmission) {
                     </p>
                   </td>
                   <td class="px-3 py-2 whitespace-nowrap font-mono text-toned">
-                    <template v-if="submission.has_attempt">
-                      {{ submission.score ?? 0 }}/{{ analytics.max_score }}
+                    <template v-if="submission.score != null">
+                      {{ submission.score }}/{{ analytics.max_score }}
                     </template>
                     <template v-else>
                       —
@@ -523,8 +545,10 @@ async function openReview(submission: AnalyticsSubmission) {
                   >
                     <span
                       class="block h-5 w-5 rounded-xs"
+                      role="img"
                       :class="statusColor(submission.statuses[String(task.order)])"
                       :title="statusTitle(task.order, submission)"
+                      :aria-label="statusTitle(task.order, submission)"
                     />
                   </td>
                   <td class="px-3 py-2 text-right">
