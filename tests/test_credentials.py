@@ -258,11 +258,23 @@ async def test_student_cannot_view_other_analytics(client, student_headers, make
     assert resp.status_code == 403
 
 
-async def test_teacher_can_view_any_analytics(client, teacher_headers, make_user):
-    await make_user("watched", "pass1234", "student")
-    uid = await get_user_id("watched")
-    resp = await client.get(f"/api/v1/analytics/students/{uid}", headers=teacher_headers)
-    assert resp.status_code == 200
+async def test_teacher_analytics_scoped_to_own_students(client, teacher_headers, make_user):
+    """Учитель видит аналитику созданного им ученика, но не чужого."""
+    created = await client.post(
+        "/api/v1/users/",
+        json={"username": "watched", "password": "pass1234", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 201, created.text
+    own_id = created.json()["id"]
+    own = await client.get(f"/api/v1/analytics/students/{own_id}", headers=teacher_headers)
+    assert own.status_code == 200, own.text
+    assert own.json()["username"] == "watched"
+
+    await make_user("foreign", "pass1234", "student")
+    foreign_id = await get_user_id("foreign")
+    foreign = await client.get(f"/api/v1/analytics/students/{foreign_id}", headers=teacher_headers)
+    assert foreign.status_code == 403
 
 
 # =====================================================================

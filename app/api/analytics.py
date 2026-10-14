@@ -7,6 +7,7 @@ from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
+from app.api.access import can_access_student, is_admin
 from app.api.deps import get_current_user, require_role
 from app.core.grading import task_max_points
 from app.models.models import (
@@ -205,8 +206,8 @@ async def get_assignment_analytics(
         await session.execute(select(Group).where(Group.id == assignment.group_id))
     ).scalar_one_or_none()
 
-    is_admin = "admin" in [role.name for role in current_user.roles]
-    if not is_admin and assignment.assigned_by != current_user.id:
+    user_is_admin = "admin" in [role.name for role in current_user.roles]
+    if not user_is_admin and assignment.assigned_by != current_user.id:
         if group is None or group.teacher_id != current_user.id:
             raise HTTPException(status_code=403, detail="Доступ запрещен")
 
@@ -293,7 +294,7 @@ async def get_variant_analytics(
     if template is None:
         raise HTTPException(status_code=404, detail="Вариант не найден")
 
-    is_admin = "admin" in [role.name for role in current_user.roles]
+    user_is_admin = "admin" in [role.name for role in current_user.roles]
 
     stmt = select(Assignment).where(Assignment.test_template_id == test_template_id)
     if group_id is not None:
@@ -309,7 +310,7 @@ async def get_variant_analytics(
         ).scalars().all()
         groups_by_id = {group.id: group for group in group_rows}
 
-    if not is_admin:
+    if not user_is_admin:
         assignments = [
             item for item in assignments
             if item.assigned_by == current_user.id
@@ -395,12 +396,13 @@ async def get_student_analytics(
     Статистика успеваемости ученика:
     все его завершенные и текущие попытки, средний балл.
 
-    Доступ: учитель/админ — любому ученику; ученик — только себе.
+    Доступ: ученик — только себе; учитель — своим ученикам и участникам своих
+    групп; администратор — любому (см. ``app.api.access.can_access_student``).
     """
-    user_roles = [role.name for role in current_user.roles]
-    is_staff = ("teacher" in user_roles) or ("admin" in user_roles)
-    if not is_staff and student_id != current_user.id:
-        raise HTTPException(status_code=403, detail="Можно смотреть только свою статистику")
+    if student_id != current_user.id and not await can_access_student(
+        session, current_user, student_id
+    ):
+        raise HTTPException(status_code=403, detail="Доступ запрещен")
 
     # Проверяем существование ученика
     student_stmt = select(User).where(User.id == student_id)
@@ -457,7 +459,7 @@ async def get_group_tasks_statistics(
     group_stmt = select(Group).where(Group.id == group_id)
     group_res = await session.execute(group_stmt)
     group = group_res.scalar_one_or_none()
-    if not group or group.teacher_id != current_user.id:
+    if not group or (group.teacher_id != current_user.id and not is_admin(current_user)):
         raise HTTPException(status_code=403, detail="Группа не найдена или нет доступа")
 
     # 2. Собираем все ответы студентов этой группы по всем попыткам
@@ -523,7 +525,12 @@ async def get_attempt_details(
     if not attempt:
         raise HTTPException(status_code=404, detail="Попытка не найдена")
 
-    # 2. Получаем ответы ученика по этой попытке вместе с данными задач
+    # 2. Учитель видит только попытки своих учеников и участников своих групп
+    #    (админ — любые). Иначе — 403.
+    if not await can_access_student(session, current_user, attempt.student_id):
+        raise HTTPException(status_code=403, detail="Доступ запрещен")
+
+    # 3. Получаем ответы ученика по этой попытке вместе с данными задач
     answers_stmt = (
         select(StudentAnswer, Task)
         .join(Task, Task.id == StudentAnswer.task_id)

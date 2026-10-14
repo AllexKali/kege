@@ -268,3 +268,114 @@ async def test_variant_analytics_isolated_for_other_teacher(
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["assigned_count"] == 0
+
+
+# ------------------------------------------------- доступ к данным ученика
+# Правило для учителя: «создал ученика ИЛИ он в моей группе»; админ — любой.
+
+
+async def _setup_foreign_teacher_attempt(client, teacher2_headers, student_headers, seeded_variant):
+    """teacher2 создаёт группу+назначение, ученик вступает и сдаёт попытку."""
+    group_id = await create_group(client, teacher2_headers, name="Группа учителя 2")
+    assignment_id = await create_assignment(
+        client, teacher2_headers, seeded_variant["test_template_id"], group_id
+    )
+    invite = await get_group_invite_code(client, teacher2_headers, group_id)
+    join = await client.post(
+        "/api/v1/groups/join", json={"invite_code": invite}, headers=student_headers
+    )
+    assert join.status_code == 200, join.text
+    attempt_id, _ = await _start_and_submit(client, student_headers, assignment_id, None, {})
+    return {"group_id": group_id, "assignment_id": assignment_id, "attempt_id": attempt_id}
+
+
+async def test_teacher_sees_created_student_but_not_foreign(client, teacher_headers, teacher2_headers):
+    """Учитель видит созданного им ученика; чужой учитель — нет."""
+    created = await client.post(
+        "/api/v1/users/",
+        json={"username": "own_pupil", "password": "pupilpass", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 201, created.text
+    pupil_id = created.json()["id"]
+
+    mine = await client.get(f"/api/v1/analytics/students/{pupil_id}", headers=teacher_headers)
+    assert mine.status_code == 200, mine.text
+
+    foreign = await client.get(f"/api/v1/analytics/students/{pupil_id}", headers=teacher2_headers)
+    assert foreign.status_code == 403
+
+
+async def test_teacher_cannot_view_foreign_student_data(
+    client, teacher_headers, teacher2_headers, admin_headers, student_headers, seeded_variant
+):
+    """Учитель не читает аналитику и попытки чужого ученика (IDOR закрыт)."""
+    setup = await _setup_foreign_teacher_attempt(
+        client, teacher2_headers, student_headers, seeded_variant
+    )
+    student_id = await get_user_id("student")
+    attempt_id = setup["attempt_id"]
+
+    # Чужой учитель получает 403 во всех точках чтения
+    assert (
+        await client.get(f"/api/v1/analytics/students/{student_id}", headers=teacher_headers)
+    ).status_code == 403
+    assert (
+        await client.get(f"/api/v1/attempts/{attempt_id}", headers=teacher_headers)
+    ).status_code == 403
+    assert (
+        await client.get(
+            f"/api/v1/analytics/attempts/{attempt_id}/details", headers=teacher_headers
+        )
+    ).status_code == 403
+
+    # Учитель-владелец ученика и админ доступ имеют
+    assert (
+        await client.get(f"/api/v1/analytics/students/{student_id}", headers=teacher2_headers)
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/attempts/{attempt_id}", headers=teacher2_headers)
+    ).status_code == 200
+    assert (
+        await client.get(
+            f"/api/v1/analytics/attempts/{attempt_id}/details", headers=teacher2_headers
+        )
+    ).status_code == 200
+    assert (
+        await client.get(f"/api/v1/attempts/{attempt_id}", headers=admin_headers)
+    ).status_code == 200
+
+
+async def test_teacher_sees_group_member_created_by_admin(
+    client, admin_headers, teacher_headers, auth_headers
+):
+    """Ученик создан админом, но состоит в группе учителя — учитель его видит."""
+    created = await client.post(
+        "/api/v1/users/",
+        json={"username": "adm_pupil", "password": "pupilpass", "role": "student"},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201, created.text
+    pupil_id = created.json()["id"]
+    pupil_headers = await auth_headers("adm_pupil", "pupilpass")
+
+    group_id = await create_group(client, teacher_headers)
+    invite = await get_group_invite_code(client, teacher_headers, group_id)
+    join = await client.post(
+        "/api/v1/groups/join", json={"invite_code": invite}, headers=pupil_headers
+    )
+    assert join.status_code == 200, join.text
+
+    resp = await client.get(f"/api/v1/analytics/students/{pupil_id}", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+
+
+async def test_admin_can_view_group_tasks_statistics(
+    client, admin_headers, enrolled_assignment
+):
+    """Админ имеет доступ к срезу по заданиям любой группы."""
+    resp = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        headers=admin_headers,
+    )
+    assert resp.status_code == 200, resp.text

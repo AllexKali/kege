@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.business_log import log_event
 from app.core.database import get_db
+from app.api.access import can_access_student
 from app.api.deps import get_current_user
 from app.core.grading import grade_answer, task_max_points
 from app.models.models import (
@@ -598,7 +599,9 @@ async def get_attempt_details(
     """
     Подробный разбор попытки с правильными ответами.
 
-    Ученик видит только свою и только после сдачи. Учитель/админ — любую.
+    Ученик видит только свою и только после сдачи. Учитель — попытки своих учеников
+    и участников своих групп; администратор — любую
+    (см. ``app.api.access.can_access_student``).
     """
     attempt = (
         await session.execute(select(TestAttempt).where(TestAttempt.id == attempt_id))
@@ -610,7 +613,7 @@ async def get_attempt_details(
     is_staff = ("teacher" in user_roles) or ("admin" in user_roles)
     is_owner = attempt.student_id == current_user.id
 
-    if not (is_owner or is_staff):
+    if not is_owner and not await can_access_student(session, current_user, attempt.student_id):
         raise HTTPException(status_code=403, detail="Это чужая попытка")
 
     if is_owner and not is_staff and attempt.finished_at is None:
