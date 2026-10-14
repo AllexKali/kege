@@ -52,6 +52,9 @@ async def list_users(
     - `GET /api/v1/users/?search=iv&limit=20&offset=0` — поиск по логину
     """
     base = select(User)
+    # Учитель видит только созданных им пользователей; администратор — всех.
+    if not _is_admin(current_user):
+        base = base.where(User.created_by_id == current_user.id)
     if role:
         base = base.join(User.roles).where(Role.name == role)
     if search:
@@ -92,6 +95,10 @@ async def list_student_credentials(
         Role, Role.id == user_roles.c.role_id
     ).where(Role.name == "student").options(selectinload(User.roles))
 
+    # Учитель видит логины и пароли только созданных им учеников.
+    if not _is_admin(current_user):
+        stmt = stmt.where(User.created_by_id == current_user.id)
+
     if group_id is not None:
         group = (await session.execute(select(Group).where(Group.id == group_id))).scalar_one_or_none()
         if not group:
@@ -101,11 +108,6 @@ async def list_student_credentials(
         stmt = stmt.join(group_students, group_students.c.student_id == User.id).where(
             group_students.c.group_id == group_id
         )
-    elif not _is_admin(current_user):
-        # Учитель видит только учеников из своих групп
-        stmt = stmt.join(group_students, group_students.c.student_id == User.id).join(
-            Group, Group.id == group_students.c.group_id
-        ).where(Group.teacher_id == current_user.id)
 
     if search:
         stmt = stmt.where(User.username.ilike(f"%{search}%"))
@@ -132,6 +134,15 @@ async def get_user(
     user = result.scalar_one_or_none()
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден")
+    # Учитель видит только себя и созданных им учеников; администратор — всех.
+    if (
+        not _is_admin(current_user)
+        and user.id != current_user.id
+        and user.created_by_id != current_user.id
+    ):
+        raise HTTPException(
+            status_code=403, detail="Учитель может просматривать только созданных им учеников"
+        )
     return user
 
 
@@ -214,6 +225,7 @@ async def create_user(
         username=user_in.username,
         password_hash=get_password_hash(plain_password),
         initial_password=plain_password,
+        created_by_id=current_user.id,
         is_active=True
     )
     new_user.roles.append(role)
@@ -272,6 +284,7 @@ async def bulk_create_students(
             username=entry.username,
             password_hash=get_password_hash(plain_password),
             initial_password=plain_password,
+            created_by_id=current_user.id,
             is_active=True,
         )
         user.roles.append(role)
@@ -333,6 +346,10 @@ async def update_user(
 
     admin = _is_admin(current_user)
 
+    # Учитель управляет только созданными им учениками.
+    if not admin and target.created_by_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Учитель может управлять только созданными им учениками")
+
     # Учитель не имеет доступа к учителям и администраторам
     if not admin and _is_staff(target):
         raise HTTPException(status_code=403, detail="Учитель может управлять только учениками")
@@ -392,6 +409,11 @@ async def delete_user(
         raise HTTPException(status_code=400, detail="Нельзя удалить самого себя")
 
     admin = _is_admin(current_user)
+
+    # Учитель удаляет только созданных им учеников.
+    if not admin and target.created_by_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Учитель может удалять только созданных им учеников")
+
     if not admin and _is_staff(target):
         raise HTTPException(status_code=403, detail="Учитель может удалять только учеников")
 

@@ -36,9 +36,14 @@ async def _submit_correct(client, headers, started):
 # PATCH / DELETE пользователей
 # =====================================================================
 
-async def test_teacher_can_deactivate_student(client, teacher_headers, make_user):
-    await make_user("pupil_off", "pass1234", "student")
-    uid = await get_user_id("pupil_off")
+async def test_teacher_can_deactivate_student(client, teacher_headers):
+    created = await client.post(
+        "/api/v1/users/",
+        json={"username": "pupil_off", "password": "pass1234", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 201, created.text
+    uid = created.json()["id"]
 
     resp = await client.patch(f"/api/v1/users/{uid}", json={"is_active": False}, headers=teacher_headers)
     assert resp.status_code == 200, resp.text
@@ -48,9 +53,14 @@ async def test_teacher_can_deactivate_student(client, teacher_headers, make_user
     assert login.status_code == 403
 
 
-async def test_teacher_can_activate_student(client, teacher_headers, make_user):
-    await make_user("pupil_on", "pass1234", "student")
-    uid = await get_user_id("pupil_on")
+async def test_teacher_can_activate_student(client, teacher_headers):
+    created = await client.post(
+        "/api/v1/users/",
+        json={"username": "pupil_on", "password": "pass1234", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 201, created.text
+    uid = created.json()["id"]
     await client.patch(f"/api/v1/users/{uid}", json={"is_active": False}, headers=teacher_headers)
 
     resp = await client.patch(f"/api/v1/users/{uid}", json={"is_active": True}, headers=teacher_headers)
@@ -58,12 +68,44 @@ async def test_teacher_can_activate_student(client, teacher_headers, make_user):
     assert resp.json()["is_active"] is True
 
 
-async def test_teacher_cannot_promote_student(client, teacher_headers, make_user):
-    await make_user("pupil_promote", "pass1234", "student")
-    uid = await get_user_id("pupil_promote")
+async def test_teacher_cannot_promote_student(client, teacher_headers):
+    created = await client.post(
+        "/api/v1/users/",
+        json={"username": "pupil_promote", "password": "pass1234", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 201, created.text
+    uid = created.json()["id"]
 
     resp = await client.patch(f"/api/v1/users/{uid}", json={"role": "teacher"}, headers=teacher_headers)
     assert resp.status_code == 403
+
+
+async def test_teacher_cannot_manage_foreign_student(client, teacher_headers, teacher2_headers):
+    """Учитель не может управлять/просматривать учеников, созданных другим учителем."""
+    created = await client.post(
+        "/api/v1/users/",
+        json={"username": "own_pupil", "password": "pass1234", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 201, created.text
+    uid = created.json()["id"]
+
+    # Карточка чужого ученика недоступна
+    card = await client.get(f"/api/v1/users/{uid}", headers=teacher2_headers)
+    assert card.status_code == 403
+
+    # Деактивировать чужого ученика нельзя
+    patch = await client.patch(f"/api/v1/users/{uid}", json={"is_active": False}, headers=teacher2_headers)
+    assert patch.status_code == 403
+
+    # Удалить чужого ученика нельзя
+    delete = await client.delete(f"/api/v1/users/{uid}", headers=teacher2_headers)
+    assert delete.status_code == 403
+
+    # Владелец-создатель по-прежнему управляет своим учеником
+    ok = await client.patch(f"/api/v1/users/{uid}", json={"is_active": False}, headers=teacher_headers)
+    assert ok.status_code == 200, ok.text
 
 
 async def test_teacher_cannot_block_other_teacher(client, teacher_headers, teacher2_headers):

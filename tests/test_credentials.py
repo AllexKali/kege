@@ -207,6 +207,24 @@ async def test_credentials_forbidden_for_student(client, student_headers):
     assert resp.status_code == 403
 
 
+async def test_credentials_only_own_students(client, teacher_headers, teacher2_headers):
+    """Учитель видит логины/пароли только созданных им учеников."""
+    await client.post(
+        "/api/v1/users/",
+        json={"username": "mine_cred", "password": "minepass1"},
+        headers=teacher_headers,
+    )
+    await client.post(
+        "/api/v1/users/",
+        json={"username": "other_cred", "password": "otherpass1"},
+        headers=teacher2_headers,
+    )
+
+    resp = await client.get("/api/v1/users/credentials", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+    assert {i["username"] for i in resp.json()["items"]} == {"mine_cred"}
+
+
 # =====================================================================
 # Ученик видит свою статистику
 # =====================================================================

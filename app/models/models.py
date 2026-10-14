@@ -46,6 +46,11 @@ class User(Base):
     # Изначальный пароль в открытом виде — чтобы учитель мог передать его ученику.
     # Обнуляется, как только ученик сам меняет пароль.
     initial_password: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Кто создал учётную запись (учитель). Учитель видит и управляет только
+    # созданными им учениками; администратор — всеми.
+    created_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 

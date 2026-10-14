@@ -107,6 +107,26 @@ async def test_list_users_forbidden_for_student(client, student_headers):
     assert resp.status_code == 403
 
 
+async def test_teacher_sees_only_own_students(client, teacher_headers, teacher2_headers):
+    """Учитель видит в списке только созданных им пользователей."""
+    mine = await client.post(
+        "/api/v1/users/",
+        json={"username": "mine_1", "password": "pass1234", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert mine.status_code == 201, mine.text
+    other = await client.post(
+        "/api/v1/users/",
+        json={"username": "other_1", "password": "pass1234", "role": "student"},
+        headers=teacher2_headers,
+    )
+    assert other.status_code == 201, other.text
+
+    resp = await client.get("/api/v1/users/", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+    assert {u["username"] for u in resp.json()["items"]} == {"mine_1"}
+
+
 async def test_get_user_by_id(client, admin_headers, make_user):
     from tests.conftest import get_user_id
 
