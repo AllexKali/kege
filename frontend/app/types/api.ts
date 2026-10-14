@@ -322,8 +322,8 @@ export interface VariantAnalytics {
 export interface StudentCredentials {
   id: string
   username: string
-  initial_password: string | null
   is_active: boolean
+  must_change_password: boolean
 }
 
 export interface StudentCredentialsList {

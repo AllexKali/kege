@@ -60,7 +60,7 @@ class CreatedUserResponse(BaseModel):
     username: str
     is_active: bool
     roles: list["RoleResponse"] = []
-    password: Optional[str] = Field(None, description="Пароль в открытом виде (пока ученик его не сменил)")
+    password: Optional[str] = Field(None, description="Пароль в открытом виде — только в ответе на создание/сброс, один раз")
 
     class Config:
         from_attributes = True
@@ -80,10 +80,10 @@ class ChangePassword(BaseModel):
 class StudentCredentials(BaseModel):
     id: uuid.UUID
     username: str
-    initial_password: Optional[str] = Field(
-        None, description="Пароль для входа; null — ученик уже сменил пароль сам"
-    )
     is_active: bool
+    must_change_password: bool = Field(
+        False, description="Пароль выдал учитель и ученик ещё не сменил его сам"
+    )
 
 
 class StudentCredentialsList(BaseModel):
@@ -113,6 +113,7 @@ class UserResponse(BaseModel):
     id: uuid.UUID
     username: str
     is_active: bool
+    must_change_password: bool = False
     created_at: datetime
     roles: list[RoleResponse] = []
 

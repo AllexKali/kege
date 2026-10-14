@@ -137,12 +137,16 @@ async def _add_student_to_group(client, teacher_headers, group_id, username):
     assert resp.status_code == 200, resp.text
 
 
-async def test_credentials_list_shows_initial_password(client, teacher_headers):
-    await client.post(
+async def test_credentials_list_has_no_plaintext_password(client, teacher_headers):
+    created = await client.post(
         "/api/v1/users/",
         json={"username": "cred_pupil", "password": "credpass1"},
         headers=teacher_headers,
     )
+    assert created.status_code == 201, created.text
+    # Пароль выдаётся ровно один раз — в ответе на создание
+    assert created.json()["password"] == "credpass1"
+
     grp = await create_group(client, teacher_headers)
     await _add_student_to_group(client, teacher_headers, grp, "cred_pupil")
 
@@ -150,11 +154,15 @@ async def test_credentials_list_shows_initial_password(client, teacher_headers):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["total"] == 1
-    assert body["items"][0]["username"] == "cred_pupil"
-    assert body["items"][0]["initial_password"] == "credpass1"
+    item = body["items"][0]
+    assert item["username"] == "cred_pupil"
+    # В базе пароль не хранится — в списке его нет
+    assert "initial_password" not in item
+    assert "password" not in item
+    assert item["must_change_password"] is True
 
 
-async def test_credentials_hidden_after_student_changes_password(client, teacher_headers, auth_headers):
+async def test_credentials_flag_cleared_after_student_changes_password(client, teacher_headers, auth_headers):
     await client.post(
         "/api/v1/users/",
         json={"username": "selfchange", "password": "startpass1"},
@@ -173,7 +181,7 @@ async def test_credentials_hidden_after_student_changes_password(client, teacher
 
     resp = await client.get("/api/v1/users/credentials", params={"group_id": grp}, headers=teacher_headers)
     assert resp.status_code == 200
-    assert resp.json()["items"][0]["initial_password"] is None
+    assert resp.json()["items"][0]["must_change_password"] is False
 
 
 async def test_credentials_after_teacher_reset(client, teacher_headers):
@@ -186,12 +194,19 @@ async def test_credentials_after_teacher_reset(client, teacher_headers):
     await _add_student_to_group(client, teacher_headers, grp, "reset_pupil")
     uid = await get_user_id("reset_pupil")
 
-    # Учитель сбрасывает пароль ученику — новый пароль снова доступен
+    # Учитель сбрасывает пароль ученику — новый пароль нигде не хранится,
+    # но снова помечен как выданный учителем.
     r = await client.patch(f"/api/v1/users/{uid}", json={"password": "secondpass1"}, headers=teacher_headers)
     assert r.status_code == 200, r.text
 
     resp = await client.get("/api/v1/users/credentials", params={"group_id": grp}, headers=teacher_headers)
-    assert resp.json()["items"][0]["initial_password"] == "secondpass1"
+    assert resp.json()["items"][0]["must_change_password"] is True
+
+    # Ученик входит новым паролем
+    login = await client.post(
+        "/api/v1/auth/login", data={"username": "reset_pupil", "password": "secondpass1"}
+    )
+    assert login.status_code == 200
 
 
 async def test_credentials_foreign_group_forbidden(client, teacher_headers, teacher2_headers):

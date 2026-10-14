@@ -85,9 +85,11 @@ async def list_student_credentials(
     current_user: User = Depends(require_role("teacher")),
 ):
     """
-    Список логинов и паролей учеников для передачи им.
+    Список логинов созданных учеников (для выдачи логинов и сброса паролей).
 
-    Пароль показывается, пока ученик не сменил его сам (`initial_password`).
+    Пароли в открытом виде не хранятся: `must_change_password` показывает, что пароль
+    выдал учитель и ученик ещё не сменил его сам. Новый пароль выдаётся один раз —
+    в ответе на создание ученика или на `PATCH /api/v1/users/{id}` (сброс).
     Если `group_id` указан — возвращаются только ученики этой группы
     (при этом проверяется, что группа принадлежит вызывающему учителю).
     """
@@ -115,7 +117,10 @@ async def list_student_credentials(
     users = (await session.execute(stmt.order_by(User.username))).scalars().unique().all()
     items = [
         StudentCredentials(
-            id=u.id, username=u.username, initial_password=u.initial_password, is_active=u.is_active
+            id=u.id,
+            username=u.username,
+            is_active=u.is_active,
+            must_change_password=u.must_change_password,
         )
         for u in users
     ]
@@ -220,11 +225,12 @@ async def create_user(
     if not role:
         raise HTTPException(status_code=400, detail=f"Роль '{user_in.role}' не найдена в системе")
 
-    # Создаем нового пользователя (initial_password — чтобы учитель мог передать его ученику)
+    # Создаём пользователя. Пароль возвращается в ответе один раз (в базе — только хеш);
+    # must_change_password подсказывает ученику сменить выданный пароль.
     new_user = User(
         username=user_in.username,
         password_hash=get_password_hash(plain_password),
-        initial_password=plain_password,
+        must_change_password=True,
         created_by_id=current_user.id,
         is_active=True
     )
@@ -283,7 +289,7 @@ async def bulk_create_students(
         user = User(
             username=entry.username,
             password_hash=get_password_hash(plain_password),
-            initial_password=plain_password,
+            must_change_password=True,
             created_by_id=current_user.id,
             is_active=True,
         )
@@ -375,8 +381,8 @@ async def update_user(
         target.is_active = data.is_active
     if data.password is not None:
         target.password_hash = get_password_hash(data.password)
-        # Учитель/админ задал новый пароль — он снова доступен для передачи ученику
-        target.initial_password = data.password
+        # Учитель/админ задал новый пароль — ученику следует сменить его при входе
+        target.must_change_password = True
 
     await session.commit()
 

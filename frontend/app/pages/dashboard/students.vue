@@ -20,8 +20,6 @@ const groupFilter = ref('all')
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
 const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'username', desc: false }])
 
-const revealed = ref<Record<string, boolean>>({})
-
 const createOpen = ref(false)
 const bulkOpen = ref(false)
 const passwordOpen = ref(false)
@@ -213,7 +211,7 @@ async function confirmDelete() {
           Ученики
         </h1>
         <p class="text-sm text-muted">
-          Аккаунты учеников и их учётные данные. Пароль виден, пока ученик не сменил его сам.
+          Аккаунты учеников. Пароли не хранятся в открытом виде — при создании или сбросе пароль показывается один раз.
         </p>
       </div>
 
@@ -334,34 +332,28 @@ async function confirmDelete() {
 
         <template #password-cell="{ row }">
           <div class="flex items-center gap-2">
-            <template v-if="row.original.initial_password">
-              <span class="font-mono text-sm text-toned">
-                {{ revealed[row.original.id] ? row.original.initial_password : '••••••••' }}
-              </span>
-              <UButton
-                :icon="revealed[row.original.id] ? 'i-lucide-eye-off' : 'i-lucide-eye'"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                :aria-label="revealed[row.original.id] ? 'Скрыть пароль' : 'Показать пароль'"
-                :aria-pressed="!!revealed[row.original.id]"
-                @click="revealed[row.original.id] = !revealed[row.original.id]"
-              />
-              <UButton
-                icon="i-lucide-copy"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                aria-label="Скопировать пароль"
-                @click="copy(row.original.initial_password ?? '', 'Пароль скопирован')"
-              />
-            </template>
-            <span
+            <UBadge
+              v-if="row.original.must_change_password"
+              label="Не изменён"
+              color="warning"
+              variant="subtle"
+              size="sm"
+            />
+            <UBadge
               v-else
-              class="text-xs text-muted"
-            >
-              изменён учеником
-            </span>
+              label="Сменён учеником"
+              color="neutral"
+              variant="subtle"
+              size="sm"
+            />
+            <UButton
+              label="Сбросить"
+              icon="i-lucide-key-round"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              @click="openResetPassword(row.original)"
+            />
           </div>
         </template>
 

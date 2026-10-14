@@ -43,9 +43,10 @@ class User(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     username: Mapped[str] = mapped_column(String(100), unique=True, index=True, nullable=False)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    # Изначальный пароль в открытом виде — чтобы учитель мог передать его ученику.
-    # Обнуляется, как только ученик сам меняет пароль.
-    initial_password: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    # Пароли в открытом виде не хранятся — только bcrypt-хеш (password_hash).
+    # Флаг означает: пароль выдал учитель, ученик ещё не сменил его сам.
+    # Сбрасывается, когда ученик меняет пароль через /auth/change-password.
+    must_change_password: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Кто создал учётную запись (учитель). Учитель видит и управляет только
     # созданными им учениками; администратор — всеми.
     created_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(

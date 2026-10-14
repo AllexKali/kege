@@ -88,8 +88,8 @@ async def change_password(
         raise HTTPException(status_code=400, detail="Неверный текущий пароль")
 
     current_user.password_hash = get_password_hash(data.new_password)
-    # Ученик сменил пароль сам — изначальный пароль больше не хранится
-    current_user.initial_password = None
+    # Ученик сменил пароль сам — больше не нужно принуждать к смене
+    current_user.must_change_password = False
     await session.commit()
     log_event(
         "password_changed",
