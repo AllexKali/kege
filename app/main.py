@@ -14,38 +14,56 @@ from app.api.attempts import router as attempts_router
 from app.api.analytics import router as analytics_router
 from app.api.tasks import router as tasks_router
 
-app = FastAPI(title="KEGE Platform API", version="1.0.0")
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.cors_origins_list,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
+    """Собирает FastAPI-приложение.
 
-app.include_router(files_router)
-app.include_router(auth_router)
-app.include_router(users_router)
-app.include_router(groups_router)
-app.include_router(assignments_router)
-app.include_router(attempts_router)
-app.include_router(analytics_router)
-app.include_router(tasks_router)
+    ``docs_enabled`` управляет доступностью интерактивной документации
+    (``/docs``, ``/redoc``, ``/openapi.json``). Если не задано явно, берётся из
+    настройки ``DOCS_ENABLED`` (в продакшене её выставляют в ``false``).
+    """
+    if docs_enabled is None:
+        docs_enabled = settings.DOCS_ENABLED
+
+    app = FastAPI(
+        title="KEGE Platform API",
+        version="1.0.0",
+        docs_url="/docs" if docs_enabled else None,
+        redoc_url="/redoc" if docs_enabled else None,
+        openapi_url="/openapi.json" if docs_enabled else None,
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origins_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
+    app.include_router(files_router)
+    app.include_router(auth_router)
+    app.include_router(users_router)
+    app.include_router(groups_router)
+    app.include_router(assignments_router)
+    app.include_router(attempts_router)
+    app.include_router(analytics_router)
+    app.include_router(tasks_router)
+
+    @app.get("/")
+    async def root():
+        return {"message": "Welcome to KEGE Platform API!"}
+
+    @app.get("/health", tags=["Service"])
+    async def health(session: AsyncSession = Depends(get_db)):
+        """Проверка работоспособности сервиса и доступности БД."""
+        try:
+            await session.execute(text("SELECT 1"))
+        except Exception:
+            raise HTTPException(status_code=503, detail="База данных недоступна")
+        return {"status": "ok"}
+
+    return app
 
 
-@app.get("/")
-async def root():
-    return {"message": "Welcome to KEGE Platform API!"}
-
-
-@app.get("/health", tags=["Service"])
-async def health(session: AsyncSession = Depends(get_db)):
-    """Проверка работоспособности сервиса и доступности БД."""
-    try:
-        await session.execute(text("SELECT 1"))
-    except Exception:
-        raise HTTPException(status_code=503, detail="База данных недоступна")
-    return {"status": "ok"}
-
-
+app = create_app()

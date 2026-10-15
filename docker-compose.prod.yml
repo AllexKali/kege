@@ -71,6 +71,9 @@ services:
       # Origin'ы фронтенда для CORS (через запятую). Должны совпадать с адресом,
       # по которому пользователи открывают фронтенд в браузере.
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000}
+      # Интерактивная документация API (/docs, /redoc, /openapi.json).
+      # В продакшене по умолчанию выключена.
+      DOCS_ENABLED: ${DOCS_ENABLED:-false}
     ports:
       - "${BACKEND_PORT:-8000}:8000"
     depends_on:

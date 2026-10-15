@@ -39,5 +39,10 @@ class Settings(BaseSettings):
     def cors_origins_list(self) -> list[str]:
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",") if origin.strip()]
 
+    # Интерактивная документация API (/docs, /redoc, /openapi.json).
+    # В продакшене выключается (DOCS_ENABLED=false), чтобы не отдавать наружу
+    # описание всех эндпоинтов.
+    DOCS_ENABLED: bool = True
+
 
 settings = Settings()
