@@ -11,6 +11,9 @@ __pycache__/
 pgdata/
 uploads/
 
+# Резервные копии БД (создаются сервисом db_backup)
+backups/
+
 # IDE
 .vscode/
 .idea/

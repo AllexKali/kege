@@ -198,10 +198,47 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ---
 
-## 10. Что дальше можно улучшить
+## 10. Резервные копии БД
 
-- Поставить **nginx** рядом и проксировать `/api` на backend — тогда откроется один порт
-  (80/443) и CORS станет не нужен.
-- Добавить HTTPS (самоподписанный или внутренний сертификат).
-- Настроить регулярные **бэкапы** тома `kege_pgdata` (`pg_dump`).
+В продакшн-стеке есть сервис `db_backup`: он раз в сутки снимает `pg_dump` и
+кладёт дамп в каталог `./backups` на хосте, рядом с `docker-compose.prod.yml`.
+Дампы лежат не в томе Docker, а на диске, поэтому переживают `down` и даже `down -v`.
+
+Настройки в `.env` (необязательные — есть значения по умолчанию):
+
+```ini
+BACKUP_INTERVAL_SECONDS=86400   # период между дампами (24 часа)
+BACKUP_RETENTION_DAYS=14        # сколько дней хранить дампы
+```
+
+Перед первым запуском создайте каталог сами (иначе Docker создаст его от root):
+
+```bash
+mkdir -p backups
+```
+
+Проверить, что бэкапы идут:
+
+```bash
+docker compose -f docker-compose.prod.yml logs db_backup
+ls -lh backups/
+```
+
+Восстановление из дампа (сначала остановите backend, чтобы в БД никто не писал):
+
+```bash
+docker compose -f docker-compose.prod.yml stop web
+docker compose -f docker-compose.prod.yml exec -T db \
+  pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists \
+  < backups/kege_20260101T030000Z.dump
+docker compose -f docker-compose.prod.yml start web
+```
+
+> **Важно.** Дампы на том же диске не спасут при отказе диска. Периодически
+> копируйте каталог `./backups` на сетевую папку или во внешнее хранилище.
+
+---
+
+## 11. Что дальше можно улучшить
+
 - Вынести секреты в **GitHub Secrets** и передавать их в job, вместо файла `.env`.

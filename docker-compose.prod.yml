@@ -53,6 +53,32 @@ services:
       - -c
       - log_timezone=UTC
 
+  # ---------------------------------------------------------------------------
+  # Резервное копирование БД: раз в BACKUP_INTERVAL_SECONDS снимает pg_dump
+  # в ./backups и удаляет дампы старше BACKUP_RETENTION_DAYS дней.
+  # Дампы лежат на хосте (bind-mount), поэтому переживают удаление контейнеров
+  # и томов. Восстановление — см. scripts/backup_db.sh и DEPLOY.md.
+  # ---------------------------------------------------------------------------
+  db_backup:
+    image: postgres:16-alpine
+    container_name: kege_db_backup
+    restart: always
+    entrypoint: ["/bin/sh", "/usr/local/bin/backup_db.sh"]
+    environment:
+      POSTGRES_HOST: db
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env}
+      POSTGRES_DB: ${POSTGRES_DB:-kege}
+      BACKUP_DIR: /backups
+      BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+      BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+    volumes:
+      - ./scripts/backup_db.sh:/usr/local/bin/backup_db.sh:ro
+      - ./backups:/backups
+    depends_on:
+      db:
+        condition: service_healthy
+
   web:
     build:
       context: .
