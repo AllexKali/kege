@@ -41,7 +41,7 @@ services:
       - ./migrations:/app/migrations
       - ./alembic.ini:/app/alembic.ini
       - ./seed.py:/app/seed.py
-      - ./test_import.py:/app/test_import.py
+      - ./import_kim_manual.py:/app/import_kim_manual.py
       - ./resync_kims.py:/app/resync_kims.py
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini

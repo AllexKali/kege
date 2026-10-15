@@ -75,6 +75,7 @@ docker compose exec -T web python seed.py   # заново создаёт рол
 docker compose ps                          # статус контейнеров
 docker compose logs -f web                 # логи backend в реальном времени (Ctrl+C — выход)
 docker compose exec -T web python -m pytest -q   # прогнать тесты
+docker compose exec -T web python import_kim_manual.py 25221507   # ручной импорт КИМ (отладка)
 docker volume ls                           # список томов
 ```
 
