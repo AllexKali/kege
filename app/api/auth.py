@@ -1,13 +1,15 @@
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.core.business_log import log_event
+from app.core.config import settings
 from app.core.database import get_db
+from app.core.login_throttle import client_key, ip_throttle, login_throttle, username_key
 from app.core.security import verify_password, create_access_token, get_password_hash
 from app.models.models import User
 from app.schemas.user import Token, UserResponse, ChangePassword
@@ -18,15 +20,44 @@ router = APIRouter(prefix="/api/v1/auth", tags=["Auth"])
 
 @router.post("/login", response_model=Token)
 async def login(
+    request: Request,
     form_data: OAuth2PasswordRequestForm = Depends(),
     session: AsyncSession = Depends(get_db)
 ):
     """Вход в систему для всех типов пользователей"""
+    user_key = username_key(form_data.username)
+    ip_key = client_key(request)
+
+    # Блокировка перебора: проверяем до обращения к БД, чтобы не давать
+    # подбирать пароль даже при заблокированном логине/IP.
+    if settings.LOGIN_PROTECTION_ENABLED:
+        retry_after = max(
+            login_throttle.retry_after(user_key),
+            ip_throttle.retry_after(ip_key),
+        )
+        if retry_after > 0:
+            log_event(
+                "login_locked",
+                "вход заблокирован: слишком много неудачных попыток",
+                level=logging.WARNING,
+                username=form_data.username,
+                reason="too_many_attempts",
+                retry_after=retry_after,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Слишком много неудачных попыток входа. Попробуйте позже.",
+                headers={"Retry-After": str(retry_after)},
+            )
+
     stmt = select(User).options(selectinload(User.roles)).where(User.username == form_data.username)
     result = await session.execute(stmt)
     user = result.scalar_one_or_none()
 
     if not user or not verify_password(form_data.password, user.password_hash):
+        if settings.LOGIN_PROTECTION_ENABLED:
+            login_throttle.register_failure(user_key)
+            ip_throttle.register_failure(ip_key)
         # Событие для панели «Вход и пароли» в Grafana (без пароля, только логин).
         log_event(
             "login_failure",
@@ -51,6 +82,10 @@ async def login(
             reason="inactive",
         )
         raise HTTPException(status_code=403, detail="Учетная запись деактивирована")
+
+    # Успешный вход сбрасывает счётчик неудач для этого логина.
+    if settings.LOGIN_PROTECTION_ENABLED:
+        login_throttle.reset(user_key)
 
     access_token = create_access_token(data={"sub": user.username})
     log_event(

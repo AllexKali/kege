@@ -31,6 +31,7 @@ from sqlalchemy import select
 
 from app.main import app
 from app.core.database import AsyncSessionLocal, engine
+from app.core.login_throttle import ip_throttle, login_throttle
 from app.core.security import get_password_hash
 from app.models.models import Base, Role, User
 
@@ -85,6 +86,16 @@ async def reset_db():
     yield
 
     await engine.dispose()
+
+
+@pytest_asyncio.fixture(autouse=True)
+async def reset_login_throttle():
+    """Изоляция счётчиков защиты от перебора между тестами."""
+    login_throttle.clear()
+    ip_throttle.clear()
+    yield
+    login_throttle.clear()
+    ip_throttle.clear()
 
 
 @pytest_asyncio.fixture

@@ -44,5 +44,15 @@ class Settings(BaseSettings):
     # описание всех эндпоинтов.
     DOCS_ENABLED: bool = True
 
+    # Защита от перебора паролей на /api/v1/auth/login.
+    # После LOGIN_MAX_ATTEMPTS неудач за окно LOGIN_WINDOW_SECONDS логин
+    # блокируется на LOGIN_LOCKOUT_SECONDS. Отдельный, более мягкий порог — по IP
+    # (за одним адресом/NAT может сидеть много учеников).
+    LOGIN_PROTECTION_ENABLED: bool = True
+    LOGIN_MAX_ATTEMPTS: int = 5
+    LOGIN_IP_MAX_ATTEMPTS: int = 20
+    LOGIN_WINDOW_SECONDS: int = 300
+    LOGIN_LOCKOUT_SECONDS: int = 300
+
 
 settings = Settings()
