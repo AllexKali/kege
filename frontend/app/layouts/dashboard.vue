@@ -110,6 +110,9 @@ function signOut() {
 
       <template #body>
         <slot />
+      </template>
+
+      <template #footer>
         <SiteFooter />
       </template>
     </UDashboardPanel>
