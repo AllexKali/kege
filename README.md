@@ -295,7 +295,7 @@ docker-compose exec web pip install -r requirements-dev.txt
 docker-compose exec web python -m pytest -q
 ```
 
-Результат: `207 passed`.
+Результат: `221 passed`.
 
 ### CI (GitHub Actions)
 
