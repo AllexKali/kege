@@ -311,17 +311,19 @@ docker-compose exec web python -m pytest -q
 
 Полная пошаговая инструкция — в [`DEPLOY.md`](DEPLOY.md). Кратко:
 
-- [`docker-compose.prod.yml`](docker-compose.prod.yml) — продакшн-стек (PostgreSQL + backend + frontend);
-- [`.env.prod.example`](.env.prod.example) — образец настроек (секреты, адреса, CORS);
+- [`docker-compose.prod.yml`](docker-compose.prod.yml) — продакшн-стек (PostgreSQL + backend + frontend + nginx + мониторинг + бэкапы БД);
+- [`.env.prod.example`](.env.prod.example) — образец настроек (секреты, адреса, HTTPS, CORS);
 - [`frontend/Dockerfile`](frontend/Dockerfile) — сборка фронтенда в отдельный образ (multi-stage);
+- [`nginx/`](nginx/) — HTTPS-реверс-прокси: единая точка входа (443), фронтенд и API на одном origin; самоподписанный сертификат генерируется при первом запуске;
 - [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) — автоматический деплой по тегу `v*`
   через self-hosted runner, установленный на интранет-сервере.
 
 Ручной запуск продакшн-стека на сервере:
 
 ```bash
-cp .env.prod.example .env    # заполнить SECRET_KEY, пароль БД, адреса
+cp .env.prod.example .env    # заполнить SECRET_KEY, пароль БД, SERVER_NAME
 docker compose -f docker-compose.prod.yml up -d --build
+# открыть https://<SERVER_NAME>  (сертификат по умолчанию самоподписанный)
 ```
 
 ---
@@ -344,6 +346,8 @@ app/
 └── main.py
 migrations/      # Alembic-миграции
 monitoring/      # Loki + Grafana + Alloy (логи в Grafana)
+nginx/           # HTTPS-реверс-прокси для продакшн-стека
+scripts/         # служебные скрипты (бэкапы БД)
 tests/           # pytest
 frontend/        # Nuxt 4 + Nuxt UI (SPA)
 ```

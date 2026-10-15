@@ -19,7 +19,7 @@
 |------|------------|
 | `.github/workflows/ci.yml` | на каждый push/PR: тесты backend (pytest + PostgreSQL) и проверки frontend (lint, типы, сборка) |
 | `.github/workflows/deploy.yml` | по тегу `v*` или вручную: сборка и перезапуск на интернет-сервере |
-| `docker-compose.prod.yml` | продакшн-стек: PostgreSQL + backend + frontend + мониторинг (Loki/Grafana/Alloy) |
+| `docker-compose.prod.yml` | продакшн-стек: PostgreSQL + backend + frontend + nginx (HTTPS) + мониторинг (Loki/Grafana/Alloy) + бэкапы БД |
 | `.env.prod.example` | образец файла с секретами и адресами |
 | `frontend/Dockerfile` | сборка фронтенда в отдельный образ |
 
@@ -36,7 +36,9 @@
 - Установлены **Docker** и **Docker Compose v2** (команда `docker compose ...`).
 - Установлен **git**.
 - Доступ в интернет для `git pull` и загрузки пакетов/образов (либо внутренние зеркала).
-- Открыты порты, на которых будут фронтенд, backend и Grafana (по умолчанию **3000**, **8000** и **3001**).
+- Открыты порты **80** и **443** (nginx: HTTPS и редирект на него) и порт
+  **3001** (Grafana). Backend и frontend наружу не публикуются — они доступны
+  только через nginx и с самого сервера (localhost).
 
 Установка Docker (одной командой на Ubuntu):
 ```bash
@@ -68,10 +70,14 @@ curl -s http://localhost:8000/health
 ```
 
 Открыть в браузере:
-- фронтенд — `http://<адрес-сервера>:3000`
-- документация API — `http://<адрес-сервера>:8000/docs`
+- платформа — `https://<адрес-сервера>` (фронтенд и API на одном origin через
+  nginx; сертификат по умолчанию самоподписанный — браузер покажет предупреждение)
 - логи и мониторинг (Grafana) — `http://<адрес-сервера>:3001` (логин `admin`, пароль
   из `GRAFANA_ADMIN_PASSWORD`; дашборд «KEGE — логи»)
+
+Интерактивная документация API (`/docs`) в продакшене **выключена**
+(`DOCS_ENABLED=false`). Чтобы временно включить — поставьте `DOCS_ENABLED=true` в `.env`,
+перезапустите web и откройте `https://<адрес-сервера>/docs`.
 
 Миграции БД применяются автоматически при старте backend (в него «вшита» команда
 `alembic upgrade head`).
@@ -86,12 +92,16 @@ curl -s http://localhost:8000/health
 POSTGRES_PASSWORD=придумайте-сложный-пароль
 SECRET_KEY=сгенерируйте-командой: openssl rand -hex 32
 
-# Адрес backend, который видит БРАУЗЕР пользователя (не контейнера!).
-# Если сервер имеет IP 10.0.0.5 — пишите http://10.0.0.5:8000
-NUXT_PUBLIC_API_BASE=http://10.0.0.5:8000
+# Имя (или IP) сервера, по которому пользователи открывают платформу.
+# Попадёт в самоподписанный TLS-сертификат nginx.
+SERVER_NAME=kege.local
 
-# Адрес, по которому открывают ФРОНТЕНД — его нужно разрешить в CORS.
-CORS_ORIGINS=http://10.0.0.5:3000
+# Адрес, по которому открывается платформа. Через nginx фронтенд и API живут на
+# одном origin (HTTPS, порт 443), поэтому адрес один. Должен совпадать с SERVER_NAME.
+NUXT_PUBLIC_API_BASE=https://kege.local
+
+# Разрешённые origin'ы для CORS. Через nginx CORS не нужен (один origin).
+CORS_ORIGINS=https://kege.local
 
 # --- Grafana (логи и мониторинг) ---
 # Пароль администратора Grafana (логин admin). Придумайте свой — без него
@@ -101,10 +111,11 @@ GRAFANA_ADMIN_PASSWORD=придумайте-сложный-пароль
 GRAFANA_PORT=3001
 ```
 
-Частая ошибка: указать `localhost` в адресах, когда пользователи сидят за другими
-машинами. Тогда браузер будет стучаться «сам в себя». Указывайте реальный адрес/IP сервера.
-Если фронтенд открывают и по IP, и по доменному имени — перечислите оба origin'а
-через запятую в `CORS_ORIGINS`.
+Частая ошибка: указать `localhost` в `SERVER_NAME`/`NUXT_PUBLIC_API_BASE`, когда
+пользователи сидят за другими машинами — тогда браузер будет стучаться «сам в себя».
+Указывайте реальный IP или доменное имя сервера. Адрес фронтенда **вшивается при
+сборке**, поэтому после смены `NUXT_PUBLIC_API_BASE` нужно пересобрать frontend:
+`docker compose -f docker-compose.prod.yml up -d --build frontend`.
 
 ---
 
@@ -176,11 +187,14 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 | Симптом | Причина / решение |
 |---------|-------------------|
-| Фронтенд открывается, но запросы падают с ошибкой CORS | `CORS_ORIGINS` не содержит адрес фронтенда. Добавьте его в `.env` и перезапустите: `docker compose -f docker-compose.prod.yml up -d` |
-| В браузере запросы уходят на `localhost:8000` | В `.env` `NUXT_PUBLIC_API_BASE` = `http://localhost:8000`. Укажите реальный адрес сервера и пересоберите frontend |
+| Браузер пишет «Подключение не защищено» / ошибка сертификата | Используется самоподписанный сертификат nginx. Примите исключение в браузере либо положите настоящие `fullchain.pem` и `privkey.pem` в `./nginx/certs` и перезапустите nginx: `docker compose -f docker-compose.prod.yml restart nginx` |
+| nginx не стартует: `bind() ... address already in use` | Порты 80/443 заняты другим сервисом. Освободите их или поменяйте `HTTP_PORT`/`HTTPS_PORT` в `.env` |
+| Не открывается старый `http://<сервер>:3000` | Backend и frontend больше не публикуются наружу. Открывайте платформу по `https://<SERVER_NAME>` |
+| Платформа открывается, но запросы к API падают | `NUXT_PUBLIC_API_BASE` должен совпадать с `SERVER_NAME`; после смены адреса пересоберите frontend |
+| Фронтенд открывается, но запросы падают с ошибкой CORS | Возможно только при прямом доступе к backend. Через nginx CORS не нужен — проверьте `CORS_ORIGINS` в `.env` и перезапустите: `docker compose -f docker-compose.prod.yml up -d` |
 | Backend не стартует | Смотрите логи: `docker compose -f docker-compose.prod.yml logs web`. Часто не задан `SECRET_KEY` или `POSTGRES_PASSWORD` |
 | Сборка frontend падает в изолированной сети | Nuxt при сборке скачивает шрифты и пакеты. Нужен доступ в интернет или внутренние зеркала (npm и fonts) |
-| Порт занят | Поменяйте `BACKEND_PORT` / `FRONTEND_PORT` в `.env` |
+| Порт занят | Поменяйте `HTTP_PORT`/`HTTPS_PORT` (или `BACKEND_PORT`/`FRONTEND_PORT`) в `.env` |
 | Runner не видит `.env` | Файл должен лежать в рабочей папке runner'а; в `deploy.yml` включён `clean: false`, чтобы он не удалялся |
 
 ---

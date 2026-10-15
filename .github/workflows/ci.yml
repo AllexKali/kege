@@ -107,3 +107,13 @@ jobs:
 
       - name: Проверка JSON дашборда Grafana
         run: python -m json.tool monitoring/grafana/dashboards/kege-logs.json > /dev/null
+
+      - name: Проверка конфигурации nginx
+        run: |
+          docker build -t kege-nginx-ci ./nginx
+          # --add-host: в CI нет сервисов web/frontend, а nginx резолвит их при
+          # разборе конфига. Генерируем самоподписанный сертификат и проверяем конфиг.
+          docker run --rm \
+            --add-host web:127.0.0.1 --add-host frontend:127.0.0.1 \
+            -v "$PWD/nginx/conf.d/default.conf:/etc/nginx/conf.d/default.conf:ro" \
+            kege-nginx-ci sh -c "SERVER_NAME=localhost sh /docker-entrypoint.d/10-self-signed-cert.sh && nginx -t"

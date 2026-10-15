@@ -57,5 +57,20 @@ jobs:
           echo "::error::Backend не поднялся за отведённое время. Логи: docker compose -f docker-compose.prod.yml logs web"
           exit 1
 
+      - name: Ожидание HTTPS через nginx
+        run: |
+          set -a; [ -f .env ] && . ./.env; set +a
+          # -k: сертификат может быть самоподписанным
+          for i in $(seq 1 30); do
+            if curl -kfsS "https://localhost:${HTTPS_PORT:-443}/health" >/dev/null; then
+              echo "nginx отвечает по HTTPS."
+              exit 0
+            fi
+            echo "Попытка $i/30: nginx ещё не готов..."
+            sleep 3
+          done
+          echo "::error::nginx не отдаёт /health по HTTPS. Логи: docker compose -f docker-compose.prod.yml logs nginx"
+          exit 1
+
       - name: Очистка неиспользуемых образов
         run: docker image prune -f

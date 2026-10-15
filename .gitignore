@@ -14,6 +14,10 @@ uploads/
 # Резервные копии БД (создаются сервисом db_backup)
 backups/
 
+# TLS-сертификаты nginx (самоподписанные создаются автоматически)
+nginx/certs/*
+!nginx/certs/.gitkeep
+
 # IDE
 .vscode/
 .idea/
