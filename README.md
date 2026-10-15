@@ -336,12 +336,14 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ```
 app/
-├── core/        # config, database, security
+├── core/        # config, database, security, логи (JSON + бизнес-события)
 ├── models/      # SQLAlchemy-модели
 ├── schemas/     # Pydantic-схемы (частично)
 ├── services/    # бизнес-логика (импорт КИМ, файлы)
 ├── api/         # роутеры FastAPI
 └── main.py
+migrations/      # Alembic-миграции
+monitoring/      # Loki + Grafana + Alloy (логи в Grafana)
 tests/           # pytest
 frontend/        # Nuxt 4 + Nuxt UI (SPA)
 ```

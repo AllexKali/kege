@@ -42,6 +42,17 @@ def test_json_formatter_lowercases_level_and_keeps_extra():
     assert payload["user_id"] == 7
 
 
+def test_json_formatter_keeps_one_line_per_record():
+    # Alloy и Loki разбирают лог построчно, поэтому перевод строки в сообщении
+    # должен экранироваться, а запись — оставаться одной физической строкой.
+    record = _make_record(logging.INFO, "первая\nвторая\tстрока \"в кавычках\"")
+
+    line = JsonFormatter().format(record)
+
+    assert "\n" not in line and "\r" not in line
+    assert json.loads(line)["message"] == "первая\nвторая\tстрока \"в кавычках\""
+
+
 def test_json_formatter_includes_exception():
     try:
         raise ValueError("boom")

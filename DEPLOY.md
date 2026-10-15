@@ -192,7 +192,8 @@ git checkout <прошлый-тег-или-коммит>
 docker compose -f docker-compose.prod.yml up -d --build
 ```
 
-Данные в базе (том `kege_pgdata`) и файлы задач (том `kege_files`) при этом сохраняются.
+Данные в базе (том `kege_pgdata`) при этом сохраняются — файлы задач сервер не
+хранит (они каждый раз скачиваются с kompege.ru по запросу).
 Полный сброс (удалит данные!) — `docker compose -f docker-compose.prod.yml down -v`.
 
 ---
