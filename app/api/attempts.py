@@ -96,6 +96,22 @@ def _is_manual_review(task: Task) -> bool:
     return task.part == 2 or task.answer_type == "extended"
 
 
+def _stimulus_view(task: Task) -> Optional[dict]:
+    """Общее условие задания для фронтенда (или ``None``).
+
+    Ученику текст условия нужен, чтобы выполнить группу заданий (ТЗ, раздел 7).
+    """
+    stimulus = task.stimulus
+    if stimulus is None:
+        return None
+    return {
+        "id": str(stimulus.id),
+        "kind": stimulus.kind,
+        "title": stimulus.title,
+        "content": stimulus.content,
+    }
+
+
 async def _template_max_score(session: AsyncSession, template_id: int) -> float:
     """Максимальный балл за вариант (учитывает каждую позицию, включая повторы)."""
     rows = (
@@ -185,7 +201,7 @@ async def start_test_attempt(
     # 5. Получаем задачи варианта (TestTemplateTask) вместе с самими задачами (Task), отсортированные по порядку
     tasks_stmt = (
         select(Task, TestTemplateTask.order)
-        .options(selectinload(Task.files))  # Подгружаем файлы сразу, иначе lazy-load упадёт в async-контексте
+        .options(selectinload(Task.files), selectinload(Task.stimulus))  # Подгружаем файлы и условие сразу, иначе lazy-load упадёт в async-контексте
         .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
         .where(TestTemplateTask.test_template_id == assignment.test_template_id)
         .order_by(TestTemplateTask.order)
@@ -260,6 +276,10 @@ async def start_test_attempt(
             "task_id": task.id,
             "number": task.number,  # Номер задания из ЕГЭ (1-27)
             "text": task.text,
+            "part": task.part,
+            "answer_type": task.answer_type,
+            "answer_spec": task.answer_spec,
+            "stimulus": _stimulus_view(task),
             "files": [{"id": f.id, "name": f.name, "relative_url": f.relative_url} for f in task.files],
             "user_answer": saved.user_answer if saved else "",
             "status": saved.status if saved else None,
@@ -617,6 +637,10 @@ class AttemptTaskDetail(BaseModel):
     status: Optional[str] = None
     points: Optional[float] = None
     max_points: float = 1
+    part: int = 1
+    answer_type: str = "text"
+    answer_spec: Optional[dict] = None
+    stimulus: Optional[dict] = None
     files: List[AttemptFile] = []
 
 
@@ -666,7 +690,7 @@ async def get_attempt_details(
     rows = (
         await session.execute(
             select(Task, TestTemplateTask.order)
-            .options(selectinload(Task.files))
+            .options(selectinload(Task.files), selectinload(Task.stimulus))
             .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
             .where(TestTemplateTask.test_template_id == attempt.test_template_id)
             .order_by(TestTemplateTask.order)
@@ -696,6 +720,10 @@ async def get_attempt_details(
                 status=ans.status if ans else None,
                 points=ans.points if ans else None,
                 max_points=_task_max_points(task),
+                part=task.part,
+                answer_type=task.answer_type,
+                answer_spec=task.answer_spec,
+                stimulus=_stimulus_view(task),
                 files=[AttemptFile.model_validate(f) for f in task.files],
             )
         )

@@ -12,6 +12,7 @@ __pycache__/
 # Данные и загружаемые файлы
 pgdata/
 uploads/
+media/
 
 # Резервные копии БД (создаются сервисом db_backup)
 backups/

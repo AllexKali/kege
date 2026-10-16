@@ -71,7 +71,7 @@ docker compose -f docker-compose.yml -f docker-compose.monitoring.yml down
 переменные `service` (backend / postgres / frontend) и `level` (info / warning /
 error …) — общие панели фильтруются по ним. Ниже добавлены панели
 бизнес-событий: «Бизнес-события backend», «Импорт КИМ», «Вход и пароли»,
-«Импорт КИМ и файлы».
+«Импорт КИМ и файлы», «Конструктор и предметы», «Медиа и условия».
 
 ### Бизнес-события
 
@@ -95,6 +95,15 @@ error …) — общие панели фильтруются по ним. Ни�
 | `answer_checked` | info | ответ проверен в режиме тренажёра |
 | `file_fetch_failed` | warning / error | не удалось скачать файл задания |
 | `file_archive_failed` | warning | не удалось собрать архив варианта |
+| `teacher_subjects_changed` | info | администратор изменил набор предметов учителя |
+| `variant_created` | info | вариант создан вручную в конструкторе |
+| `task_created` | info | задание добавлено в вариант |
+| `variant_imported_json` | info | вариант импортирован из JSON (`kege-variant/1`) |
+| `variant_import_failed` | warning | импорт варианта из JSON не удался |
+| `stimulus_created` | info | создано общее условие (stimulus) |
+| `stimulus_deleted` | info | удалено общее условие |
+| `media_uploaded` | info | медиафайл загружен в собственное хранилище |
+| `media_rejected` | warning | файл медиа отклонён (тип/размер) |
 
 Полезные запросы LogQL (Explore → datasource **Loki**):
 
@@ -113,6 +122,10 @@ error …) — общие панели фильтруются по ним. Ни�
 
 # импорт КИМ: успехи и ошибки
 {service="backend"} | json | event=~"kim_imported|kim_import_failed"
+
+# конструктор и медиа (Этапы 1–2)
+{service="backend"} | json | event=~"variant_created|task_created|variant_imported_json|variant_import_failed"
+{service="backend"} | json | event=~"media_uploaded|media_rejected"
 
 # сколько было сдач попыток (график по времени)
 sum(count_over_time({service="backend"} | json | event="attempt_submitted" [$__auto]))

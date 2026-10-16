@@ -6,6 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
+from app.core.business_log import log_event
 from app.core.database import get_db
 from app.core.security import get_password_hash, generate_password
 from app.models.models import (
@@ -588,4 +589,12 @@ async def set_user_subjects(
         )
     await session.commit()
 
+    # Бизнес-событие для Grafana: смена набора предметов учителя (Этап 1).
+    log_event(
+        "teacher_subjects_changed",
+        "изменён набор предметов учителя",
+        username=current_user.username,
+        target_username=target.username,
+        subjects=",".join(codes),
+    )
     return UserSubjectsResponse(user_id=target.id, subjects=codes)

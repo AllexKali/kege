@@ -58,6 +58,75 @@ export interface VariantResponse {
   author_username?: string | null
   tasks_count: number
   created_at?: string | null
+  /** Код предмета (Этап 1): informatics / history / social_studies. */
+  subject?: string
+  /** exam — полный вариант, topic — подборка. */
+  kind?: 'exam' | 'topic'
+  year?: number | null
+  /** Источник варианта: kompege / manual / json_import. */
+  source?: string
+}
+
+/** Общее условие (stimulus) задания — текст источника, схема, таблица. */
+export interface StimulusPreview {
+  id: string
+  kind: string
+  title: string | null
+  content: string
+}
+
+/** Создание варианта вручную в конструкторе (Этап 2). */
+export interface VariantCreate {
+  subject: string
+  title: string
+  kind?: 'exam' | 'topic'
+  year?: number | null
+  is_public?: boolean
+}
+
+/** Создание задания в конструкторе (Этап 2). */
+export interface TaskCreate {
+  exam_number: number
+  part?: number | null
+  max_score?: number | null
+  answer_type?: string
+  text?: string
+  key?: string
+  comment?: string | null
+  solve_text?: string | null
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
+  /** Переиспользовать существующее задание вместо создания нового. */
+  task_id?: string | null
+}
+
+export interface ImportVariantJsonResponse {
+  test_template_id: number
+  title: string
+  subject: string
+  tasks_count: number
+  stimuli_count: number
+}
+
+/** Общее условие (полное представление из /api/v1/stimuli). */
+export interface StimulusResponse {
+  id: string
+  subject: string
+  kind: string
+  title: string | null
+  content: string
+  author_id: string | null
+  is_public: boolean
+  created_at?: string | null
+}
+
+export interface StimulusCreate {
+  subject: string
+  kind?: string
+  title?: string | null
+  content?: string
+  is_public?: boolean
 }
 
 /** Область видимости вариантов на вкладке «Варианты». */
@@ -79,6 +148,15 @@ export interface TaskPreview {
   solve_text: string | null
   is_hidden: boolean
   files: TaskFilePreview[]
+  /** Предметная модель (Этап 2): номер задания профиля, часть, тип ответа. */
+  subject?: string
+  exam_number?: number | null
+  part?: number
+  max_score?: number | null
+  answer_type?: string
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
 }
 
 export interface VariantDetailResponse {
@@ -90,6 +168,10 @@ export interface VariantDetailResponse {
   author_username?: string | null
   tasks_count: number
   tasks: TaskPreview[]
+  subject?: string
+  kind?: 'exam' | 'topic'
+  year?: number | null
+  source?: string
 }
 
 export interface ImportVariantResponse {
@@ -180,6 +262,13 @@ export interface AttemptTask {
   user_answer?: string
   /** Статус проверки сохранённого ответа (только режим тренажёра). */
   status?: AnswerStatus | null
+  /** Часть экзамена: 1 — краткий ответ, 2 — развёрнутый. */
+  part?: number
+  /** Тип ответа — какой виджет рисовать (matching, multi_select, …). */
+  answer_type?: string
+  answer_spec?: Record<string, unknown> | null
+  /** Общее условие группы заданий (текст источника и т.п.). */
+  stimulus?: StimulusPreview | null
 }
 
 export interface StartedAttempt {
@@ -220,7 +309,7 @@ export interface CheckAnswerResult {
   attempt_score: number
 }
 
-export type AnswerStatus = 'correct' | 'partial' | 'incorrect'
+export type AnswerStatus = 'correct' | 'partial' | 'incorrect' | 'pending_review'
 
 export interface AttemptTaskDetail {
   task_id: string
@@ -234,6 +323,10 @@ export interface AttemptTaskDetail {
   points: number | null
   max_points: number
   files: AttemptFile[]
+  part?: number
+  answer_type?: string
+  answer_spec?: Record<string, unknown> | null
+  stimulus?: StimulusPreview | null
 }
 
 export interface AttemptDetail {

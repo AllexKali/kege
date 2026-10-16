@@ -183,7 +183,75 @@ class Task(Base):
     # действует легаси-путь проверки информатики.
     scoring_config: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
+    # Общее условие группы заданий (текст источника, схема, таблица, фрагменты).
+    stimulus_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("stimuli.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
     files: Mapped[List["TaskFile"]] = relationship("TaskFile", back_populates="task", cascade="all, delete-orphan")
+    stimulus: Mapped[Optional["Stimulus"]] = relationship("Stimulus", back_populates="tasks")
+
+
+class Stimulus(Base):
+    """Общее условие для группы заданий (ТЗ, раздел 7).
+
+    Текст хранится в Markdown; изображения привязываются через ``media_assets``
+    (в условии допускаются ссылки на медиа). Один стимул переиспользуется
+    несколькими заданиями одного предмета (например, ист. 13–15 — один источник).
+    """
+
+    __tablename__ = "stimuli"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="RESTRICT"),
+        default="informatics", server_default="informatics", nullable=False, index=True,
+    )
+    # text / image / scheme / table / fragments (ТЗ, раздел 7).
+    kind: Mapped[str] = mapped_column(String(16), default="text", server_default="text", nullable=False)
+    title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    content: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)  # Markdown
+    author_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    is_public: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    # При удалении стимула задания не удаляются: БД сама обнуляет stimulus_id
+    # (``ondelete=SET NULL``), поэтому ORM-коллекцию не подгружаем
+    # (``passive_deletes=True`` — без лишних SELECT + UPDATE).
+    tasks: Mapped[List["Task"]] = relationship(
+        "Task", back_populates="stimulus", passive_deletes=True
+    )
+
+
+class MediaAsset(Base):
+    """Загруженный медиафайл собственного хранилища (ТЗ, раздел 7).
+
+    Файл лежит в томе Docker (``settings.MEDIA_ROOT``); в БД — метаданные и
+    относительный путь. Раздача — через ``/api/v1/media/{id}`` с проверкой
+    доступа к варианту. ``variant_id`` задаёт контекст принадлежности.
+    """
+
+    __tablename__ = "media_assets"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    storage_path: Mapped[str] = mapped_column(String(500), nullable=False)
+    subject: Mapped[Optional[str]] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="SET NULL"), nullable=True
+    )
+    author_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Вариант, к которому относится файл (проверка доступа при раздаче).
+    variant_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("test_templates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
 
 
 class TaskFile(Base):

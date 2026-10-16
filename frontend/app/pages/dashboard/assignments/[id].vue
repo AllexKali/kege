@@ -64,10 +64,30 @@ const hasFiles = computed(() => {
   return list.some(task => (task.files?.length ?? 0) > 0)
 })
 
-/** Табличное поле ввода ответа для заданий 25, 26 и 27. */
-const activeAnswerTable = computed(() =>
-  activeTask.value ? answerTableConfig(activeTask.value.number) : null
-)
+/**
+ * Табличное поле ввода ответа для заданий 25, 26 и 27 (легаси-информатика).
+ *
+ * Только для заданий без структурного типа ответа: у истории/обществознания
+ * тоже бывает №25, но там ответ описывается `answer_spec` и виджетом.
+ */
+const activeAnswerTable = computed(() => {
+  const task = activeTask.value
+  if (!task) {
+    return null
+  }
+  const type = task.answer_type ?? 'text'
+  if (type !== 'text' && type !== 'table') {
+    return null
+  }
+  return answerTableConfig(task.number)
+})
+
+/** Тип ответа для виджета Части 1 (соответствие, последовательность и т.п.). */
+const WIDGET_TYPES = new Set(['matching', 'gap_table', 'sequence_order', 'multi_select', 'short_text'])
+const activeWidgetType = computed(() => {
+  const type = activeTask.value?.answer_type
+  return type && WIDGET_TYPES.has(type) ? type : null
+})
 const answeredCount = computed(
   () => tasks.value.filter(task => (answers.value[task.task_id] ?? '').trim() !== '').length
 )
@@ -557,6 +577,25 @@ async function submit() {
             <!-- Правильный ответ в тренажёре не показывается сразу - только после завершения тренировки -->
           </div>
 
+          <!-- Общее условие группы заданий (текст источника, схема) -->
+          <div
+            v-if="activeTask.stimulus"
+            class="space-y-2 rounded-xl border border-default bg-elevated/40 p-4"
+          >
+            <p
+              v-if="activeTask.stimulus.title"
+              class="text-sm font-semibold text-highlighted"
+            >
+              {{ activeTask.stimulus.title }}
+            </p>
+            <!-- eslint-disable vue/no-v-html -->
+            <div
+              class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg"
+              v-html="renderTaskHtml(activeTask.stimulus.content)"
+            />
+            <!-- eslint-enable vue/no-v-html -->
+          </div>
+
           <!-- eslint-disable vue/no-v-html -->
           <div
             class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
@@ -591,6 +630,15 @@ async function submit() {
               :model-value="answerOf(activeTask.task_id)"
               :rows="activeAnswerTable.rows"
               :cols="activeAnswerTable.cols"
+              @update:model-value="setAnswer(activeTask.task_id, $event)"
+            />
+            <AnswerWidget
+              v-else-if="activeWidgetType"
+              :key="activeTask.task_id"
+              class="w-full"
+              :answer-type="activeWidgetType"
+              :spec="activeTask.answer_spec"
+              :model-value="answerOf(activeTask.task_id)"
               @update:model-value="setAnswer(activeTask.task_id, $event)"
             />
             <UInput

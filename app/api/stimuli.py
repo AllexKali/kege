@@ -1,0 +1,228 @@
+"""Общие условия заданий — Stimulus (ТЗ, раздел 7).
+
+Стимул — это текст источника, схема, таблица или набор фрагментов, общий для
+группы заданий (например, ист. 13–15). Учитель создаёт стимулы по своим
+предметам; ученик видит стимул, если по варианту с этим заданием у него есть
+попытка.
+"""
+import logging
+import uuid
+from typing import List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import or_
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from pydantic import BaseModel, Field
+
+from app.api.access import has_subject, is_admin, teacher_subject_codes
+from app.api.deps import get_current_user, require_role
+from app.core.business_log import log_event
+from app.core.database import get_db
+from app.models.models import (
+    Stimulus,
+    Task,
+    TestAttempt,
+    TestTemplateTask,
+    User,
+)
+
+router = APIRouter(prefix="/api/v1/stimuli", tags=["Stimuli"])
+
+ALLOWED_KINDS = ("text", "image", "scheme", "table", "fragments")
+
+
+class StimulusCreate(BaseModel):
+    subject: str = Field(..., description="Код предмета")
+    kind: str = Field("text", description=f"Тип: {', '.join(ALLOWED_KINDS)}")
+    title: Optional[str] = Field(None, max_length=255)
+    content: str = Field("", description="Markdown-содержимое условия")
+    is_public: bool = False
+
+
+class StimulusUpdate(BaseModel):
+    kind: Optional[str] = None
+    title: Optional[str] = Field(None, max_length=255)
+    content: Optional[str] = None
+    is_public: Optional[bool] = None
+
+
+class StimulusResponse(BaseModel):
+    id: uuid.UUID
+    subject: str
+    kind: str
+    title: Optional[str] = None
+    content: str
+    is_public: bool
+    author_id: Optional[uuid.UUID] = None
+
+    class Config:
+        from_attributes = True
+
+
+def _check_kind(kind: str) -> None:
+    if kind not in ALLOWED_KINDS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Недопустимый тип условия: «{kind}». Разрешены: {', '.join(ALLOWED_KINDS)}",
+        )
+
+
+async def _load(session: AsyncSession, stimulus_id: uuid.UUID) -> Stimulus:
+    stimulus = (
+        await session.execute(select(Stimulus).where(Stimulus.id == stimulus_id))
+    ).scalar_one_or_none()
+    if not stimulus:
+        raise HTTPException(status_code=404, detail="Общее условие не найдено")
+    return stimulus
+
+
+@router.post("", response_model=StimulusResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/", response_model=StimulusResponse, status_code=status.HTTP_201_CREATED, include_in_schema=False)
+async def create_stimulus(
+    payload: StimulusCreate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Создание общего условия по предмету учителя (ТЗ, раздел 7)."""
+    _check_kind(payload.kind)
+    if not await has_subject(session, current_user, payload.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+
+    stimulus = Stimulus(
+        subject=payload.subject,
+        kind=payload.kind,
+        title=payload.title,
+        content=payload.content,
+        is_public=payload.is_public,
+        author_id=current_user.id,
+    )
+    session.add(stimulus)
+    await session.commit()
+    await session.refresh(stimulus)
+
+    log_event(
+        "stimulus_created",
+        "создано общее условие",
+        username=current_user.username,
+        stimulus_id=str(stimulus.id),
+        subject=stimulus.subject,
+        kind=stimulus.kind,
+    )
+    return stimulus
+
+
+@router.get("", response_model=List[StimulusResponse])
+@router.get("/", response_model=List[StimulusResponse], include_in_schema=False)
+async def list_stimuli(
+    subject: Optional[str] = Query(None, description="Фильтр по предмету"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Список стимулов: свои и общие — по предметам учителя."""
+    if is_admin(current_user):
+        stmt = select(Stimulus)
+    else:
+        codes = await teacher_subject_codes(session, current_user)
+        if not codes:
+            return []
+        stmt = select(Stimulus).where(
+            Stimulus.subject.in_(codes),
+            or_(Stimulus.is_public.is_(True), Stimulus.author_id == current_user.id),
+        )
+    if subject:
+        stmt = stmt.where(Stimulus.subject == subject)
+    stimuli = (await session.execute(stmt.order_by(Stimulus.created_at.desc()))).scalars().all()
+    return list(stimuli)
+
+
+async def _can_read(session: AsyncSession, user: User, stimulus: Stimulus) -> bool:
+    if is_admin(user) or stimulus.author_id == user.id:
+        return True
+    roles = {role.name for role in user.roles}
+    if "teacher" in roles:
+        # Публичное условие доступно учителям того же предмета; чужой предмет
+        # (даже публичный) — недоступен: изоляция по предмету (ТЗ, раздел 4).
+        if not await has_subject(session, user, stimulus.subject):
+            return False
+        return bool(stimulus.is_public)
+    if "student" in roles:
+        found = await session.scalar(
+            select(TestAttempt.id)
+            .join(TestTemplateTask, TestTemplateTask.test_template_id == TestAttempt.test_template_id)
+            .join(Task, Task.id == TestTemplateTask.task_id)
+            .where(
+                TestAttempt.student_id == user.id,
+                Task.stimulus_id == stimulus.id,
+            )
+            .limit(1)
+        )
+        return found is not None
+    return False
+
+
+@router.get("/{stimulus_id}", response_model=StimulusResponse)
+async def get_stimulus(
+    stimulus_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    """Чтение общего условия с проверкой доступа."""
+    stimulus = await _load(session, stimulus_id)
+    if not await _can_read(session, current_user, stimulus):
+        raise HTTPException(status_code=404, detail="Общее условие не найдено")
+    return stimulus
+
+
+@router.patch("/{stimulus_id}", response_model=StimulusResponse)
+async def update_stimulus(
+    stimulus_id: uuid.UUID,
+    payload: StimulusUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Правка общего условия (автор или администратор)."""
+    stimulus = await _load(session, stimulus_id)
+    if not is_admin(current_user) and stimulus.author_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Изменять может только автор или администратор")
+
+    if payload.kind is not None:
+        _check_kind(payload.kind)
+        stimulus.kind = payload.kind
+    if payload.title is not None:
+        stimulus.title = payload.title
+    if payload.content is not None:
+        stimulus.content = payload.content
+    if payload.is_public is not None:
+        stimulus.is_public = payload.is_public
+
+    await session.commit()
+    await session.refresh(stimulus)
+    return stimulus
+
+
+@router.delete("/{stimulus_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_stimulus(
+    stimulus_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Удаление общего условия (автор или администратор).
+
+    Задания, ссылающиеся на стимул, остаются: ``tasks.stimulus_id`` станет NULL
+    (``ondelete=SET NULL``).
+    """
+    stimulus = await _load(session, stimulus_id)
+    if not is_admin(current_user) and stimulus.author_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Удалять может только автор или администратор")
+
+    log_event(
+        "stimulus_deleted",
+        "удалено общее условие",
+        username=current_user.username,
+        stimulus_id=str(stimulus.id),
+        subject=stimulus.subject,
+    )
+    await session.delete(stimulus)
+    await session.commit()
+    return None

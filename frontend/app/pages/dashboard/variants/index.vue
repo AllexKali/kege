@@ -18,6 +18,7 @@ const errorMessage = ref('')
 const search = ref('')
 
 const importOpen = ref(false)
+const jsonImportOpen = ref(false)
 const confirmOpen = ref(false)
 const forceMode = ref(false)
 const conflictMessage = ref('')
@@ -285,12 +286,21 @@ function formatDate(value?: string | null): string {
         </p>
       </div>
 
-      <UButton
-        label="Импортировать вариант"
-        icon="i-lucide-download"
-        color="primary"
-        @click="importOpen = true"
-      />
+      <div class="flex items-center gap-2">
+        <UButton
+          label="Импорт из JSON"
+          icon="i-lucide-file-json"
+          color="neutral"
+          variant="outline"
+          @click="jsonImportOpen = true"
+        />
+        <UButton
+          label="Импортировать вариант"
+          icon="i-lucide-download"
+          color="primary"
+          @click="importOpen = true"
+        />
+      </div>
     </div>
 
     <UTabs
@@ -437,6 +447,11 @@ function formatDate(value?: string | null): string {
 
     <VariantImportModal
       v-model:open="importOpen"
+      @imported="onImported"
+    />
+
+    <VariantJsonImportModal
+      v-model:open="jsonImportOpen"
       @imported="onImported"
     />
 

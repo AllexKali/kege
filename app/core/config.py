@@ -44,6 +44,24 @@ class Settings(BaseSettings):
     # описание всех эндпоинтов.
     DOCS_ENABLED: bool = True
 
+    # Собственное хранилище медиа (ТЗ, раздел 7): каталог в томе Docker и лимиты.
+    # В dev том монтируется в ./media; в проде — отдельный том (см. DEPLOY.md).
+    MEDIA_ROOT: str = "media"
+    MEDIA_MAX_BYTES: int = 20 * 1024 * 1024  # 20 МБ на файл
+    # Белый список типов файлов медиа (по MIME) и разрешённые расширения.
+    MEDIA_ALLOWED_TYPES: str = (
+        "image/png,image/jpeg,image/svg+xml,image/webp,application/pdf"
+    )
+    MEDIA_ALLOWED_EXTENSIONS: str = ".png,.jpg,.jpeg,.svg,.webp,.pdf"
+
+    @property
+    def media_allowed_types(self) -> set[str]:
+        return {t.strip().lower() for t in self.MEDIA_ALLOWED_TYPES.split(",") if t.strip()}
+
+    @property
+    def media_allowed_extensions(self) -> set[str]:
+        return {e.strip().lower() for e in self.MEDIA_ALLOWED_EXTENSIONS.split(",") if e.strip()}
+
     # Защита от перебора паролей на /api/v1/auth/login.
     # После LOGIN_MAX_ATTEMPTS неудач за окно LOGIN_WINDOW_SECONDS логин
     # блокируется на LOGIN_LOCKOUT_SECONDS. Отдельный, более мягкий порог — по IP

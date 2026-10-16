@@ -32,6 +32,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:-change-me-in-production-min-32-chars}
       ALGORITHM: HS256
       ACCESS_TOKEN_EXPIRE_MINUTES: 1440
+      # Собственное хранилище медиа (Этап 2): том, переживающий пересборку.
+      MEDIA_ROOT: /app/media
       # Логировать SQL-запросы в dev (в проде выключено, чтобы не шуметь в Loki)
       SQL_ECHO: "true"
     ports:
@@ -46,6 +48,7 @@ services:
       - ./tests:/app/tests
       - ./pytest.ini:/app/pytest.ini
       - ./requirements-dev.txt:/app/requirements-dev.txt
+      - kege_media:/app/media
     depends_on:
       db:
         condition: service_healthy
@@ -72,3 +75,4 @@ services:
 
 volumes:
   kege_pgdata:
+  kege_media:

@@ -17,7 +17,7 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import Group, Subject, User, UserSubject, group_students
+from app.models.models import Group, Subject, TestAttempt, User, UserSubject, group_students
 
 
 def is_admin(user: User) -> bool:
@@ -58,6 +58,33 @@ async def has_subject(session: AsyncSession, user: User, code: str) -> bool:
         )
     )
     return found is not None
+
+
+async def can_access_variant(
+    session: AsyncSession, current_user: User, template
+) -> bool:
+    """Есть ли у пользователя доступ к варианту (шаблону теста).
+
+    Администратор — любой вариант; учитель — общий или свой личный; ученик —
+    вариант, по которому у него уже есть попытка прохождения. Используется для
+    раздачи медиа и архивов (ТЗ, раздел 7).
+    """
+    roles = {role.name for role in current_user.roles}
+    if "admin" in roles:
+        return True
+    if "teacher" in roles:
+        return bool(template.is_public) or template.author_id == current_user.id
+    if "student" in roles:
+        attempt = await session.scalar(
+            select(TestAttempt.id)
+            .where(
+                TestAttempt.test_template_id == template.id,
+                TestAttempt.student_id == current_user.id,
+            )
+            .limit(1)
+        )
+        return attempt is not None
+    return False
 
 
 async def can_access_student(

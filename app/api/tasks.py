@@ -13,6 +13,8 @@ from app.core.database import get_db
 from app.api.deps import require_role
 from app.api.access import has_subject, teacher_subject_codes
 from app.core.grading import task_max_points
+from app.schemas.answer_spec import validate_task_config
+from app.subjects import get_profile
 from app.models.models import (
     Assignment,
     Task,
@@ -270,6 +272,7 @@ class TaskPreview(BaseModel):
     task_id: uuid.UUID
     order: int
     number: int
+    exam_number: Optional[int] = None
     text: str
     key: str
     comment: Optional[str] = None
@@ -278,6 +281,9 @@ class TaskPreview(BaseModel):
     part: int = 1
     max_score: Optional[float] = None
     answer_type: str = "text"
+    answer_spec: Optional[dict] = None
+    scoring_config: Optional[dict] = None
+    stimulus_id: Optional[uuid.UUID] = None
     files: List[TaskFilePreview] = []
 
 
@@ -328,6 +334,7 @@ async def get_variant_details(
             task_id=task.id,
             order=order,
             number=task.number,
+            exam_number=task.exam_number,
             text=task.text,
             key=task.key,
             comment=task.comment,
@@ -336,6 +343,9 @@ async def get_variant_details(
             part=task.part,
             max_score=task.max_score,
             answer_type=task.answer_type,
+            answer_spec=task.answer_spec,
+            scoring_config=task.scoring_config,
+            stimulus_id=task.stimulus_id,
             files=[TaskFilePreview.model_validate(f) for f in task.files],
         )
         for task, order in rows
@@ -488,6 +498,14 @@ class TaskUpdate(BaseModel):
     comment: Optional[str] = Field(None, description="Автор / источник")
     solve_text: Optional[str] = Field(None, description="Авторское решение")
     is_hidden: Optional[bool] = Field(None, description="Скрыть/показать задачу")
+    # Предметные поля (конструктор заданий, ТЗ раздел 8).
+    exam_number: Optional[int] = Field(None, ge=1, description="Номер задания профиля")
+    part: Optional[int] = Field(None, ge=1, le=2, description="Часть экзамена (1 — краткий, 2 — развёрнутый)")
+    max_score: Optional[float] = Field(None, gt=0, description="Максимум первичных баллов")
+    answer_type: Optional[str] = Field(None, description="Тип ответа из реестра виджетов")
+    answer_spec: Optional[dict] = Field(None, description="Разметка ответа (JSON)")
+    scoring_config: Optional[dict] = Field(None, description="Правила проверки (JSON)")
+    stimulus_id: Optional[uuid.UUID] = Field(None, description="Общее условие (Stimulus)")
 
 
 class TaskResponse(BaseModel):
@@ -504,9 +522,47 @@ class TaskResponse(BaseModel):
     part: int = 1
     max_score: Optional[float] = None
     answer_type: str = "text"
+    answer_spec: Optional[dict] = None
+    scoring_config: Optional[dict] = None
+    stimulus_id: Optional[uuid.UUID] = None
 
     class Config:
         from_attributes = True
+
+
+def _task_validation_errors(task: Task, data: TaskUpdate) -> list[str]:
+    """Проверяет структурные поля задачи по профилю её предмета.
+
+    Вызывается только при изменении «структурных» полей: тип ответа, номер,
+    часть, баллы, разметка и правила проверки. Правка ключа/текста сохраняет
+    прежнее поведение и профиль не навязывает.
+    """
+    profile = get_profile(task.subject)
+    if profile is None:
+        return []
+
+    exam_number = data.exam_number if data.exam_number is not None else task.exam_number
+    part = data.part if data.part is not None else task.part
+    max_score = data.max_score if data.max_score is not None else task.max_score
+    answer_type = data.answer_type if data.answer_type is not None else task.answer_type
+    answer_spec = data.answer_spec if data.answer_spec is not None else task.answer_spec
+    scoring_config = data.scoring_config if data.scoring_config is not None else task.scoring_config
+    key = data.key if data.key is not None else task.key
+
+    errors = profile.validate_task(
+        exam_number=exam_number,
+        part=part,
+        max_score=max_score,
+        answer_type=answer_type,
+        kind="exam",
+    )
+    errors += validate_task_config(
+        answer_type=answer_type,
+        answer_spec=answer_spec,
+        scoring_config=scoring_config,
+        key=key,
+    )
+    return errors
 
 
 @router.patch("/{task_id}", response_model=TaskResponse)
@@ -516,12 +572,32 @@ async def update_task(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Правка задачи: ключ (правильный ответ), текст, комментарий, решение, скрытие."""
+    """Правка задачи: ключ, текст, решение, скрытие и предметные поля (конструктор)."""
     task = (
         await session.execute(select(Task).where(Task.id == task_id))
     ).scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+
+    structural = any(
+        value is not None
+        for value in (
+            data.exam_number,
+            data.part,
+            data.max_score,
+            data.answer_type,
+            data.answer_spec,
+            data.scoring_config,
+            data.stimulus_id,
+        )
+    )
+    if structural:
+        errors = _task_validation_errors(task, data)
+        if errors:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="; ".join(errors),
+            )
 
     if data.key is not None:
         task.key = data.key
@@ -538,6 +614,20 @@ async def update_task(
         task.solve_text = data.solve_text
     if data.is_hidden is not None:
         task.is_hidden = data.is_hidden
+    if data.exam_number is not None:
+        task.exam_number = data.exam_number
+    if data.part is not None:
+        task.part = data.part
+    if data.max_score is not None:
+        task.max_score = data.max_score
+    if data.answer_type is not None:
+        task.answer_type = data.answer_type
+    if data.answer_spec is not None:
+        task.answer_spec = data.answer_spec
+    if data.scoring_config is not None:
+        task.scoring_config = data.scoring_config
+    if data.stimulus_id is not None:
+        task.stimulus_id = data.stimulus_id
 
     await session.commit()
     await session.refresh(task)

@@ -31,6 +31,7 @@ NUXT_PUBLIC_API_BASE=http://localhost:8000
 | `npm run preview` | предпросмотр production-сборки |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | проверка типов (`vue-tsc`) |
+| `npm run test` | тесты виджетов и логики (`vitest run`) |
 
 ## Структура
 
@@ -40,14 +41,16 @@ frontend/
     app.vue                 # UApp + NuxtLayout + NuxtPage
     app.config.ts           # тема Nuxt UI (primary/neutral)
     assets/css/main.css     # Tailwind + Nuxt UI
-    components/             # AppLogo, PlaceholderPage, AttemptReview, AnswerTable, модалки групп/учеников/вариантов/назначений
-    composables/            # useApi, useAuth, useDashboardNav, use{Users,Groups,Variants,Assignments,Attempts,Analytics}Api
+    components/             # AppLogo, PlaceholderPage, AttemptReview, AnswerTable, Answer* (виджеты Части 1), модалки групп/учеников/вариантов/назначений/JSON-импорта
+    composables/            # useApi, useAuth, useDashboardNav, use{Users,Groups,Variants,Assignments,Attempts,Analytics,Constructor}Api
     layouts/                # default (публичный), dashboard (кабинет)
     middleware/auth.global.ts
     pages/                  # index, login, dashboard/* (variants, assignments, results, analytics)
     plugins/auth.client.ts  # восстановление токена при старте
     types/api.ts            # типы ответов backend
-    utils/                  # generatePassword, plural, files, sanitize, datetime
+    utils/                  # generatePassword, plural, files, sanitize, datetime, answerWidgets (виджеты), variantDocument (JSON-обмен)
+  tests/                    # vitest: answerWidgets, variantDocument, answerComponents
+  vitest.config.ts          # конфиг тестов (happy-dom, vue-плагин)
   nuxt.config.ts
 ```
 
@@ -182,4 +185,40 @@ frontend/
   `/dashboard/assignments` пересчитывают статус (не открыто → доступно → срок
   истёк) по «тикающим» часам. Когда наступает время открытия, кнопка «Начать
   прохождение» становится активной без перезагрузки страницы.
+
+## Шестая итерация (Этап 2: предметы, виджеты Части 1, конструктор)
+
+### Мультисубъектность и общие условия
+
+- Варианты и задания привязаны к предмету (`subject`: `informatics`, `history`,
+  `social_studies`); назначения наследуют предмет варианта. В интерфейсе
+  преподаватель работает в рамках назначенных ему предметов.
+
+### Виджеты Части 1 (прохождение и разбор)
+
+- `AnswerWidget` — диспетчер по `answer_type` задания; выбирает нужный виджет
+  (для `text`/`table` и неизвестных типов — обычный ввод строки).
+- `AnswerMatching` — соответствие и таблица с пропусками: строка ↔ список,
+  ответ собирается цифрами «позиция в позицию».
+- `AnswerSequenceOrder` — установление последовательности кнопками ↑/↓; ответ —
+  перестановка номеров элементов.
+- `AnswerMultiSelect` — множественный выбор галочками; ответ — отсортированный
+  набор цифр (порядок не важен).
+- `AnswerShortText` — краткий текстовый ответ.
+- Общее условие (stimulus) группы заданий отображается над заданием, если оно
+  есть (текст источника, схема).
+
+### Конструктор и JSON-обмен
+
+- `useConstructorApi` — создание вариантов/заданий, перестановка, удаление,
+  выгрузка/импорт JSON, работа со стимулами.
+- `VariantJsonImportModal` — импорт варианта из файла обмена `kege-variant/1`;
+  документ проверяется локально (`parseVariantDocument`) до отправки на backend.
+- Формат обмена `kege-variant/1` повторяет схему `VariantDocument` backend'а:
+  задания ссылаются на стимулы по `stimulus_ref`.
+
+### Тесты
+
+- `npm run test` (vitest): чистая логика виджетов (`utils/answerWidgets.ts`),
+  проверка файла обмена (`utils/variantDocument.ts`) и компоненты-виджеты.
 

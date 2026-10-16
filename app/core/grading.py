@@ -130,17 +130,21 @@ def normalize_digits(value: str | None) -> str:
     return _DIGIT_SEPARATORS_RE.sub("", value or "")
 
 
-def normalize_short_text(value: str | None) -> str:
+def normalize_short_text(value: str | None, *, ignore_spaces: bool = False) -> str:
     """Нормализация короткого текстового ответа.
 
     Регистр не учитывается, ``ё = е``, лишние пробелы и знаки препинания
     схлопываются. Экранированные переводы строк (``\\n``) трактуются как
-    разделители.
+    разделители. При ``ignore_spaces=True`` пробелы убираются полностью — так
+    для имён монархов «НиколайВторой» равно «Николай Второй» (ТЗ, раздел 6.2).
     """
     text = (value or "").lower().replace("ё", "е")
     text = _ESCAPED_WHITESPACE_RE.sub(" ", text)
     text = _PUNCTUATION_RE.sub(" ", text)
-    return _WHITESPACE_RE.sub(" ", text).strip()
+    text = _WHITESPACE_RE.sub(" ", text).strip()
+    if ignore_spaces:
+        text = text.replace(" ", "")
+    return text
 
 
 def _status_for_points(points: float, max_score: float) -> str:
