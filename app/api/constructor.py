@@ -302,7 +302,12 @@ async def add_task(
     ) + 1
 
     session.add(
-        TestTemplateTask(test_template_id=variant_id, task_id=task.id, order=next_order)
+        TestTemplateTask(
+            test_template_id=variant_id,
+            task_id=task.id,
+            order=next_order,
+            subject=template.subject,
+        )
     )
     await session.commit()
     await session.refresh(task)
@@ -382,7 +387,12 @@ async def reorder_tasks(
     )
     for position, task_id in enumerate(payload.order, start=1):
         session.add(
-            TestTemplateTask(test_template_id=variant_id, task_id=task_id, order=position)
+            TestTemplateTask(
+                test_template_id=variant_id,
+                task_id=task_id,
+                order=position,
+                subject=template.subject,
+            )
         )
     await session.commit()
     await session.refresh(template)
@@ -569,7 +579,12 @@ async def import_variant_json(
         session.add(task)
         await session.flush()
         session.add(
-            TestTemplateTask(test_template_id=template.id, task_id=task.id, order=position)
+            TestTemplateTask(
+                test_template_id=template.id,
+                task_id=task.id,
+                order=position,
+                subject=document.subject,
+            )
         )
 
     await session.commit()

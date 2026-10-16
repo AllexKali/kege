@@ -5,6 +5,13 @@
 """
 import pytest
 
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.core.database import AsyncSessionLocal
+from app.models.models import Task
+from app.models.models import TestTemplate as VariantModel
+from app.models.models import TestTemplateTask as VariantTaskLink
 from tests.conftest import create_group, get_user_id
 
 
@@ -509,3 +516,99 @@ async def test_subject_profile_admin_history(client, admin_headers):
 async def test_subject_profile_unknown_profile(client, admin_headers):
     resp = await client.get("/api/v1/subjects/chemistry/profile", headers=admin_headers)
     assert resp.status_code == 404
+
+
+# ------------------------------------- составной FK предмета (ТЗ, раздел 4.2.2)
+
+
+async def test_database_rejects_task_from_foreign_subject():
+    """Предмет задания сверяется с предметом варианта уже в самой БД.
+
+    API и так отдаёт 422, но ТЗ требует составной внешний ключ как второй
+    уровень защиты — напрямую вставить чужеземное задание нельзя.
+    """
+    async with AsyncSessionLocal() as session:
+        variant = VariantModel(
+            title="Вариант информатики", subject="informatics", kind="exam", source="manual"
+        )
+        session.add(variant)
+        await session.flush()
+
+        foreign_task = Task(number=1, text="<p>История</p>", key="42", subject="history")
+        session.add(foreign_task)
+        await session.flush()
+
+        # Предмет ссылки взят из варианта — поэтому валидны оба варианта FK
+        # в зависимости от предмета задания. Ошибиться в чужую сторону нельзя.
+        link = VariantTaskLink(
+            test_template_id=variant.id,
+            task_id=foreign_task.id,
+            order=1,
+            subject="informatics",
+        )
+        session.add(link)
+        try:
+            with pytest.raises(IntegrityError):
+                await session.commit()
+        finally:
+            await session.rollback()
+
+
+async def test_database_rejects_variant_subject_mismatch():
+    """Составной FK на вариант: предмет ссылки должен совпадать с предметом варианта."""
+    async with AsyncSessionLocal() as session:
+        variant = VariantModel(
+            title="Вариант истории", subject="history", kind="exam", source="manual"
+        )
+        session.add(variant)
+        await session.flush()
+
+        task = Task(number=1, text="<p>История</p>", key="42", subject="history")
+        session.add(task)
+        await session.flush()
+
+        # Задание подходит по предмету, но связь помечена предметом информатики.
+        link = VariantTaskLink(
+            test_template_id=variant.id,
+            task_id=task.id,
+            order=1,
+            subject="informatics",
+        )
+        session.add(link)
+        try:
+            with pytest.raises(IntegrityError):
+                await session.commit()
+        finally:
+            await session.rollback()
+
+
+async def test_database_accepts_matching_subject_link():
+    """Корректная связь с совпадающим предметом сохраняется."""
+    async with AsyncSessionLocal() as session:
+        variant = VariantModel(
+            title="Вариант истории", subject="history", kind="exam", source="manual"
+        )
+        session.add(variant)
+        await session.flush()
+
+        task = Task(number=1, text="<p>История</p>", key="42", subject="history")
+        session.add(task)
+        await session.flush()
+
+        session.add(
+            VariantTaskLink(
+                test_template_id=variant.id,
+                task_id=task.id,
+                order=1,
+                subject="history",
+            )
+        )
+        await session.commit()
+        link = (
+            await session.execute(
+                select(VariantTaskLink).where(
+                    VariantTaskLink.test_template_id == variant.id
+                )
+            )
+        ).scalar_one()
+        assert link.subject == "history"

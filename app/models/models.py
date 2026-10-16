@@ -5,7 +5,7 @@ from enum import Enum as PyEnum
 
 from sqlalchemy import (
     String, Text, Integer, Boolean, DateTime, ForeignKey, Enum, Float, Table, Column,
-    UniqueConstraint,
+    ForeignKeyConstraint, UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -143,8 +143,10 @@ class Task(Base):
     # от номера НЕ уникален — уникальна пара (taskId, номер КЕГЭ).
     # Для заданий, созданных вручную (конструктор), external_task_id пуст —
     # NULL-значения в уникальном ограничении Postgres не конфликтуют.
+    # (id, subject) нужен как цель для составного FK из test_template_tasks.
     __table_args__ = (
         UniqueConstraint("external_task_id", "number", name="uq_tasks_external_task_id_number"),
+        UniqueConstraint("id", "subject", name="uq_tasks_id_subject"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -271,15 +273,44 @@ class TaskFile(Base):
 # ----------------------------------------------------------------------
 
 class TestTemplateTask(Base):
-    """Таблица связи Вариант <-> Задача с сохранением порядка"""
+    """Таблица связи Вариант <-> Задача с сохранением порядка
+
+    ``subject`` копируется из варианта при добавлении задания и защищён
+    составными внешними ключами (ТЗ, раздел 4.2.2): ссылка существует, только
+    если предмет задания совпадает и с предметом варианта. Это дублирует
+    проверку на уровне API и не даёт смешать предметы даже напрямую в БД.
+    """
     __tablename__ = "test_template_tasks"
 
     test_template_id: Mapped[int] = mapped_column(Integer, ForeignKey("test_templates.id", ondelete="CASCADE"), primary_key=True)
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
     order: Mapped[int] = mapped_column(Integer, primary_key=True)  # Порядковый номер в варианте (1..27) включен в составной PK
+    subject: Mapped[str] = mapped_column(
+        String(50), default="informatics", server_default="informatics", nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["test_template_id", "subject"],
+            ["test_templates.id", "test_templates.subject"],
+            name="fk_test_template_tasks_variant_subject",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "subject"],
+            ["tasks.id", "tasks.subject"],
+            name="fk_test_template_tasks_task_subject",
+            ondelete="CASCADE",
+        ),
+    )
 
 class TestTemplate(Base):
     __tablename__ = "test_templates"
+
+    # (id, subject) нужен как цель для составного FK из test_template_tasks.
+    __table_args__ = (
+        UniqueConstraint("id", "subject", name="uq_test_templates_id_subject"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     external_kim: Mapped[Optional[int]] = mapped_column(Integer, unique=True, index=True, nullable=True) # Номер КИМ
