@@ -137,6 +137,17 @@ export interface TaskCreate {
   task_id?: string | null
 }
 
+/** Загруженный медиафайл (Этап 2, собственное хранилище, ТЗ раздел 7). */
+export interface MediaResponse {
+  id: string
+  filename: string
+  content_type: string
+  size: number
+  subject: string | null
+  variant_id: number | null
+  url: string
+}
+
 export interface ImportVariantJsonResponse {
   test_template_id: number
   title: string

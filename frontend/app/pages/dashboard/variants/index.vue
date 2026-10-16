@@ -22,6 +22,7 @@ const subjectFilter = ref<string>('all')
 
 const importOpen = ref(false)
 const jsonImportOpen = ref(false)
+const createOpen = ref(false)
 const confirmOpen = ref(false)
 const forceMode = ref(false)
 const conflictMessage = ref('')
@@ -146,6 +147,11 @@ function onImported() {
 
 function openVariant(variant: VariantResponse) {
   router.push(`/dashboard/variants/${variant.id}`)
+}
+
+/** После создания пустого варианта сразу переходим к наполнению заданиями. */
+function onVariantCreated(variantId: number) {
+  router.push(`/dashboard/variants/${variantId}`)
 }
 
 function askDelete(variant: VariantResponse) {
@@ -306,11 +312,17 @@ function formatDate(value?: string | null): string {
           Варианты (КИМ)
         </h1>
         <p class="text-sm text-muted">
-          Импортируйте варианты с kompege.ru по номеру и назначайте их группам и ученикам.
+          Импортируйте варианты с kompege.ru, создавайте их в конструкторе и назначайте группам и ученикам.
         </p>
       </div>
 
       <div class="flex items-center gap-2">
+        <UButton
+          label="Создать вариант"
+          icon="i-lucide-plus"
+          color="primary"
+          @click="createOpen = true"
+        />
         <UButton
           label="Импорт из JSON"
           icon="i-lucide-file-json"
@@ -321,7 +333,8 @@ function formatDate(value?: string | null): string {
         <UButton
           label="Импортировать вариант"
           icon="i-lucide-download"
-          color="primary"
+          color="neutral"
+          variant="ghost"
           @click="importOpen = true"
         />
       </div>
@@ -499,6 +512,11 @@ function formatDate(value?: string | null): string {
     <VariantJsonImportModal
       v-model:open="jsonImportOpen"
       @imported="onImported"
+    />
+
+    <VariantCreateModal
+      v-model:open="createOpen"
+      @created="onVariantCreated"
     />
 
     <AssignmentModal

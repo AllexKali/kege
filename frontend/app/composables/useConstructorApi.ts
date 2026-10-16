@@ -1,9 +1,11 @@
 import type {
   ImportVariantJsonResponse,
+  MediaResponse,
   StimulusCreate,
   StimulusResponse,
   TaskCreate,
   TaskResponse,
+  TaskUpdate,
   VariantCreate,
   VariantResponse
 } from '~/types/api'
@@ -25,6 +27,10 @@ export function useConstructorApi() {
     /** Добавить задание в вариант (или переиспользовать существующее через `task_id`). */
     addTask: (variantId: number, body: TaskCreate) =>
       request<TaskResponse>(`/api/v1/tasks/variants/${variantId}/tasks`, { method: 'POST', body }),
+
+    /** Изменить задание (конструктор: предметные поля, разметка ответа, правила). */
+    updateTask: (taskId: string, body: TaskUpdate) =>
+      request<TaskResponse>(`/api/v1/tasks/${taskId}`, { method: 'PATCH', body }),
 
     /** Убрать задание из варианта. */
     removeTask: (variantId: number, taskId: string) =>
@@ -56,6 +62,20 @@ export function useConstructorApi() {
     /** Список условий по предмету. */
     listStimuli: (subject?: string) =>
       request<StimulusResponse[]>('/api/v1/stimuli', { query: subject ? { subject } : undefined }),
+
+    /** Загрузить медиафайл в собственное хранилище (возможно, в контексте варианта). */
+    uploadMedia: (file: File, variantId?: number) => {
+      const form = new FormData()
+      form.append('file', file)
+      if (variantId != null) {
+        form.append('variant_id', String(variantId))
+      }
+      return request<MediaResponse>('/api/v1/media', { method: 'POST', body: form })
+    },
+
+    /** Удалить медиафайл (автор или администратор). */
+    deleteMedia: (id: string) =>
+      request<null>(`/api/v1/media/${id}`, { method: 'DELETE' }),
 
     /** Удалить условие. */
     deleteStimulus: (id: string) =>

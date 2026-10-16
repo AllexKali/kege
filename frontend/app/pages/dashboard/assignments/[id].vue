@@ -588,20 +588,18 @@ async function submit() {
             >
               {{ activeTask.stimulus.title }}
             </p>
-            <!-- eslint-disable vue/no-v-html -->
             <div
               class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg"
-              v-html="renderTaskHtml(activeTask.stimulus.content)"
-            />
-            <!-- eslint-enable vue/no-v-html -->
+            >
+              <TaskHtml :html="activeTask.stimulus.content" />
+            </div>
           </div>
 
-          <!-- eslint-disable vue/no-v-html -->
           <div
             class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-            v-html="renderTaskHtml(activeTask.text)"
-          />
-          <!-- eslint-enable vue/no-v-html -->
+          >
+            <TaskHtml :html="activeTask.text" />
+          </div>
 
           <div
             v-if="activeTask.files.length"
@@ -821,12 +819,12 @@ async function submit() {
               />
             </div>
 
-            <!-- eslint-disable vue/no-v-html -->
+            <!-- Содержимое санитайзится внутри TaskHtml -->
             <div
               class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-              v-html="renderTaskHtml(activeReview.text)"
-            />
-            <!-- eslint-enable vue/no-v-html -->
+            >
+              <TaskHtml :html="activeReview.text" />
+            </div>
 
             <div
               v-if="activeReview.files.length"

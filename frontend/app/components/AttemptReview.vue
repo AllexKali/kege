@@ -86,12 +86,12 @@ function paletteColor(status: AnswerStatus | null, answered: boolean): 'primary'
         />
       </div>
 
-      <!-- eslint-disable vue/no-v-html -->
+      <!-- Содержимое санитайзится внутри TaskHtml -->
       <div
         class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-        v-html="renderTaskHtml(activeTask.text)"
-      />
-      <!-- eslint-enable vue/no-v-html -->
+      >
+        <TaskHtml :html="activeTask.text" />
+      </div>
 
       <div
         v-if="activeTask.files.length"

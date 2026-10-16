@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import type { TaskPreview, TaskResponse, VariantDetailResponse } from '~/types/api'
+import type { StimulusResponse, SubjectProfile, TaskPreview, VariantDetailResponse } from '~/types/api'
 
 definePageMeta({ title: 'Вариант (КИМ)', roles: ['teacher', 'admin'] })
 
 const route = useRoute()
 const api = useVariantsApi()
+const constructorApi = useConstructorApi()
+const subjectsApi = useSubjectsApi()
 const { downloadFile } = useApi()
 const toast = useToast()
 const { user, isAdmin } = useAuth()
@@ -12,19 +14,37 @@ const { user, isAdmin } = useAuth()
 const variantId = Number(route.params.id)
 
 const variant = ref<VariantDetailResponse | null>(null)
+const profile = ref<SubjectProfile | null>(null)
+const subjects = ref<{ code: string, name: string }[]>([])
+const stimuliById = ref<Record<string, StimulusResponse>>({})
 const loading = ref(false)
 const errorMessage = ref('')
 
 const expanded = ref<Record<string, boolean>>({})
-const editOpen = ref(false)
-const editing = ref<TaskPreview | null>(null)
 const search = ref('')
 const visibilitySaving = ref(false)
 const downloadingFiles = ref(false)
 
+// Конструктор: форма задания, удаление, перестановка, экспорт, предпросмотр.
+const taskFormOpen = ref(false)
+const editingTask = ref<TaskPreview | null>(null)
+const removeOpen = ref(false)
+const removeTarget = ref<TaskPreview | null>(null)
+const removing = ref(false)
+const reordering = ref(false)
+const exporting = ref(false)
+const previewOpen = ref(false)
+const previewAnswers = ref<Record<string, string>>({})
+
 /** Есть ли в варианте вложенные файлы (тогда доступно скачивание архивом). */
 const hasFiles = computed(
   () => (variant.value?.tasks ?? []).some(task => (task.files?.length ?? 0) > 0)
+)
+
+/** Может ли текущий пользователь менять вариант (автор или администратор). */
+const canManage = computed(
+  () => !!variant.value
+    && (isAdmin.value || (!!user.value && variant.value.author_id === user.value.id))
 )
 
 async function load() {
@@ -38,8 +58,49 @@ async function load() {
     variant.value = await api.get(variantId)
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить вариант')
+    variant.value = null
+    return
   } finally {
     loading.value = false
+  }
+  await Promise.all([loadProfile(), loadStimuli(), loadSubjects()])
+}
+
+/** Структура экзамена предмета для формы конструктора (backend, не дублируется). */
+async function loadProfile() {
+  const subject = variant.value?.subject
+  if (!subject) {
+    profile.value = null
+    return
+  }
+  try {
+    profile.value = await subjectsApi.profile(subject)
+  } catch {
+    profile.value = null
+  }
+}
+
+/** Общие условия предмета — для предпросмотра и связки с заданиями. */
+async function loadStimuli() {
+  const subject = variant.value?.subject
+  if (!subject) {
+    stimuliById.value = {}
+    return
+  }
+  try {
+    const list = await constructorApi.listStimuli(subject)
+    stimuliById.value = Object.fromEntries(list.map(item => [item.id, item]))
+  } catch {
+    stimuliById.value = {}
+  }
+}
+
+/** Справочник предметов для названий (не критичен для страницы). */
+async function loadSubjects() {
+  try {
+    subjects.value = await subjectsApi.list()
+  } catch {
+    subjects.value = []
   }
 }
 
@@ -59,16 +120,107 @@ function hasTableKey(task: TaskPreview): boolean {
   return answerTableConfig(task.number) !== null
 }
 
-function openEdit(task: TaskPreview) {
-  editing.value = task
-  editOpen.value = true
+function stimulusOf(task: TaskPreview): StimulusResponse | null {
+  return (task.stimulus_id && stimuliById.value[task.stimulus_id]) || null
 }
 
-/** Может ли текущий пользователь менять доступ варианта (автор или администратор). */
-const canManage = computed(
-  () => !!variant.value
-    && (isAdmin.value || (!!user.value && variant.value.author_id === user.value.id))
-)
+function openCreate() {
+  editingTask.value = null
+  taskFormOpen.value = true
+}
+
+function openEdit(task: TaskPreview) {
+  editingTask.value = task
+  taskFormOpen.value = true
+}
+
+/** Перестановка заданий: отправляем новый порядок в backend и обновляем список. */
+async function move(task: TaskPreview, delta: number) {
+  const current = variant.value
+  if (!current) {
+    return
+  }
+  const tasks = [...current.tasks]
+  const index = tasks.findIndex(item => item.task_id === task.task_id)
+  const target = index + delta
+  if (index < 0 || target < 0 || target >= tasks.length) {
+    return
+  }
+  reordering.value = true
+  const swapped = tasks[index]!
+  tasks[index] = tasks[target]!
+  tasks[target] = swapped
+  try {
+    await constructorApi.reorder(current.id, tasks.map(item => item.task_id))
+    variant.value = { ...current, tasks }
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось изменить порядок',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    reordering.value = false
+  }
+}
+
+function askRemove(task: TaskPreview) {
+  removeTarget.value = task
+  removeOpen.value = true
+}
+
+async function confirmRemove() {
+  const current = variant.value
+  const target = removeTarget.value
+  if (!current || !target) {
+    return
+  }
+  removing.value = true
+  try {
+    await constructorApi.removeTask(current.id, target.task_id)
+    const tasks = current.tasks.filter(item => item.task_id !== target.task_id)
+    variant.value = { ...current, tasks, tasks_count: tasks.length }
+    removeOpen.value = false
+    toast.add({ title: 'Задание убрано из варианта', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось убрать задание',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    removing.value = false
+  }
+}
+
+/** Выгрузка варианта в формате `kege-variant/1` (ТЗ, раздел 8). */
+async function exportJson() {
+  const current = variant.value
+  if (!current) {
+    return
+  }
+  exporting.value = true
+  try {
+    const doc = await constructorApi.exportVariant(current.id)
+    const blob = new Blob([JSON.stringify(doc, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${current.title || `variant-${current.id}`}.json`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось выгрузить вариант',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    exporting.value = false
+  }
+}
 
 async function toggleVisibility() {
   const current = variant.value
@@ -132,23 +284,8 @@ const filteredTasks = computed(() => {
   })
 })
 
-function onTaskSaved(task: TaskResponse) {
-  if (!variant.value) {
-    return
-  }
-  const index = variant.value.tasks.findIndex(item => item.task_id === task.id)
-  const current = variant.value.tasks[index]
-  if (current) {
-    variant.value.tasks[index] = {
-      ...current,
-      key: task.key,
-      text: task.text,
-      comment: task.comment,
-      solve_text: task.solve_text,
-      is_hidden: task.is_hidden
-    }
-  }
-  toast.add({ title: `Задача ${task.number} сохранена`, color: 'success' })
+async function onTaskSaved() {
+  await load()
 }
 </script>
 
@@ -168,7 +305,7 @@ function onTaskSaved(task: TaskResponse) {
             {{ variant ? variant.title : 'Вариант' }}
           </h1>
           <p class="text-sm text-muted">
-            Предпросмотр заданий, ответов и решений.
+            Предпросмотр, конструктор и правка заданий.
           </p>
         </div>
       </div>
@@ -209,6 +346,13 @@ function onTaskSaved(task: TaskResponse) {
             color="primary"
             variant="subtle"
             icon="i-lucide-hash"
+          />
+          <UBadge
+            v-if="variant.subject"
+            :label="subjects.find(item => item.code === variant?.subject)?.name ?? variant?.subject ?? ''"
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-book-marked"
           />
           <UBadge
             :label="`${variant.tasks_count} ${plural(variant.tasks_count, 'задание', 'задания', 'заданий')}`"
@@ -252,6 +396,46 @@ function onTaskSaved(task: TaskResponse) {
           />
         </div>
       </div>
+
+      <div
+        class="flex flex-wrap items-center gap-2"
+      >
+        <UButton
+          v-if="canManage"
+          label="Добавить задание"
+          icon="i-lucide-plus"
+          color="primary"
+          size="sm"
+          @click="openCreate"
+        />
+        <UButton
+          v-if="variant.tasks.length"
+          label="Предпросмотр ученика"
+          icon="i-lucide-eye"
+          color="neutral"
+          variant="subtle"
+          size="sm"
+          @click="previewOpen = true"
+        />
+        <UButton
+          v-if="canManage"
+          label="Экспорт JSON"
+          icon="i-lucide-file-json"
+          color="neutral"
+          variant="subtle"
+          size="sm"
+          :loading="exporting"
+          @click="exportJson"
+        />
+        <UBadge
+          v-if="canManage && profile"
+          :label="`${profile.name} · ${profile.tasks.length}`"
+          color="neutral"
+          variant="soft"
+          size="sm"
+        />
+      </div>
+
       <div class="space-y-3">
         <div
           v-for="task in filteredTasks"
@@ -273,6 +457,13 @@ function onTaskSaved(task: TaskResponse) {
               {{ htmlToPlainText(task.text) || 'Без условия' }}
             </span>
             <UBadge
+              v-if="task.answer_type && task.answer_type !== 'text'"
+              :label="task.answer_type"
+              color="neutral"
+              variant="subtle"
+              size="sm"
+            />
+            <UBadge
               v-if="task.is_hidden"
               label="скрыта"
               color="warning"
@@ -291,15 +482,20 @@ function onTaskSaved(task: TaskResponse) {
             v-if="expanded[task.task_id]"
             class="border-t border-default px-4 py-4 space-y-4"
           >
-            <!-- Содержимое приходит с kompege.ru: очищается и рендерит формулы -->
-            <!-- eslint-disable vue/no-v-html -->
             <div
-              class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-              v-html="renderTaskHtml(task.text)"
-            />
-            <!-- eslint-enable vue/no-v-html -->
+              v-if="stimulusOf(task)"
+              class="rounded-lg bg-elevated/60 px-3 py-2 text-sm text-toned"
+            >
+              <p class="text-xs font-medium text-muted uppercase tracking-wide mb-1">
+                Общее условие
+              </p>
+              <TaskHtml :html="stimulusOf(task)?.content" />
+            </div>
 
-            <!-- eslint-enable vue/no-v-html -->
+            <!-- Содержимое приходит с kompege.ru: очищается и рендерит формулы -->
+            <div class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1">
+              <TaskHtml :html="task.text" />
+            </div>
 
             <div class="space-y-2">
               <p class="text-xs font-medium text-muted uppercase tracking-wide">
@@ -364,12 +560,9 @@ function onTaskSaved(task: TaskResponse) {
               <p class="text-xs font-medium text-muted uppercase tracking-wide">
                 Решение
               </p>
-              <!-- eslint-disable vue/no-v-html -->
-              <div
-                class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2"
-                v-html="renderTaskHtml(task.solve_text)"
-              />
-              <!-- eslint-enable vue/no-v-html -->
+              <div class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2">
+                <TaskHtml :html="task.solve_text" />
+              </div>
             </div>
 
             <div
@@ -381,10 +574,38 @@ function onTaskSaved(task: TaskResponse) {
 
             <div
               v-if="canManage"
-              class="flex justify-end"
+              class="flex flex-wrap items-center justify-between gap-2"
             >
+              <div class="flex items-center gap-1">
+                <UButton
+                  icon="i-lucide-arrow-up"
+                  color="neutral"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Переместить выше"
+                  :disabled="reordering || filteredTasks.indexOf(task) === 0"
+                  @click="move(task, -1)"
+                />
+                <UButton
+                  icon="i-lucide-arrow-down"
+                  color="neutral"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Переместить ниже"
+                  :disabled="reordering || filteredTasks.indexOf(task) === filteredTasks.length - 1"
+                  @click="move(task, 1)"
+                />
+                <UButton
+                  icon="i-lucide-trash"
+                  color="error"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Убрать задание из варианта"
+                  @click="askRemove(task)"
+                />
+              </div>
               <UButton
-                label="Редактировать задачу"
+                label="Редактировать задание"
                 icon="i-lucide-pencil"
                 color="neutral"
                 variant="subtle"
@@ -410,10 +631,110 @@ function onTaskSaved(task: TaskResponse) {
       </div>
     </template>
 
-    <TaskEditModal
-      v-model:open="editOpen"
-      :task="editing"
+    <TaskFormModal
+      v-if="variant"
+      v-model:open="taskFormOpen"
+      :variant-id="variantId"
+      :subject="variant.subject ?? ''"
+      :profile="profile"
+      :task="editingTask"
       @saved="onTaskSaved"
     />
+
+    <!-- Предпросмотр глазами ученика: виджеты ответов, без сохранения. -->
+    <UModal
+      v-model:open="previewOpen"
+      title="Предпросмотр варианта"
+      description="Как вариант видит ученик. Ответы никуда не сохраняются."
+      :ui="{ content: 'sm:max-w-3xl' }"
+    >
+      <template #body>
+        <div class="space-y-6">
+          <div
+            v-for="task in variant?.tasks ?? []"
+            :key="task.task_id"
+            class="space-y-3 rounded-lg border border-default p-4"
+          >
+            <div class="flex items-center gap-2">
+              <UBadge
+                :label="String(task.number)"
+                color="primary"
+                variant="solid"
+                size="sm"
+              />
+              <UBadge
+                v-if="task.max_score"
+                :label="`${task.max_score} б.`"
+                color="neutral"
+                variant="subtle"
+                size="sm"
+              />
+              <UBadge
+                v-if="task.answer_type && task.answer_type !== 'text'"
+                :label="task.answer_type"
+                color="neutral"
+                variant="subtle"
+                size="sm"
+              />
+            </div>
+
+            <div
+              v-if="stimulusOf(task)"
+              class="rounded-lg bg-elevated/60 px-3 py-2 text-sm text-toned"
+            >
+              <TaskHtml :html="stimulusOf(task)?.content" />
+            </div>
+
+            <div class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1">
+              <TaskHtml :html="task.text" />
+            </div>
+
+            <AnswerWidget
+              :model-value="previewAnswers[task.task_id] ?? ''"
+              :answer-type="task.answer_type"
+              :spec="task.answer_spec"
+              @update:model-value="previewAnswers[task.task_id] = $event"
+            />
+          </div>
+
+          <p
+            v-if="!variant?.tasks?.length"
+            class="text-sm text-muted"
+          >
+            В варианте пока нет заданий.
+          </p>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal
+      v-model:open="removeOpen"
+      title="Убрать задание из варианта"
+    >
+      <template #body>
+        <p class="text-sm text-toned">
+          Задание «{{ removeTarget ? (htmlToPlainText(removeTarget.text) || keyPreview(removeTarget.key)) : '' }}»
+          будет убрано из этого варианта. Само задание останется в базе — его можно
+          добавить в другой вариант.
+        </p>
+      </template>
+      <template #footer>
+        <div class="flex w-full items-center justify-end gap-2">
+          <UButton
+            label="Отмена"
+            color="neutral"
+            variant="ghost"
+            @click="removeOpen = false"
+          />
+          <UButton
+            label="Убрать"
+            icon="i-lucide-trash"
+            color="error"
+            :loading="removing"
+            @click="confirmRemove"
+          />
+        </div>
+      </template>
+    </UModal>
   </div>
 </template>
