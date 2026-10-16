@@ -12,8 +12,10 @@ from app.models.models import (
     Assignment,
     Group,
     Role,
+    Subject,
     TestAttempt,
     User,
+    UserSubject,
     group_students,
     user_roles,
 )
@@ -24,14 +26,55 @@ from app.schemas.user import (
     CreatedUserResponse,
     StudentCredentials,
     StudentCredentialsList,
+    SubjectResponse,
     UserCreate,
     UserListResponse,
     UserResponse,
+    UserSubjectsResponse,
+    UserSubjectsUpdate,
     UserUpdate,
 )
 from app.api.deps import require_role
 
 router = APIRouter(prefix="/api/v1/users", tags=["Users"])
+
+
+async def _subjects_by_user(
+    session: AsyncSession, user_ids: list[uuid.UUID]
+) -> dict[uuid.UUID, list[str]]:
+    """Предметы пользователей: {user_id: [код, ...]} (для колонки «Предметы»)."""
+    if not user_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(UserSubject.user_id, UserSubject.subject_code)
+            .where(UserSubject.user_id.in_(user_ids))
+            .order_by(UserSubject.subject_code)
+        )
+    ).all()
+    result: dict[uuid.UUID, list[str]] = {}
+    for user_id, code in rows:
+        result.setdefault(user_id, []).append(code)
+    return result
+
+
+async def _validate_subject_codes(session: AsyncSession, codes: list[str]) -> list[str]:
+    """Проверяет существование кодов предметов; возвращает нормализованный список."""
+    unique = list(dict.fromkeys(codes))
+    if not unique:
+        return []
+    found = set(
+        (
+            await session.execute(select(Subject.code).where(Subject.code.in_(unique)))
+        ).scalars().all()
+    )
+    unknown = [code for code in unique if code not in found]
+    if unknown:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Неизвестные предметы: {', '.join(unknown)}",
+        )
+    return unique
 
 
 @router.get("/", response_model=UserListResponse)
@@ -74,7 +117,13 @@ async def list_users(
     result = await session.execute(stmt)
     users = result.scalars().all()
 
-    return UserListResponse(total=total, items=list(users))
+    subjects_map = await _subjects_by_user(session, [u.id for u in users])
+    items = [
+        UserResponse.model_validate(u).model_copy(update={"subjects": subjects_map.get(u.id, [])})
+        for u in users
+    ]
+
+    return UserListResponse(total=total, items=items)
 
 
 @router.get("/credentials", response_model=StudentCredentialsList)
@@ -225,6 +274,15 @@ async def create_user(
     if not role:
         raise HTTPException(status_code=400, detail=f"Роль '{user_in.role}' не найдена в системе")
 
+    # Предметы учителя проверяем заранее, до создания пользователя.
+    # Если не заданы — по умолчанию выдаём информатику (обратная совместимость).
+    subject_codes: list[str] = []
+    if user_in.role == "teacher":
+        if user_in.subjects is None:
+            subject_codes = ["informatics"]
+        else:
+            subject_codes = await _validate_subject_codes(session, user_in.subjects)
+
     # Создаём пользователя. Пароль возвращается в ответе один раз (в базе — только хеш);
     # must_change_password подсказывает ученику сменить выданный пароль.
     new_user = User(
@@ -237,6 +295,13 @@ async def create_user(
     new_user.roles.append(role)
 
     session.add(new_user)
+    await session.flush()  # получаем user.id
+
+    for code in subject_codes:
+        session.add(
+            UserSubject(user_id=new_user.id, subject_code=code, assigned_by=current_user.id)
+        )
+
     await session.commit()
 
     # Перезагружаем пользователя вместе с ролями, чтобы сериализация ответа
@@ -457,3 +522,70 @@ async def delete_user(
     await session.execute(delete(User).where(User.id == target.id))
     await session.commit()
     return {"message": "Пользователь удалён", "deleted": True, "is_active": False}
+
+
+# ------------------------------------------------------------- предметы учителя
+
+
+async def _load_teacher_or_404(
+    session: AsyncSession, user_id: uuid.UUID
+) -> User:
+    """Находит пользователя и проверяет, что он учитель (предметы — только учителям)."""
+    target = (
+        await session.execute(
+            select(User).options(selectinload(User.roles)).where(User.id == user_id)
+        )
+    ).scalar_one_or_none()
+    if not target:
+        raise HTTPException(status_code=404, detail="Пользователь не найден")
+    if not _is_staff(target):
+        raise HTTPException(status_code=400, detail="Предметы назначаются только учителям")
+    if _is_admin(target):
+        raise HTTPException(
+            status_code=400,
+            detail="Администратору доступны все предметы — назначать их не нужно",
+        )
+    return target
+
+
+@router.get("/{user_id}/subjects", response_model=UserSubjectsResponse)
+async def get_user_subjects(
+    user_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """Список предметов учителя (только администратор)."""
+    target = await _load_teacher_or_404(session, user_id)
+    codes = (
+        await session.execute(
+            select(UserSubject.subject_code)
+            .where(UserSubject.user_id == target.id)
+            .order_by(UserSubject.subject_code)
+        )
+    ).scalars().all()
+    return UserSubjectsResponse(user_id=target.id, subjects=list(codes))
+
+
+@router.put("/{user_id}/subjects", response_model=UserSubjectsResponse)
+async def set_user_subjects(
+    user_id: uuid.UUID,
+    payload: UserSubjectsUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("admin")),
+):
+    """Заменяет набор предметов учителя (только администратор).
+
+    Отзыв предмета не удаляет данные: варианты, назначения и попытки сохраняются,
+    но создавать новое по этому предмету учитель больше не сможет (ТЗ, раздел 4.4).
+    """
+    target = await _load_teacher_or_404(session, user_id)
+    codes = await _validate_subject_codes(session, payload.subjects)
+
+    await session.execute(delete(UserSubject).where(UserSubject.user_id == target.id))
+    for code in codes:
+        session.add(
+            UserSubject(user_id=target.id, subject_code=code, assigned_by=current_user.id)
+        )
+    await session.commit()
+
+    return UserSubjectsResponse(user_id=target.id, subjects=codes)

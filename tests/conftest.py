@@ -33,7 +33,7 @@ from app.main import app
 from app.core.database import AsyncSessionLocal, engine
 from app.core.login_throttle import ip_throttle, login_throttle
 from app.core.security import get_password_hash
-from app.models.models import Base, Role, User
+from app.models.models import Base, Role, Subject, User, UserSubject
 
 # На Windows asyncpg несовместим с ProactorEventLoop — переключаемся на Selector.
 import asyncio
@@ -43,6 +43,13 @@ if sys.platform == "win32":
 
 TEST_DB = os.environ["POSTGRES_DB"]
 ROLE_NAMES = ("admin", "teacher", "student")
+# Справочник предметов повторяет миграцию f2a3b4c5d6e7 (тестовая схема
+# создаётся через Base.metadata, а не alembic).
+SUBJECTS = (
+    ("informatics", "Информатика"),
+    ("history", "История"),
+    ("social_studies", "Обществознание"),
+)
 
 
 async def _ensure_test_db() -> None:
@@ -81,6 +88,8 @@ async def reset_db():
     async with AsyncSessionLocal() as session:
         for name in ROLE_NAMES:
             session.add(Role(name=name))
+        for code, name in SUBJECTS:
+            session.add(Subject(code=code, name=name, is_active=True))
         await session.commit()
 
     yield
@@ -117,6 +126,11 @@ async def make_user():
             user = User(username=username, password_hash=get_password_hash(password), is_active=True)
             user.roles.append(role)
             session.add(user)
+            await session.flush()
+            # Как и миграция, всем учителям выдаём информатику — обратная
+            # совместимость существующих сценариев импорта и назначений.
+            if role_name == "teacher":
+                session.add(UserSubject(user_id=user.id, subject_code="informatics"))
             await session.commit()
         return username, password
     return _make

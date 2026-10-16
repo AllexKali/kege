@@ -9,7 +9,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.api.access import can_access_student, is_admin
 from app.api.deps import get_current_user, require_role
-from app.core.grading import task_max_points
+from app.core.grading import task_max_points_for
 from app.models.models import (
     Assignment,
     Group,
@@ -42,7 +42,7 @@ async def _load_tasks_meta(
         {
             "order": order,
             "number": task.number,
-            "max_points": task_max_points(task.number, task.key),
+            "max_points": task_max_points_for(task.number, task.key, task.max_score),
         }
         for task, order in task_rows
     ]

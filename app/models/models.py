@@ -8,7 +8,7 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import UUID, JSONB
 
 
 class Base(DeclarativeBase):
@@ -61,6 +61,52 @@ class User(Base):
 
 
 # ----------------------------------------------------------------------
+# 1b. ПРЕДМЕТЫ И ПРЕДМЕТЫ УЧИТЕЛЯ
+#
+# Профили предметов (структура экзамена, стратегии проверки) живут в коде
+# (app/subjects/). В БД — только справочник subjects и назначение предметов
+# учителям (user_subjects). Администратору доступны все предметы без записей
+# в user_subjects.
+# ----------------------------------------------------------------------
+
+class Subject(Base):
+    """Справочник предметов (код, название, признак активности)."""
+
+    __tablename__ = "subjects"
+
+    code: Mapped[str] = mapped_column(String(50), primary_key=True)  # 'informatics' / 'history' / ...
+    name: Mapped[str] = mapped_column(String(100), nullable=False)   # 'Информатика', 'История', ...
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+
+
+class UserSubject(Base):
+    """Предмет, назначенный учителю администратором.
+
+    Ученикам предметы не назначаются — их доступ определяется назначениями
+    вариантов. Отзыв предмета (удаление записи) не удаляет данные: варианты,
+    назначения и попытки сохраняются, но создавать новое по предмету нельзя.
+    """
+
+    __tablename__ = "user_subjects"
+    __table_args__ = (
+        UniqueConstraint("user_id", "subject_code", name="uq_user_subjects_user_subject"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    subject_code: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="CASCADE"), nullable=False, index=True
+    )
+    # Кто назначил предмет (администратор).
+    assigned_by: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    assigned_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+# ----------------------------------------------------------------------
 # 2. УЧЕБНЫЕ ГРУППЫ
 # ----------------------------------------------------------------------
 
@@ -95,12 +141,14 @@ class Task(Base):
     # Задачи 19, 20, 21 в КИМ идут под одним taskId, но имеют разные условия и
     # ответы (ответы 20 и 21 лежат в subTask задачи 19). Поэтому taskId в отрыве
     # от номера НЕ уникален — уникальна пара (taskId, номер КЕГЭ).
+    # Для заданий, созданных вручную (конструктор), external_task_id пуст —
+    # NULL-значения в уникальном ограничении Postgres не конфликтуют.
     __table_args__ = (
         UniqueConstraint("external_task_id", "number", name="uq_tasks_external_task_id_number"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    external_task_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)       # taskId из JSON
+    external_task_id: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)  # taskId из JSON (kompege); None для ручных заданий
     number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)                 # Номер КЕГЭ (1-27)
     text: Mapped[str] = mapped_column(Text, nullable=False)                                   # HTML условие
     key: Mapped[str] = mapped_column(String(255), nullable=False)                            # Правильный ответ
@@ -109,6 +157,31 @@ class Task(Base):
     solve_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)                   # Авторское решение
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    # --- Предметная модель (мультисубъектная платформа, ТЗ разделы 4, 5, 13) ---
+    # Предмет копируется из варианта при добавлении задания; на уровне API
+    # проверяется совпадение с предметом варианта (422 при нарушении).
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="RESTRICT"),
+        default="informatics", server_default="informatics", nullable=False, index=True,
+    )
+    # Номер задания в экзамене по профилю предмета (для информатики совпадает с number).
+    exam_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    # Часть экзамена: 1 — краткий ответ (авто), 2 — развёрнутый (ручная проверка).
+    part: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    # Максимум первичных баллов за задание. None — не задан явно (легаси-путь).
+    max_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Тип ответа из реестра виджетов: text / table / matching / gap_table /
+    # sequence_order / multi_select / short_text / extended.
+    answer_type: Mapped[str] = mapped_column(
+        String(32), default="text", server_default="text", nullable=False
+    )
+    # Параметры ответа (JSONB): rows/options/key и т.п. — см. ТЗ, раздел 5.1.
+    answer_spec: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Конфигурация проверки (JSONB): {"strategy": "positional", "errors_to_score": {...}}.
+    # Стратегия выбирается по имени из реестра grading.py; без конфигурации
+    # действует легаси-путь проверки информатики.
+    scoring_config: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     files: Mapped[List["TaskFile"]] = relationship("TaskFile", back_populates="task", cascade="all, delete-orphan")
 
@@ -146,6 +219,26 @@ class TestTemplate(Base):
     author_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    # --- Предметная модель (ТЗ, раздел 4) ---
+    # Предмет задаётся при создании и дальше не меняется (PATCH с другим
+    # значением даёт 422). Задания можно добавлять только в вариант своего
+    # предмета — проверка на уровне API, предмет задания копируется из варианта.
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="RESTRICT"),
+        default="informatics", server_default="informatics", nullable=False, index=True,
+    )
+    # 'exam' — полный вариант по профилю; 'topic' — тематическая подборка
+    # (допускается любое подмножество номеров, в том числе повторы номеров).
+    kind: Mapped[str] = mapped_column(
+        String(16), default="exam", server_default="exam", nullable=False
+    )
+    # Год экзамена (для шкалы перевода баллов).
+    year: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Источник: kompege / manual / json_import.
+    source: Mapped[str] = mapped_column(
+        String(16), default="kompege", server_default="kompege", nullable=False
+    )
 
 
 # ----------------------------------------------------------------------
@@ -196,6 +289,10 @@ class StudentAnswer(Base):
     status: Mapped[str] = mapped_column(String(16), default="incorrect", server_default="incorrect", nullable=False)
     # Начисленные баллы (0/1/2) — учитывают частичные ответы
     points: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    # Структурированный ответ (JSONB) для сложных типов (Часть 2, matching,
+    # multi_select и др.). ``user_answer`` остаётся текстовым представлением
+    # для обратной совместимости и кратких ответов.
+    payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     answered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     attempt: Mapped[TestAttempt] = relationship(TestAttempt, back_populates="answers")

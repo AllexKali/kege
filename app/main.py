@@ -13,6 +13,7 @@ from app.api.assignments import router as assignments_router
 from app.api.attempts import router as attempts_router
 from app.api.analytics import router as analytics_router
 from app.api.tasks import router as tasks_router
+from app.api.subjects import router as subjects_router
 
 
 def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
@@ -49,6 +50,7 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
     app.include_router(attempts_router)
     app.include_router(analytics_router)
     app.include_router(tasks_router)
+    app.include_router(subjects_router)
 
     @app.get("/")
     async def root():

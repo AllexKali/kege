@@ -27,6 +27,32 @@ class UserCreate(BaseModel):
     role: str = Field(default="student", description="Начальная роль: 'student' или 'teacher'")
     generate_password: bool = Field(False, description="Сгенерировать пароль автоматически")
     password_policy: Optional[PasswordPolicy] = Field(None, description="Критерии генерации пароля")
+    subjects: Optional[list[str]] = Field(
+        None,
+        description=(
+            "Коды предметов учителя (только для роли 'teacher'). Если не заданы — "
+            "назначается информатика (обратная совместимость). Пустой список — без предметов."
+        ),
+    )
+
+
+class SubjectResponse(BaseModel):
+    """Предмет в справочнике (код и человекочитаемое название)."""
+
+    code: str
+    name: str
+    is_active: bool = True
+
+
+class UserSubjectsUpdate(BaseModel):
+    """Полный список предметов учителя (замена, не дополнение)."""
+
+    subjects: list[str] = Field(default_factory=list, description="Коды предметов учителя")
+
+
+class UserSubjectsResponse(BaseModel):
+    user_id: uuid.UUID
+    subjects: list[str] = Field(default_factory=list)
 
 
 class BulkStudent(BaseModel):
@@ -116,6 +142,7 @@ class UserResponse(BaseModel):
     must_change_password: bool = False
     created_at: datetime
     roles: list[RoleResponse] = []
+    subjects: list[str] = Field(default_factory=list, description="Предметы учителя")
 
     class Config:
         from_attributes = True

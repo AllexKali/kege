@@ -9,6 +9,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
 from app.api.deps import get_current_user, require_role
+from app.api.access import has_subject, teacher_subject_codes
 from app.models.models import Assignment, Group, TestTemplate, User, group_students
 from pydantic import BaseModel, Field, model_validator
 
@@ -147,6 +148,20 @@ async def create_assignment(
         raise HTTPException(
             status_code=403,
             detail="Вариант недоступен: он личный и принадлежит другому учителю",
+        )
+
+    # Предметная изоляция: назначать вариант можно только по предмету, к которому
+    # у учителя есть доступ (администратору — всегда). (ТЗ, раздел 4.4)
+    if not await has_subject(session, current_user, template.subject):
+        codes = await teacher_subject_codes(session, current_user)
+        if not codes:
+            raise HTTPException(
+                status_code=403,
+                detail="Нет доступных предметов. Обратитесь к администратору",
+            )
+        raise HTTPException(
+            status_code=403,
+            detail="Нет доступа к предмету варианта",
         )
 
     # 2. Проверяем цель назначения: группа или ученик

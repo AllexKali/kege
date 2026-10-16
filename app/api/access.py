@@ -17,12 +17,47 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import Group, User, group_students
+from app.models.models import Group, Subject, User, UserSubject, group_students
 
 
 def is_admin(user: User) -> bool:
     """Есть ли у пользователя роль администратора."""
     return "admin" in [role.name for role in user.roles]
+
+
+async def teacher_subject_codes(session: AsyncSession, user: User) -> set[str]:
+    """Коды предметов, назначенных пользователю.
+
+    Администратору доступны все активные предметы. Учителю — только назначенные
+    через ``user_subjects`` (даже если они деактивированы, чтобы можно было
+    доработать существующие варианты; фильтрация по ``is_active`` — для новых).
+    """
+    if is_admin(user):
+        rows = await session.execute(select(Subject.code).where(Subject.is_active.is_(True)))
+        return set(rows.scalars().all())
+
+    rows = await session.execute(
+        select(UserSubject.subject_code).where(UserSubject.user_id == user.id)
+    )
+    return set(rows.scalars().all())
+
+
+async def has_subject(session: AsyncSession, user: User, code: str) -> bool:
+    """Доступен ли пользователю предмет ``code``.
+
+    Администратору — любой существующий предмет; учителю — назначенный.
+    """
+    if is_admin(user):
+        return True
+    if not code:
+        return False
+    found = await session.scalar(
+        select(UserSubject.id).where(
+            UserSubject.user_id == user.id,
+            UserSubject.subject_code == code,
+        )
+    )
+    return found is not None
 
 
 async def can_access_student(

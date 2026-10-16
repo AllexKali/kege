@@ -6,6 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import Task, TaskFile, TestTemplate, TestTemplateTask
+from app.core.grading import task_max_points
 
 logger = logging.getLogger(__name__)
 
@@ -15,6 +16,21 @@ KOMPEGE_API_URL = "https://kompege.ru/api/v1/variant/kim/{kim_number}"
 class KEGEImportError(Exception):
     """Кастомное исключение для ошибок импорта КИМ"""
     pass
+
+
+def _informatics_task_fields(number, key) -> dict:
+    """Предметные поля задания информатики по текущей логике проверки.
+
+    Используется и при импорте, и в миграции бэкфилла: тип ответа «таблица» —
+    задания 25–27, максимум баллов — 2 для заданий 26/27 с ответом из двух частей.
+    """
+    return {
+        "subject": "informatics",
+        "exam_number": number,
+        "part": 1,
+        "answer_type": "table" if number in (25, 26, 27) else "text",
+        "max_score": task_max_points(number, key),
+    }
 
 
 async def fetch_kim_variant(kim_number: int) -> Dict[str, Any]:
@@ -195,7 +211,10 @@ async def import_kim_to_db(
             external_kim=kim_number,
             title=explicit_title or description or auto_title,
             author_id=author_id,
-            is_public=is_public
+            is_public=is_public,
+            subject="informatics",
+            kind="exam",
+            source="kompege",
         )
         session.add(new_template)
         await session.flush()  # Получаем сгенерированный new_template.id до коммита
@@ -223,7 +242,8 @@ async def import_kim_to_db(
                 text=task_data.get("text", ""),
                 key=str(task_data.get("key") or ""),
                 comment=task_data.get("comment"),
-                solve_text=task_data.get("solution")
+                solve_text=task_data.get("solution"),
+                **_informatics_task_fields(task_number, task_data.get("key")),
             )
             session.add(task)
             await session.flush()  # Получаем task.id (UUID)
@@ -235,6 +255,9 @@ async def import_kim_to_db(
                 task.comment = task_data.get("comment")
             if task_data.get("solution"):
                 task.solve_text = task_data.get("solution")
+            # Предметные поля держим в актуальном состоянии (легаси-логика информатики).
+            for field, value in _informatics_task_fields(task_number, task.key).items():
+                setattr(task, field, value)
 
         # Сохраняем прикрепленные файлы к задаче
         files_data = task_data.get("files", [])

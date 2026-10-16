@@ -11,6 +11,8 @@ from pydantic import BaseModel, Field
 from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.deps import require_role
+from app.api.access import has_subject, teacher_subject_codes
+from app.core.grading import task_max_points
 from app.models.models import (
     Assignment,
     Task,
@@ -45,6 +47,10 @@ class VariantResponse(BaseModel):
     author_username: Optional[str] = None
     tasks_count: int
     created_at: Optional[object] = None
+    subject: str = "informatics"
+    kind: str = "exam"
+    year: Optional[int] = None
+    source: str = "kompege"
 
     class Config:
         from_attributes = True
@@ -103,6 +109,17 @@ async def import_variant(
     """
     if kim_number <= 0:
         raise HTTPException(status_code=400, detail="Номер варианта должен быть положительным числом")
+
+    # Предметная изоляция: импорт с kompege.ru всегда даёт информатику, поэтому
+    # учителю нужен доступ именно к этому предмету (администратору — всегда).
+    if not await has_subject(session, current_user, "informatics"):
+        codes = await teacher_subject_codes(session, current_user)
+        if not codes:
+            raise HTTPException(
+                status_code=403,
+                detail="Нет доступных предметов. Обратитесь к администратору",
+            )
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету «Информатика»")
 
     # Проверяем, был ли вариант импортирован ранее (для корректного флага already_existed)
     existing_stmt = select(TestTemplate).where(TestTemplate.external_kim == kim_number)
@@ -170,24 +187,36 @@ async def list_variants(
         pattern="^(shared|personal)$",
         description="shared — только общие, personal — только личные; без параметра — все доступные",
     ),
+    subject: Optional[str] = Query(
+        None, description="Фильтр по коду предмета (например, history)"
+    ),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
     """
     Список доступных вариантов (шаблонов тестов) с числом заданий.
 
-    Учитель видит общие варианты (`is_public`) и свои личные; супер-администратор — все.
+    Учитель видит общие варианты (`is_public`) и свои личные — только по своим
+    предметам; супер-администратор — все. Общий вариант по чужому предмету
+    учителю не показывается (ТЗ, раздел 4.4).
     `?scope=shared` — только общие, `?scope=personal` — только личные (не общие).
+    `?subject=history` — только выбранный предмет.
     """
     conditions = []
     if not _is_admin(current_user):
+        codes = await teacher_subject_codes(session, current_user)
+        if not codes:
+            return []
         conditions.append(
             or_(TestTemplate.is_public.is_(True), TestTemplate.author_id == current_user.id)
         )
+        conditions.append(TestTemplate.subject.in_(codes))
     if scope == "shared":
         conditions.append(TestTemplate.is_public.is_(True))
     elif scope == "personal":
         conditions.append(TestTemplate.is_public.is_(False))
+    if subject:
+        conditions.append(TestTemplate.subject == subject)
 
     stmt = select(TestTemplate)
     if conditions:
@@ -216,6 +245,10 @@ async def list_variants(
                 author_username=author_names.get(t.author_id) if t.author_id else None,
                 tasks_count=await _count_tasks(session, t.id),
                 created_at=t.created_at,
+                subject=t.subject,
+                kind=t.kind,
+                year=t.year,
+                source=t.source,
             )
         )
     return result
@@ -242,6 +275,9 @@ class TaskPreview(BaseModel):
     comment: Optional[str] = None
     solve_text: Optional[str] = None
     is_hidden: bool = False
+    part: int = 1
+    max_score: Optional[float] = None
+    answer_type: str = "text"
     files: List[TaskFilePreview] = []
 
 
@@ -253,6 +289,10 @@ class VariantDetailResponse(BaseModel):
     author_id: Optional[uuid.UUID]
     author_username: Optional[str] = None
     tasks_count: int
+    subject: str = "informatics"
+    kind: str = "exam"
+    year: Optional[int] = None
+    source: str = "kompege"
     tasks: List[TaskPreview]
 
 
@@ -293,6 +333,9 @@ async def get_variant_details(
             comment=task.comment,
             solve_text=task.solve_text,
             is_hidden=task.is_hidden,
+            part=task.part,
+            max_score=task.max_score,
+            answer_type=task.answer_type,
             files=[TaskFilePreview.model_validate(f) for f in task.files],
         )
         for task, order in rows
@@ -308,6 +351,10 @@ async def get_variant_details(
             await session.execute(select(User.username).where(User.id == template.author_id))
         ).scalar_one_or_none() if template.author_id else None,
         tasks_count=len(tasks),
+        subject=template.subject,
+        kind=template.kind,
+        year=template.year,
+        source=template.source,
         tasks=tasks,
     )
 
@@ -316,6 +363,9 @@ class VariantUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=255, description="Новое название варианта")
     is_public: Optional[bool] = Field(
         None, description="Общий доступ: True — виден всем учителям, False — только автору"
+    )
+    subject: Optional[str] = Field(
+        None, description="Предмет варианта. Менять нельзя: PATCH с другим значением возвращает 422"
     )
 
 
@@ -326,7 +376,11 @@ async def update_variant(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Переименование и/или смена доступа варианта. Менять может автор или супер-администратор."""
+    """Переименование и/или смена доступа варианта. Менять может автор или супер-администратор.
+
+    Предмет варианта неизменяем: попытка передать другое значение даёт 422
+    (ТЗ, раздел 4.2). То же значение допускается (идемпотентный no-op).
+    """
     template = (
         await session.execute(select(TestTemplate).where(TestTemplate.id == variant_id))
     ).scalar_one_or_none()
@@ -336,7 +390,13 @@ async def update_variant(
     if not _is_admin(current_user) and template.author_id != current_user.id:
         raise HTTPException(status_code=403, detail="Изменять чужие варианты может только супер-администратор")
 
-    if payload.title is None and payload.is_public is None:
+    if payload.subject is not None and payload.subject != template.subject:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Предмет варианта нельзя изменить",
+        )
+
+    if payload.title is None and payload.is_public is None and payload.subject is None:
         raise HTTPException(status_code=400, detail="Укажите название и/или доступ")
 
     if payload.title is not None:
@@ -362,6 +422,10 @@ async def update_variant(
         ).scalar_one_or_none() if template.author_id else None,
         tasks_count=await _count_tasks(session, template.id),
         created_at=template.created_at,
+        subject=template.subject,
+        kind=template.kind,
+        year=template.year,
+        source=template.source,
     )
 
 
@@ -428,13 +492,18 @@ class TaskUpdate(BaseModel):
 
 class TaskResponse(BaseModel):
     id: uuid.UUID
-    external_task_id: int
+    external_task_id: Optional[int] = None
     number: int
     text: str
     key: str
     comment: Optional[str] = None
     solve_text: Optional[str] = None
     is_hidden: bool = False
+    subject: str = "informatics"
+    exam_number: Optional[int] = None
+    part: int = 1
+    max_score: Optional[float] = None
+    answer_type: str = "text"
 
     class Config:
         from_attributes = True
@@ -456,6 +525,11 @@ async def update_task(
 
     if data.key is not None:
         task.key = data.key
+        # Для информатики максимум баллов зависит от ключа (задания 26/27 с
+        # ответом из двух частей весят 2 балла). Если у задания нет собственной
+        # стратегии проверки — пересчитываем максимум вслед за ключом.
+        if task.subject == "informatics" and task.scoring_config is None:
+            task.max_score = task_max_points(task.number, task.key)
     if data.text is not None:
         task.text = data.text
     if data.comment is not None:

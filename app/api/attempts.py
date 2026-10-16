@@ -11,7 +11,11 @@ from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.access import can_access_student
 from app.api.deps import get_current_user
-from app.core.grading import grade_answer, task_max_points
+from app.core.grading import (
+    STATUS_PENDING_REVIEW,
+    grade_task_answer,
+    task_max_points_for,
+)
 from app.models.models import (
     Assignment,
     StudentAnswer,
@@ -82,6 +86,16 @@ async def _attempt_score(session: AsyncSession, attempt_id: uuid.UUID) -> float:
     return float(total)
 
 
+def _task_max_points(task: Task) -> float:
+    """Максимум баллов задания: явный ``max_score`` или легаси-логика."""
+    return task_max_points_for(task.number, task.key, task.max_score)
+
+
+def _is_manual_review(task: Task) -> bool:
+    """Задание с развёрнутым ответом — проверяется учителем вручную."""
+    return task.part == 2 or task.answer_type == "extended"
+
+
 async def _template_max_score(session: AsyncSession, template_id: int) -> float:
     """Максимальный балл за вариант (учитывает каждую позицию, включая повторы)."""
     rows = (
@@ -91,18 +105,34 @@ async def _template_max_score(session: AsyncSession, template_id: int) -> float:
             .where(TestTemplateTask.test_template_id == template_id)
         )
     ).scalars().all()
-    return float(sum(task_max_points(task.number, task.key) for task in rows))
+    return float(sum(_task_max_points(task) for task in rows))
 
 
 def _apply_answer(answer: StudentAnswer, task: Task, user_answer: str) -> tuple[str, float]:
-    """Проверяет ответ и записывает результат в строку StudentAnswer."""
-    status, points = grade_answer(task.number, task.key, user_answer)
+    """Проверяет ответ и записывает результат в строку StudentAnswer.
+
+    Развёрнутые ответы (Часть 2) автоматически не оцениваются — им ставится
+    статус ``pending_review`` (ТЗ, раздел 6.2). Остальные проверяются по
+    конфигурации задания, а без неё — легаси-логикой информатики.
+    """
     answer.user_answer = user_answer
-    answer.is_correct = status == "correct"
-    answer.status = status
-    answer.points = points
+    if _is_manual_review(task):
+        answer.is_correct = False
+        answer.status = STATUS_PENDING_REVIEW
+        answer.points = 0.0
+    else:
+        status, points = grade_task_answer(
+            task.number,
+            task.key,
+            user_answer,
+            max_score=task.max_score,
+            scoring_config=task.scoring_config,
+        )
+        answer.is_correct = status == "correct"
+        answer.status = status
+        answer.points = points
     answer.answered_at = datetime.utcnow()
-    return status, points
+    return answer.status, answer.points
 
 
 # --- Эндпоинты ---
@@ -318,7 +348,7 @@ async def submit_test_attempt(
     await session.refresh(attempt)
 
     statuses = [row.status for row in answers_by_task.values()]
-    max_score = sum(task_max_points(task.number, task.key) for task in tasks.values())
+    max_score = sum(_task_max_points(task) for task in tasks.values())
 
     log_event(
         "attempt_submitted",
@@ -489,7 +519,7 @@ async def check_task_answer(
         "status": status,
         "is_correct": status == "correct",
         "points": points,
-        "max_points": task_max_points(task.number, task.key),
+        "max_points": _task_max_points(task),
         "correct_key": task.key if assignment.show_answers else None,
         "attempt_score": attempt.score,
     }
@@ -586,7 +616,7 @@ class AttemptTaskDetail(BaseModel):
     is_correct: Optional[bool] = None
     status: Optional[str] = None
     points: Optional[float] = None
-    max_points: int = 1
+    max_points: float = 1
     files: List[AttemptFile] = []
 
 
@@ -665,14 +695,14 @@ async def get_attempt_details(
                 is_correct=ans.is_correct if ans else None,
                 status=ans.status if ans else None,
                 points=ans.points if ans else None,
-                max_points=task_max_points(task.number, task.key),
+                max_points=_task_max_points(task),
                 files=[AttemptFile.model_validate(f) for f in task.files],
             )
         )
 
     correct_answers = sum(1 for a in answer_rows if a.is_correct)
     partial_answers = sum(1 for a in answer_rows if a.status == "partial")
-    max_score = sum(task_max_points(task.number, task.key) for task, _ in rows)
+    max_score = sum(_task_max_points(task) for task, _ in rows)
 
     return {
         "attempt_id": attempt.id,
