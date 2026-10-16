@@ -31,6 +31,7 @@ const editingTask = ref<TaskPreview | null>(null)
 const removeOpen = ref(false)
 const removeTarget = ref<TaskPreview | null>(null)
 const removing = ref(false)
+const duplicatingTask = ref<string | null>(null)
 const reordering = ref(false)
 const exporting = ref(false)
 const previewOpen = ref(false)
@@ -286,6 +287,28 @@ const filteredTasks = computed(() => {
 
 async function onTaskSaved() {
   await load()
+}
+
+/** Продублировать задание в варианте (копия появляется в конце). */
+async function duplicateTask(task: TaskPreview) {
+  const current = variant.value
+  if (!current) {
+    return
+  }
+  duplicatingTask.value = task.task_id
+  try {
+    await constructorApi.duplicateTask(current.id, task.task_id)
+    await load()
+    toast.add({ title: 'Задание продублировано', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось продублировать задание',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    duplicatingTask.value = null
+  }
 }
 </script>
 
@@ -594,6 +617,15 @@ async function onTaskSaved() {
                   aria-label="Переместить ниже"
                   :disabled="reordering || filteredTasks.indexOf(task) === filteredTasks.length - 1"
                   @click="move(task, 1)"
+                />
+                <UButton
+                  icon="i-lucide-copy"
+                  color="neutral"
+                  variant="ghost"
+                  size="sm"
+                  aria-label="Дублировать задание"
+                  :loading="duplicatingTask === task.task_id"
+                  @click="duplicateTask(task)"
                 />
                 <UButton
                   icon="i-lucide-trash"

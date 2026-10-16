@@ -6,6 +6,7 @@ import { sortableHeader } from '~/utils/table'
 definePageMeta({ title: 'Варианты (КИМ)', roles: ['teacher', 'admin'] })
 
 const api = useVariantsApi()
+const constructorApi = useConstructorApi()
 const subjectsApi = useSubjectsApi()
 const router = useRouter()
 const toast = useToast()
@@ -27,6 +28,7 @@ const confirmOpen = ref(false)
 const forceMode = ref(false)
 const conflictMessage = ref('')
 const deleting = ref(false)
+const duplicating = ref(false)
 const selected = ref<VariantResponse | null>(null)
 
 const renameOpen = ref(false)
@@ -172,6 +174,28 @@ function openAssign(variant: VariantResponse) {
   assignOpen.value = true
 }
 
+/** Дублировать вариант вместе с заданиями (ТЗ, раздел 8). */
+async function duplicateVariant(variant: VariantResponse) {
+  duplicating.value = true
+  try {
+    const copy = await constructorApi.duplicateVariant(variant.id)
+    toast.add({
+      title: 'Вариант продублирован',
+      description: copy.title,
+      color: 'success'
+    })
+    await load()
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось продублировать вариант',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    duplicating.value = false
+  }
+}
+
 async function confirmRename() {
   const target = renameTarget.value
   const title = renameValue.value.trim()
@@ -264,6 +288,12 @@ function menuItems(variant: VariantResponse): DropdownMenuItem[][] {
       label: 'Назначить',
       icon: 'i-lucide-send',
       onSelect: () => openAssign(variant)
+    },
+    {
+      label: 'Дублировать',
+      icon: 'i-lucide-copy',
+      disabled: duplicating.value,
+      onSelect: () => duplicateVariant(variant)
     }
   ]
 

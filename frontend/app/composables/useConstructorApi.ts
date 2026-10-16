@@ -47,6 +47,19 @@ export function useConstructorApi() {
     exportVariant: (variantId: number) =>
       request<Record<string, unknown>>(`/api/v1/tasks/variants/${variantId}/export`),
 
+    /** Дублировать вариант вместе с заданиями (ТЗ, раздел 8). */
+    duplicateVariant: (variantId: number, body?: { title?: string, is_public?: boolean }) =>
+      request<VariantResponse>(`/api/v1/tasks/variants/${variantId}/duplicate`, {
+        method: 'POST',
+        body: body ?? {}
+      }),
+
+    /** Дублировать задание внутри варианта (копия добавляется в конец). */
+    duplicateTask: (variantId: number, taskId: string) =>
+      request<TaskResponse>(`/api/v1/tasks/variants/${variantId}/tasks/${taskId}/duplicate`, {
+        method: 'POST'
+      }),
+
     /** Импортировать вариант из документа `kege-variant/1`. */
     importVariant: (document: Record<string, unknown>, subject?: string) =>
       request<ImportVariantJsonResponse>('/api/v1/tasks/variants/import-json', {
