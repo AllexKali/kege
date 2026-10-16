@@ -100,6 +100,8 @@ error …) — общие панели фильтруются по ним. Ни�
 | `task_created` | info | задание добавлено в вариант |
 | `variant_imported_json` | info | вариант импортирован из JSON (`kege-variant/1`) |
 | `variant_import_failed` | warning | импорт варианта из JSON не удался |
+| `variant_duplicated` | info | вариант продублирован вместе с заданиями |
+| `task_duplicated` | info | задание продублировано внутри варианта |
 | `stimulus_created` | info | создано общее условие (stimulus) |
 | `stimulus_deleted` | info | удалено общее условие |
 | `media_uploaded` | info | медиафайл загружен в собственное хранилище |
@@ -124,7 +126,7 @@ error …) — общие панели фильтруются по ним. Ни�
 {service="backend"} | json | event=~"kim_imported|kim_import_failed"
 
 # конструктор и медиа (Этапы 1–2)
-{service="backend"} | json | event=~"variant_created|task_created|variant_imported_json|variant_import_failed"
+{service="backend"} | json | event=~"variant_created|task_created|variant_imported_json|variant_import_failed|variant_duplicated|task_duplicated"
 {service="backend"} | json | event=~"media_uploaded|media_rejected"
 
 # сколько было сдач попыток (график по времени)

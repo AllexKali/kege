@@ -720,3 +720,131 @@ async def test_task_stimulus_visible_to_student_with_attempt(
     assert detail_task["answer_type"] == "matching"
     assert detail_task["answer_spec"]["key"] == "23"
     assert detail_task["stimulus"]["id"] == stimulus_id
+
+
+# ---------------------------------------------------- дублирование (ТЗ, раздел 8)
+
+
+async def _add_matching(client, headers, variant_id, key="23") -> str:
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks",
+        json={
+            "exam_number": 1,
+            "answer_type": "matching",
+            "text": "t",
+            "key": key,
+            "answer_spec": MATCHING_SPEC,
+        },
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
+
+
+async def test_duplicate_variant_makes_independent_copy(client, admin_headers):
+    variant_id = await _new_variant(client, admin_headers, title="Оригинал")
+    await _add_matching(client, admin_headers, variant_id)
+    await _add_matching(client, admin_headers, variant_id, key="31")
+
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/duplicate",
+        json={"title": "Копия"},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    copy = resp.json()
+    assert copy["id"] != variant_id
+    assert copy["title"] == "Копия"
+    assert copy["subject"] == "history"
+    assert copy["tasks_count"] == 2
+
+    # У копии свои задания: правка оригинала её не затрагивает.
+    detail = await client.get(f"/api/v1/tasks/variants/{copy['id']}", headers=admin_headers)
+    copy_task_ids = [t["task_id"] for t in detail.json()["tasks"]]
+    original = await client.get(f"/api/v1/tasks/variants/{variant_id}", headers=admin_headers)
+    original_task_ids = [t["task_id"] for t in original.json()["tasks"]]
+    assert set(copy_task_ids).isdisjoint(original_task_ids)
+
+    # Порядок сохранён.
+    assert [t["key"] for t in detail.json()["tasks"]] == ["23", "31"]
+
+
+async def test_duplicate_variant_default_title_and_public(client, admin_headers):
+    variant_id = await _new_variant(client, admin_headers, title="Демо", is_public=True)
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/duplicate",
+        headers=admin_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["title"] == "Демо (копия)"
+    assert resp.json()["is_public"] is True
+
+
+async def test_duplicate_variant_denied_without_subject_access(
+    client, admin_headers, teacher_headers
+):
+    # Вариант истории, а учитель по умолчанию только с информатикой.
+    variant_id = await _new_variant(client, admin_headers, subject="history", title="Чужая история")
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/duplicate",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 403
+
+
+async def test_duplicate_variant_allows_copying_public_foreign_variant(
+    client, admin_headers, teacher_headers
+):
+    """Общий вариант своего предмета можно скопировать себе (ТЗ, раздел 4.4)."""
+    await _grant(client, admin_headers, "teacher", ["history"])
+    variant_id = await _new_variant(client, admin_headers, title="Общий", is_public=True)
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/duplicate",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["id"] != variant_id
+
+
+async def test_duplicate_task_appends_copy(client, admin_headers):
+    variant_id = await _new_variant(client, admin_headers)
+    task_id = await _add_matching(client, admin_headers, variant_id, key="23")
+
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks/{task_id}/duplicate",
+        headers=admin_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    clone = resp.json()
+    assert clone["id"] != task_id
+    assert clone["key"] == "23"
+    assert clone["answer_spec"]["key"] == "23"
+
+    detail = await client.get(f"/api/v1/tasks/variants/{variant_id}", headers=admin_headers)
+    ids = [t["task_id"] for t in detail.json()["tasks"]]
+    assert ids == [task_id, clone["id"]]  # копия в конце
+
+
+async def test_duplicate_task_from_foreign_variant_is_404(client, admin_headers):
+    variant_a = await _new_variant(client, admin_headers, title="A")
+    task_id = await _add_matching(client, admin_headers, variant_a)
+
+    variant_b = await _new_variant(client, admin_headers, title="B")
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_b}/tasks/{task_id}/duplicate",
+        headers=admin_headers,
+    )
+    assert resp.status_code == 404
+
+
+async def test_duplicate_task_requires_variant_manage(
+    client, admin_headers, teacher_headers
+):
+    await _grant(client, admin_headers, "teacher", ["history"])
+    variant_id = await _new_variant(client, admin_headers, title="Чужой")
+    task_id = await _add_matching(client, admin_headers, variant_id)
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks/{task_id}/duplicate",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 403

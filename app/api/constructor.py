@@ -18,7 +18,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.access import has_subject, is_admin
+from app.api.access import can_access_variant, has_subject, is_admin
 from app.api.deps import require_role
 from app.api.tasks import TaskResponse, VariantResponse, _count_tasks
 from app.core.business_log import log_event
@@ -108,6 +108,13 @@ class ImportVariantJsonResponse(BaseModel):
     subject: str
     tasks_count: int
     stimuli_count: int
+
+
+class DuplicateVariantRequest(BaseModel):
+    """Параметры дублирования варианта (ТЗ, раздел 8)."""
+
+    title: Optional[str] = Field(None, max_length=255, description="Название копии")
+    is_public: Optional[bool] = Field(None, description="Доступ копии (по умолчанию как у оригинала)")
 
 
 # ----------------------------------------------------------- вспомогательное
@@ -291,15 +298,7 @@ async def add_task(
         session.add(task)
         await session.flush()
 
-    next_order = int(
-        (
-            await session.execute(
-                select(func.coalesce(func.max(TestTemplateTask.order), 0)).where(
-                    TestTemplateTask.test_template_id == variant_id
-                )
-            )
-        ).scalar_one()
-    ) + 1
+    next_order = await _next_order(session, variant_id)
 
     session.add(
         TestTemplateTask(
@@ -606,3 +605,173 @@ async def import_variant_json(
         tasks_count=len(resolved),
         stimuli_count=len(document.stimuli),
     )
+
+
+# --------------------------------------------------------------- дублирование
+
+def _clone_task(source: Task, *, subject: str) -> Task:
+    """Копия задания с новым id (внешний taskId не переносим — иначе конфликт)."""
+    return Task(
+        external_task_id=None,
+        number=source.number,
+        exam_number=source.exam_number,
+        part=source.part,
+        max_score=source.max_score,
+        answer_type=source.answer_type,
+        text=source.text,
+        key=source.key,
+        comment=source.comment,
+        difficulty=source.difficulty,
+        solve_text=source.solve_text,
+        is_hidden=source.is_hidden,
+        answer_spec=source.answer_spec,
+        scoring_config=source.scoring_config,
+        stimulus_id=source.stimulus_id,
+        subject=subject,
+    )
+
+
+async def _next_order(session: AsyncSession, variant_id: int) -> int:
+    return int(
+        (
+            await session.execute(
+                select(func.coalesce(func.max(TestTemplateTask.order), 0)).where(
+                    TestTemplateTask.test_template_id == variant_id
+                )
+            )
+        ).scalar_one()
+    ) + 1
+
+
+@router.post(
+    "/variants/{variant_id}/duplicate",
+    response_model=VariantResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def duplicate_variant(
+    variant_id: int,
+    payload: DuplicateVariantRequest | None = None,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Дублирует вариант вместе с заданиями (ТЗ, раздел 8).
+
+    Копия независима от оригинала: задания создаются заново (свои id), стимулы
+    переиспользуются по ссылке как общие условия предмета. Дублировать можно свой
+    вариант или доступный общий — при наличии доступа к предмету.
+    """
+    payload = payload or DuplicateVariantRequest()
+    template = await _load_variant(session, variant_id)
+    if not await has_subject(session, current_user, template.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету варианта")
+    if not await can_access_variant(session, current_user, template):
+        raise HTTPException(status_code=403, detail="Нет доступа к варианту")
+
+    title = (payload.title or f"{template.title} (копия)").strip() or "Копия варианта"
+    copy = TestTemplate(
+        title=title[:255],
+        author_id=current_user.id,
+        is_public=payload.is_public if payload.is_public is not None else template.is_public,
+        subject=template.subject,
+        kind=template.kind,
+        year=template.year,
+        source=template.source,
+    )
+    session.add(copy)
+    await session.flush()
+
+    rows = (
+        await session.execute(
+            select(Task, TestTemplateTask.order)
+            .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+            .where(TestTemplateTask.test_template_id == variant_id)
+            .order_by(TestTemplateTask.order)
+        )
+    ).all()
+
+    for task, order in rows:
+        clone = _clone_task(task, subject=template.subject)
+        session.add(clone)
+        await session.flush()
+        session.add(
+            TestTemplateTask(
+                test_template_id=copy.id, task_id=clone.id, order=order, subject=template.subject
+            )
+        )
+
+    await session.commit()
+    await session.refresh(copy)
+
+    log_event(
+        "variant_duplicated",
+        "вариант продублирован",
+        username=current_user.username,
+        source_template_id=variant_id,
+        template_id=copy.id,
+        subject=copy.subject,
+        tasks_count=len(rows),
+    )
+    return await _variant_response(session, copy)
+
+
+@router.post(
+    "/variants/{variant_id}/tasks/{task_id}/duplicate",
+    response_model=TaskResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def duplicate_task(
+    variant_id: int,
+    task_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Дублирует задание внутри варианта, добавляя копию в конец (ТЗ, раздел 8)."""
+    template = await _load_variant(session, variant_id)
+    await _require_manage(session, current_user, template)
+
+    task = (
+        await session.execute(select(Task).where(Task.id == task_id))
+    ).scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+
+    belongs = await session.scalar(
+        select(TestTemplateTask.order)
+        .where(
+            TestTemplateTask.test_template_id == variant_id,
+            TestTemplateTask.task_id == task_id,
+        )
+        .limit(1)
+    )
+    if belongs is None:
+        raise HTTPException(status_code=404, detail="Задание не входит в этот вариант")
+    if task.subject != template.subject:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Нельзя дублировать в вариант задание другого предмета",
+        )
+
+    clone = _clone_task(task, subject=template.subject)
+    session.add(clone)
+    await session.flush()
+    session.add(
+        TestTemplateTask(
+            test_template_id=variant_id,
+            task_id=clone.id,
+            order=await _next_order(session, variant_id),
+            subject=template.subject,
+        )
+    )
+    await session.commit()
+    await session.refresh(clone)
+
+    log_event(
+        "task_duplicated",
+        "задание продублировано в варианте",
+        username=current_user.username,
+        template_id=variant_id,
+        source_task_id=str(task_id),
+        task_id=str(clone.id),
+        subject=clone.subject,
+    )
+    return clone

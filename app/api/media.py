@@ -8,6 +8,7 @@ import logging
 import mimetypes
 import uuid
 from typing import Optional
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import Response
@@ -28,6 +29,18 @@ from app.services.media_service import (
 from pydantic import BaseModel
 
 router = APIRouter(prefix="/api/v1/media", tags=["Media"])
+
+
+# Типы, которые браузер может исполнить при прямом переходе по ссылке: SVG
+# умеет встраивать <script>, HTML/XML — активное содержимое. Их отдаём как
+# файл на скачивание, чтобы не получить stored-XSS в origin API (ТЗ, раздел 7).
+_ACTIVE_CONTENT_TYPES = {
+    "image/svg+xml",
+    "text/html",
+    "application/xhtml+xml",
+    "text/xml",
+    "application/xml",
+}
 
 
 class MediaResponse(BaseModel):
@@ -147,7 +160,14 @@ async def download_media(
         raise HTTPException(status_code=404, detail="Файл отсутствует в хранилище")
 
     media_type = asset.content_type or mimetypes.guess_type(asset.filename)[0] or "application/octet-stream"
-    return Response(content=content, media_type=media_type)
+    disposition = "attachment" if media_type.lower() in _ACTIVE_CONTENT_TYPES else "inline"
+    headers = {
+        # Запрещаем браузеру угадывать тип: отдаём ровно то, что лежит в БД.
+        "X-Content-Type-Options": "nosniff",
+        # Имя файла — только в ASCII-форме (RFC 5987), без инъекций в заголовок.
+        "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(asset.filename or 'file')}",
+    }
+    return Response(content=content, media_type=media_type, headers=headers)
 
 
 @router.delete("/{media_id}", status_code=status.HTTP_204_NO_CONTENT)
