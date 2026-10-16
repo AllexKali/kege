@@ -17,7 +17,17 @@ import uuid
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import Group, Subject, TestAttempt, User, UserSubject, group_students
+from app.models.models import (
+    Group,
+    Subject,
+    Task,
+    TestAttempt,
+    TestTemplate,
+    TestTemplateTask,
+    User,
+    UserSubject,
+    group_students,
+)
 
 
 def is_admin(user: User) -> bool:
@@ -122,3 +132,29 @@ async def can_access_student(
         .limit(1)
     )
     return in_group is not None
+
+
+async def can_manage_task(
+    session: AsyncSession, current_user: User, task: Task
+) -> bool:
+    """Может ли ``current_user`` редактировать задание ``task``.
+
+    Администратор — любое задание. Учитель — только задание своего предмета,
+    которое входит хотя бы в один созданный им вариант. Правило не даёт
+    править чужие задания по прямому id и не обходит изоляцию предметов
+    (ТЗ, разделы 4.2, 14, 16).
+    """
+    if is_admin(current_user):
+        return True
+    if not await has_subject(session, current_user, task.subject):
+        return False
+    owned = await session.scalar(
+        select(TestTemplateTask.test_template_id)
+        .join(TestTemplate, TestTemplate.id == TestTemplateTask.test_template_id)
+        .where(
+            TestTemplateTask.task_id == task.id,
+            TestTemplate.author_id == current_user.id,
+        )
+        .limit(1)
+    )
+    return owned is not None

@@ -362,3 +362,112 @@ async def test_student_without_assignments_has_no_subjects(client, student_heade
     resp = await client.get("/api/v1/subjects", headers=student_headers)
     assert resp.status_code == 200
     assert resp.json() == []
+
+
+# --------------------------------------------------------------- доступ к правке задания
+
+
+async def _variant_with_task(client, headers, subject="history", key="23", title="Вариант"):
+    """Создаёт вариант и одно задание конструктором. Возвращает (variant_id, task_id)."""
+    variant = await client.post(
+        "/api/v1/tasks/variants",
+        json={"subject": subject, "title": title},
+        headers=headers,
+    )
+    assert variant.status_code == 201, variant.text
+    variant_id = variant.json()["id"]
+
+    if subject == "informatics":
+        payload = {
+            "exam_number": 1,
+            "part": 1,
+            "answer_type": "text",
+            "text": "<p>Краткий ответ</p>",
+            "key": key,
+        }
+    else:
+        payload = {
+            "exam_number": 1,
+            "part": 1,
+            "answer_type": "matching",
+            "text": "<p>Соответствие</p>",
+            "key": key,
+            "answer_spec": {"rows": ["А", "Б"], "options": ["1", "2", "3"], "key": key},
+        }
+
+    task = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks",
+        json=payload,
+        headers=headers,
+    )
+    assert task.status_code == 201, task.text
+    return variant_id, task.json()["id"]
+
+
+async def test_teacher_cannot_edit_foreign_subject_task(client, admin_headers, teacher_headers):
+    """Учитель без предмета задания не может править его по прямому id (изоляция)."""
+    _, task_id = await _variant_with_task(client, admin_headers, subject="history")
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "31"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 403
+
+
+async def test_teacher_cannot_edit_foreign_variant_task(
+    client, teacher_headers, teacher2_headers
+):
+    """Учитель того же предмета не правит задание из чужого личного варианта."""
+    _, task_id = await _variant_with_task(
+        client, teacher2_headers, subject="informatics", title="Вариант teacher2"
+    )
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "77"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 403
+
+
+async def test_teacher_can_edit_own_task(client, teacher_headers):
+    """Своё задание своего предмета править можно."""
+    _, task_id = await _variant_with_task(
+        client, teacher_headers, subject="informatics", title="Свой вариант"
+    )
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "99"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["key"] == "99"
+
+
+async def test_admin_can_edit_any_task(client, admin_headers, teacher_headers):
+    """Администратор правит задание любого учителя."""
+    _, task_id = await _variant_with_task(
+        client, teacher_headers, subject="informatics", title="Вариант учителя"
+    )
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "55"},
+        headers=admin_headers,
+    )
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["key"] == "55"
+
+
+async def test_patch_unknown_task_not_found(client, teacher_headers):
+    import uuid as _uuid
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{_uuid.uuid4()}",
+        json={"key": "1"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 404

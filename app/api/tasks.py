@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.deps import require_role
-from app.api.access import has_subject, teacher_subject_codes
+from app.api.access import can_manage_task, has_subject, teacher_subject_codes
 from app.core.grading import task_max_points
 from app.schemas.answer_spec import validate_task_config
 from app.subjects import get_profile
@@ -578,6 +578,9 @@ async def update_task(
     ).scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
+
+    if not await can_manage_task(session, current_user, task):
+        raise HTTPException(status_code=403, detail="Нет доступа к заданию")
 
     structural = any(
         value is not None

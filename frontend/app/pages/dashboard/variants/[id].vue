@@ -379,7 +379,10 @@ function onTaskSaved(task: TaskResponse) {
               Источник: {{ task.comment }}
             </div>
 
-            <div class="flex justify-end">
+            <div
+              v-if="canManage"
+              class="flex justify-end"
+            >
               <UButton
                 label="Редактировать задачу"
                 icon="i-lucide-pencil"
