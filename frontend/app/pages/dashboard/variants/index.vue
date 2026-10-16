@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { VariantResponse, VariantScope } from '~/types/api'
+import type { Subject, VariantResponse, VariantScope } from '~/types/api'
 import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Варианты (КИМ)', roles: ['teacher', 'admin'] })
 
 const api = useVariantsApi()
+const subjectsApi = useSubjectsApi()
 const router = useRouter()
 const toast = useToast()
 const { user, isAdmin } = useAuth()
@@ -16,6 +17,8 @@ const activeScope = ref<VariantScope>('shared')
 const loading = ref(false)
 const errorMessage = ref('')
 const search = ref('')
+const subjects = ref<Subject[]>([])
+const subjectFilter = ref<string>('all')
 
 const importOpen = ref(false)
 const jsonImportOpen = ref(false)
@@ -36,6 +39,7 @@ const assignVariantId = ref<number | null>(null)
 const columns: TableColumn<VariantResponse>[] = [
   { accessorKey: 'external_kim', header: sortableHeader('КИМ'), enableSorting: true },
   { accessorKey: 'title', header: sortableHeader('Название'), enableSorting: true },
+  { id: 'subject', header: 'Предмет' },
   { id: 'tasks', header: sortableHeader('Заданий'), enableSorting: true, accessorFn: row => row.tasks_count },
   { id: 'author', header: sortableHeader('Автор'), enableSorting: true, accessorFn: row => row.author_username ?? '—' },
   { accessorKey: 'created_at', header: sortableHeader('Импортирован'), enableSorting: true },
@@ -54,6 +58,11 @@ const tabItems = computed(() => [
 const items = computed(() =>
   activeScope.value === 'shared' ? sharedItems.value : personalItems.value
 )
+
+const subjectOptions = computed(() => [
+  { label: 'Все предметы', value: 'all' },
+  ...subjects.value.map(subject => ({ label: subject.name, value: subject.code }))
+])
 
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -101,9 +110,10 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
+    const subject = subjectFilter.value === 'all' ? undefined : subjectFilter.value
     const [shared, personal] = await Promise.all([
-      api.list('shared'),
-      api.list('personal')
+      api.list('shared', subject),
+      api.list('personal', subject)
     ])
     sharedItems.value = shared
     personalItems.value = personal
@@ -114,7 +124,21 @@ async function load() {
   }
 }
 
-onMounted(load)
+/** Справочник предметов для фильтра (не критичен для страницы). */
+async function loadSubjects() {
+  try {
+    subjects.value = await subjectsApi.list()
+  } catch {
+    subjects.value = []
+  }
+}
+
+onMounted(() => {
+  load()
+  loadSubjects()
+})
+
+watch(subjectFilter, load)
 
 function onImported() {
   load()
@@ -329,13 +353,22 @@ function formatDate(value?: string | null): string {
             color="neutral"
             variant="subtle"
           />
-          <UInput
-            v-model="search"
-            placeholder="Поиск по названию или номеру КИМ"
-            icon="i-lucide-search"
-            aria-label="Поиск по названию или номеру КИМ"
-            class="w-full sm:w-72"
-          />
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <USelect
+              v-model="subjectFilter"
+              :items="subjectOptions"
+              icon="i-lucide-book-marked"
+              aria-label="Фильтр по предмету"
+              class="w-full sm:w-52"
+            />
+            <UInput
+              v-model="search"
+              placeholder="Поиск по названию или номеру КИМ"
+              icon="i-lucide-search"
+              aria-label="Поиск по названию или номеру КИМ"
+              class="w-full sm:w-72"
+            />
+          </div>
         </div>
       </template>
 
@@ -393,6 +426,19 @@ function formatDate(value?: string | null): string {
           >
             {{ row.original.title }}
           </button>
+        </template>
+
+        <template #subject-cell="{ row }">
+          <UBadge
+            v-if="row.original.subject"
+            :label="subjectName(row.original.subject, subjects)"
+            color="neutral"
+            variant="subtle"
+          />
+          <span
+            v-else
+            class="text-sm text-muted"
+          >—</span>
         </template>
 
         <template #tasks-cell="{ row }">

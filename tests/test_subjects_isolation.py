@@ -471,3 +471,41 @@ async def test_patch_unknown_task_not_found(client, teacher_headers):
         headers=teacher_headers,
     )
     assert patch.status_code == 404
+
+
+# --------------------------------------------------------------- профиль предмета
+
+
+async def test_subject_profile_for_teacher_own(client, teacher_headers):
+    resp = await client.get("/api/v1/subjects/informatics/profile", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["code"] == "informatics"
+    assert body["name"] == "Информатика"
+    by_number = {t["exam_number"]: t for t in body["tasks"]}
+    assert set(by_number) == set(range(1, 28))
+    assert by_number[26]["max_score"] == 2
+    assert by_number[1]["answer_types"] == ["text", "table"]
+    assert "matching" in body["answer_types"]
+    assert "positional" in body["strategies"]
+
+
+async def test_subject_profile_forbidden_for_foreign_subject(client, teacher_headers):
+    resp = await client.get("/api/v1/subjects/history/profile", headers=teacher_headers)
+    assert resp.status_code == 403
+
+
+async def test_subject_profile_admin_history(client, admin_headers):
+    resp = await client.get("/api/v1/subjects/history/profile", headers=admin_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    by_number = {t["exam_number"]: t for t in body["tasks"]}
+    assert by_number[1]["answer_types"] == ["matching"]
+    assert by_number[1]["max_score"] == 2
+    assert by_number[4]["answer_types"] == ["gap_table"]
+    assert body["part2_max"] == 23
+
+
+async def test_subject_profile_unknown_profile(client, admin_headers):
+    resp = await client.get("/api/v1/subjects/chemistry/profile", headers=admin_headers)
+    assert resp.status_code == 404

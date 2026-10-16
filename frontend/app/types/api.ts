@@ -2,6 +2,40 @@
 
 export type RoleName = 'student' | 'teacher' | 'admin'
 
+/** Предмет в справочнике (Этап 1). */
+export interface Subject {
+  code: string
+  name: string
+  is_active: boolean
+}
+
+/** Набор предметов учителя (Этап 1). */
+export interface UserSubjectsResponse {
+  user_id: string
+  subjects: string[]
+}
+
+/** Описание одного номера экзамена в профиле предмета (Этап 2, конструктор). */
+export interface SubjectTaskSpec {
+  exam_number: number
+  part: number
+  max_score: number | null
+  answer_types: string[]
+}
+
+/** Профиль предмета из GET /api/v1/subjects/{code}/profile. */
+export interface SubjectProfile {
+  code: string
+  name: string
+  part1_max: number
+  part2_max: number
+  manual_review: boolean
+  default_source: string
+  answer_types: string[]
+  strategies: string[]
+  tasks: SubjectTaskSpec[]
+}
+
 export interface Role {
   id: number
   name: string
@@ -18,6 +52,8 @@ export interface UserResponse {
   is_active: boolean
   created_at: string
   roles: Role[]
+  /** Предметы учителя (Этап 1). */
+  subjects?: string[]
 }
 
 export interface UserListResponse {
@@ -188,17 +224,34 @@ export interface TaskUpdate {
   comment?: string
   solve_text?: string
   is_hidden?: boolean
+  /** Предметные поля конструктора (Этап 2). */
+  exam_number?: number
+  part?: number
+  max_score?: number
+  answer_type?: string
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
 }
 
 export interface TaskResponse {
   id: string
-  external_task_id: number
+  external_task_id: number | null
   number: number
   text: string
   key: string
   comment: string | null
   solve_text: string | null
   is_hidden: boolean
+  /** Предметная модель (Этап 2). */
+  subject?: string
+  exam_number?: number | null
+  part?: number
+  max_score?: number | null
+  answer_type?: string
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
 }
 
 export interface DeleteVariantResponse {
@@ -450,6 +503,8 @@ export interface UserCreate {
   role: RoleName
   generate_password: boolean
   password_policy?: PasswordPolicy
+  /** Предметы учителя (только для роли teacher): список кодов (Этап 1). */
+  subjects?: string[] | null
 }
 
 export interface BulkStudent {
