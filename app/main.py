@@ -18,6 +18,7 @@ from app.api.subjects import router as subjects_router
 from app.api.stimuli import router as stimuli_router
 from app.api.media import router as media_router
 from app.api.rubrics import router as rubrics_router
+from app.api.reviews import router as reviews_router
 
 
 def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
@@ -59,6 +60,7 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
     app.include_router(stimuli_router)
     app.include_router(media_router)
     app.include_router(rubrics_router)
+    app.include_router(reviews_router)
 
     @app.get("/")
     async def root():

@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import func
+from sqlalchemy import delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -18,6 +18,8 @@ from app.core.grading import (
 )
 from app.models.models import (
     Assignment,
+    Review,
+    Rubric,
     StudentAnswer,
     Task,
     TestAttempt,
@@ -97,6 +99,119 @@ def _task_max_points(task: Task) -> float:
 def _is_manual_review(task: Task) -> bool:
     """Задание с развёрнутым ответом — проверяется учителем вручную."""
     return task.part == 2 or task.answer_type == "extended"
+
+
+def _review_view(review: Review) -> dict:
+    """Проверка ответа для разбора: баллы по критериям и журнал замечаний.
+
+    Формат совпадает с ``app.schemas.review.ReviewOut``; собран вручную, чтобы
+    ``attempts`` не зависел от ``reviews`` (иначе получился бы цикл импортов).
+    """
+    scores = sorted(
+        review.criterion_scores,
+        key=lambda s: ((s.criterion_code or ""), (s.criterion_title or "")),
+    )
+    annotations = sorted(review.annotations, key=lambda a: (a.created_at, str(a.id)))
+    return {
+        "id": review.id,
+        "status": review.status,
+        "total_score": review.total_score,
+        "comment": review.comment,
+        "completed_at": review.completed_at,
+        "criterion_scores": [
+            {
+                "id": s.id,
+                "criterion_id": s.criterion_id,
+                "criterion_code": s.criterion_code,
+                "criterion_title": s.criterion_title,
+                "max_points": s.max_points,
+                "points": s.points,
+                "checked_elements": [int(x) for x in (s.checked_elements or [])],
+            }
+            for s in scores
+        ],
+        "annotations": [
+            {
+                "id": a.id,
+                "criterion_id": a.criterion_id,
+                "criterion_title": a.criterion_title,
+                "element_index": a.element_index,
+                "element_label": a.element_label,
+                "points_delta": a.points_delta,
+                "reason": a.reason,
+                "field": a.field,
+                "start": a.start,
+                "end": a.end,
+                "quote": a.quote,
+            }
+            for a in annotations
+        ],
+    }
+
+
+async def _load_reviews_by_answer(
+    session: AsyncSession, answer_ids: List[uuid.UUID]
+) -> Dict[uuid.UUID, Review]:
+    """Проверки по ответам попытки (со баллами и замечаниями) одним запросом."""
+    if not answer_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(Review)
+            .options(
+                selectinload(Review.criterion_scores),
+                selectinload(Review.annotations),
+            )
+            .where(Review.student_answer_id.in_(answer_ids))
+        )
+    ).scalars().all()
+    return {review.student_answer_id: review for review in rows}
+
+
+async def _attempts_with_pending_review(
+    session: AsyncSession, attempt_ids: List[uuid.UUID]
+) -> set:
+    """Подмножество попыток, у которых есть ответы Части 2 на проверке (ТЗ, 11)."""
+    if not attempt_ids:
+        return set()
+    rows = await session.execute(
+        select(StudentAnswer.attempt_id)
+        .where(
+            StudentAnswer.attempt_id.in_(attempt_ids),
+            StudentAnswer.status == STATUS_PENDING_REVIEW,
+        )
+        .distinct()
+    )
+    return set(rows.scalars().all())
+
+
+async def _attempts_with_part2_answers(session: AsyncSession, attempt_ids: List[uuid.UUID]) -> set:
+    """Попытки, в которых есть сохранённые ответы Части 2 (ручная проверка)."""
+    if not attempt_ids:
+        return set()
+    rows = (
+        await session.execute(
+            select(StudentAnswer.attempt_id)
+            .join(Task, Task.id == StudentAnswer.task_id)
+            .where(
+                StudentAnswer.attempt_id.in_(attempt_ids),
+                (Task.part == 2) | (Task.answer_type == "extended"),
+            )
+            .distinct()
+        )
+    )
+    return set(rows.scalars().all())
+
+
+def _review_status_for(
+    attempt: TestAttempt, pending: set, part2: set
+) -> Optional[str]:
+    """Статус проверки попытки: awaiting_review / reviewed / None (без Части 2)."""
+    if attempt.id in pending:
+        return "awaiting_review"
+    if attempt.finished_at is not None and attempt.id in part2:
+        return "reviewed"
+    return None
 
 
 def _stimulus_view(task: Task) -> Optional[dict]:
@@ -425,17 +540,32 @@ async def save_attempt_answers(
     Нужно для режима «Проверочная»: ответы сохраняются по ходу решения, чтобы
     ученик мог закрыть страницу и продолжить попытку без потери введённого.
     Начисление баллов происходит только при сдаче.
+
+    Если назначение разрешает менять Часть 2 после сдачи
+    (``allow_resubmit_part2``), завершённую попытку можно частично переписать:
+    принимаются только развёрнутые ответы, их старые проверки удаляются, а ответ
+    снова помечается как ``pending_review`` (ТЗ, раздел 11).
     """
     attempt = await _load_attempt(session, attempt_id)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
 
+    resubmit = False
     if attempt.finished_at:
-        raise HTTPException(status_code=400, detail="Эта попытка уже завершена")
+        assignment = None
+        if attempt.assignment_id is not None:
+            assignment = (
+                await session.execute(
+                    select(Assignment).where(Assignment.id == attempt.assignment_id)
+                )
+            ).scalar_one_or_none()
+        if assignment is None or not assignment.allow_resubmit_part2:
+            raise HTTPException(status_code=400, detail="Эта попытка уже завершена")
+        resubmit = True
 
     if not data.answers:
-        return {"saved": 0}
+        return {"saved": 0, "resubmitted": resubmit}
 
     task_ids = {ans.task_id for ans in data.answers}
     existing_rows = (
@@ -450,9 +580,13 @@ async def save_attempt_answers(
 
     # Черновик не проверяем: сохраняем только введённый ответ, баллы — при сдаче.
     tasks = await _variant_tasks(session, attempt.test_template_id)
+    saved = 0
     for ans in data.answers:
-        if ans.task_id not in tasks:
+        task = tasks.get(ans.task_id)
+        if task is None:
             continue  # Пропускаем чужие/несуществующие задачи
+        if resubmit and not _is_manual_review(task):
+            continue  # После сдачи можно менять только Часть 2
 
         row = answers_by_task.get(ans.task_id)
         if row is None:
@@ -472,8 +606,20 @@ async def save_attempt_answers(
             if ans.payload is not None:
                 row.payload = ans.payload
 
+        if resubmit and _is_manual_review(task):
+            # Старая проверка устарела: снимаем итог, требуем проверку заново.
+            await session.execute(delete(Review).where(Review.student_answer_id == row.id))
+            row.status = STATUS_PENDING_REVIEW
+            row.points = 0.0
+            row.is_correct = False
+        saved += 1
+
+    if resubmit:
+        await session.flush()
+        attempt.score = await _attempt_score(session, attempt.id)
+
     await session.commit()
-    return {"saved": len(data.answers)}
+    return {"saved": saved, "resubmitted": resubmit}
 
 
 @router.post("/{attempt_id}/check")
@@ -576,6 +722,8 @@ class AttemptSummary(BaseModel):
     is_finished: bool
     score: Optional[float] = None
     max_score: Optional[float] = None
+    # awaiting_review — есть непроверенная Часть 2; reviewed — ручная проверка завершена.
+    review_status: Optional[str] = None
     started_at: datetime
     finished_at: Optional[datetime] = None
 
@@ -619,6 +767,11 @@ async def list_my_attempts(
         ).scalars().all()
         modes = {a.id: a.mode for a in assignments}
 
+    # Статус ручной проверки Части 2 (ТЗ, раздел 11): вычисляем на лету.
+    attempt_ids = [a.id for a in rows]
+    pending_attempts = await _attempts_with_pending_review(session, attempt_ids)
+    part2_attempts = await _attempts_with_part2_answers(session, attempt_ids)
+
     return [
         AttemptSummary(
             attempt_id=a.id,
@@ -629,6 +782,7 @@ async def list_my_attempts(
             is_finished=a.finished_at is not None,
             score=a.score,
             max_score=max_scores.get(a.test_template_id),
+            review_status=_review_status_for(a, pending_attempts, part2_attempts),
             started_at=a.started_at,
             finished_at=a.finished_at,
         )
@@ -663,6 +817,12 @@ class AttemptTaskDetail(BaseModel):
     files: List[AttemptFile] = []
     # Структурированный ответ Части 2 (подполя, план).
     payload: Optional[dict] = None
+    # Результат ручной проверки Части 2 (ТЗ, раздел 10.4): баллы по критериям и
+    # журнал замечаний. Показывается ученику, только если в назначении включён
+    # ``show_review`` и проверка завершена; преподавателю — всегда.
+    review: Optional[dict] = None
+    # Эталонный ответ рубрики (ТЗ, раздел 10.4): ученику — только при ``show_answers``.
+    reference_answer: Optional[str] = None
 
 
 @router.get("/{attempt_id}")
@@ -700,12 +860,17 @@ async def get_attempt_details(
     # Учитываем настройку назначения «показывать ли ответы ученику».
     # Учитель/админ всегда видят правильные ответы.
     reveal_answers = True
+    # Учитываем настройку «показывать ли результаты ручной проверки Части 2».
+    reveal_review = True
     if is_owner and not is_staff and attempt.assignment_id is not None:
         assignment = (
             await session.execute(select(Assignment).where(Assignment.id == attempt.assignment_id))
         ).scalar_one_or_none()
-        if assignment is not None and not assignment.show_answers:
-            reveal_answers = False
+        if assignment is not None:
+            if not assignment.show_answers:
+                reveal_answers = False
+            if not assignment.show_review:
+                reveal_review = False
 
     # Задачи варианта
     rows = (
@@ -724,9 +889,39 @@ async def get_attempt_details(
     ).scalars().all()
     answers_by_task = {a.task_id: a for a in answer_rows}
 
+    # Проверки Части 2 по ответам (баллы по критериям и журнал замечаний).
+    reviews_by_answer = await _load_reviews_by_answer(session, [a.id for a in answer_rows])
+    has_pending_review = any(a.status == STATUS_PENDING_REVIEW for a in answer_rows)
+    has_part2 = any(_is_manual_review(task) for task, _ in rows)
+    pending_attempts = {attempt.id} if has_pending_review else set()
+    part2_attempts = {attempt.id} if has_part2 else set()
+
+    # Эталонные ответы рубрик (ТЗ, раздел 10.4). Нужны только для развёрнутых
+    # заданий и только когда ученику разрешено видеть правильные ответы.
+    reference_by_task: Dict[uuid.UUID, Optional[str]] = {}
+    if reveal_answers:
+        extended_ids = [task.id for task, _ in rows if _is_manual_review(task)]
+        if extended_ids:
+            rubric_rows = (
+                await session.execute(
+                    select(Rubric.task_id, Rubric.reference_answer).where(
+                        Rubric.task_id.in_(extended_ids)
+                    )
+                )
+            ).all()
+            reference_by_task = {task_id: reference for task_id, reference in rubric_rows}
+
     tasks = []
     for task, order in rows:
         ans = answers_by_task.get(task.id)
+        review_view = None
+        if ans is not None:
+            review_row = reviews_by_answer.get(ans.id)
+            if review_row is not None:
+                # Ученику — только завершённую проверку и лишь когда это разрешено;
+                # преподавателю — и черновик, и завершённую.
+                if is_staff or (reveal_review and review_row.status == "done"):
+                    review_view = _review_view(review_row)
         tasks.append(
             AttemptTaskDetail(
                 task_id=task.id,
@@ -747,6 +942,8 @@ async def get_attempt_details(
                 stimulus=_stimulus_view(task),
                 files=[AttemptFile.model_validate(f) for f in task.files],
                 payload=ans.payload if ans else None,
+                review=review_view,
+                reference_answer=reference_by_task.get(task.id),
             )
         )
 
@@ -765,6 +962,8 @@ async def get_attempt_details(
         "total_tasks": len(tasks),
         "max_score": max_score,
         "answers_revealed": reveal_answers,
+        "review_revealed": reveal_review,
+        "review_status": _review_status_for(attempt, pending_attempts, part2_attempts),
         "started_at": attempt.started_at,
         "finished_at": attempt.finished_at,
         "tasks": tasks,

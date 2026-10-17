@@ -17,6 +17,7 @@ export function useDashboardNav() {
         { label: 'Группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
         { label: 'Варианты (КИМ)', icon: 'i-lucide-file-stack', to: '/dashboard/variants' },
         { label: 'Назначения', icon: 'i-lucide-calendar-clock', to: '/dashboard/assignments' },
+        { label: 'К проверке', icon: 'i-lucide-clipboard-check', to: '/dashboard/reviews' },
         { label: 'Ученики', icon: 'i-lucide-user-search', to: '/dashboard/students' },
         { label: 'Аналитика', icon: 'i-lucide-chart-column', to: '/dashboard/analytics' }
       )

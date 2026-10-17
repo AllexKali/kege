@@ -43,6 +43,13 @@ const allLinks: QuickLink[] = [
     roles: ['teacher', 'admin']
   },
   {
+    label: 'К проверке',
+    description: 'Развёрнутые ответы Части 2, ожидающие ручной проверки',
+    icon: 'i-lucide-clipboard-check',
+    to: '/dashboard/reviews',
+    roles: ['teacher', 'admin']
+  },
+  {
     label: 'Аналитика',
     description: 'Статистика по назначениям, группам и заданиям',
     icon: 'i-lucide-chart-column',

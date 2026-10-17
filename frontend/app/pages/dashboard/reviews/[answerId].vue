@@ -1,0 +1,571 @@
+<script setup lang="ts">
+import { reactive } from 'vue'
+
+import type {
+  ReviewAnnotation,
+  ReviewAnnotationPayload,
+  ReviewDetail,
+  ReviewResult
+} from '~/types/api'
+import {
+  answerFields,
+  availableReasons,
+  criterionScoresPayload,
+  initialCheckedElements,
+  initialCriterionPoints,
+  sumScores
+} from '~/utils/review'
+import { fileDownloadUrl, isImageFile } from '~/utils/files'
+
+/**
+ * Экран проверки Части 2 (ТЗ, разделы 10.2–10.4).
+ *
+ * Слева — задание и ответ ученика (выделяемый текст), справа — рубрика с
+ * баллами, причины снятия баллов и журнал замечаний. Действия: сохранить
+ * черновик, завершить проверку, открыть завершённую проверку заново.
+ */
+definePageMeta({ title: 'Проверка ответа', roles: ['teacher', 'admin'] })
+
+const route = useRoute()
+const toast = useToast()
+const reviewsApi = useReviewsApi()
+
+const answerId = computed(() => String(route.params.answerId))
+
+const detail = ref<ReviewDetail | null>(null)
+const loading = ref(false)
+const errorMessage = ref('')
+const saving = ref(false)
+
+const points = ref<number[]>([])
+const checked = ref<number[][]>([])
+const comment = ref('')
+const annotations = ref<ReviewAnnotation[]>([])
+
+const pending = ref<{ field: string, start: number, end: number, quote: string } | null>(null)
+const pendingForm = reactive<{ criterion_id: string, points_delta: number, reason: string }>({
+  criterion_id: '',
+  points_delta: 1,
+  reason: ''
+})
+
+const criteria = computed(() => detail.value?.rubric.criteria ?? [])
+const fields = computed(() => answerFields(
+  detail.value?.task.answer_spec ?? null,
+  detail.value?.answer.payload ?? null
+))
+const reasons = computed(() => availableReasons(detail.value?.rubric.typical_reasons))
+const isDone = computed(() => detail.value?.review?.status === 'done')
+const maxTotal = computed(() =>
+  criteria.value.reduce((sum, criterion) => sum + (Number(criterion.max_points) || 0), 0)
+)
+const total = computed(() => sumScores(points.value.map(value => ({ points: value }))))
+
+const criterionItems = computed(() =>
+  criteria.value.map(criterion => ({
+    label: criterion.code ? `${criterion.code}. ${criterion.title}` : criterion.title,
+    value: criterion.id ?? ''
+  })).filter(item => item.value)
+)
+
+const reasonItems = computed(() => reasons.value.map(reason => ({ label: reason, value: reason })))
+
+async function load() {
+  loading.value = true
+  errorMessage.value = ''
+  try {
+    const data = await reviewsApi.get(answerId.value)
+    detail.value = data
+    points.value = initialCriterionPoints(data.rubric.criteria, data.review)
+    checked.value = initialCheckedElements(data.rubric.criteria, data.review)
+    comment.value = data.review?.comment ?? ''
+    annotations.value = data.review?.annotations ?? []
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить работу')
+  } finally {
+    loading.value = false
+  }
+}
+
+onMounted(load)
+
+function applyReview(review: ReviewResult) {
+  if (detail.value) {
+    detail.value.review = review
+  }
+  annotations.value = review.annotations
+  points.value = initialCriterionPoints(criteria.value, review)
+  checked.value = initialCheckedElements(criteria.value, review)
+}
+
+function annotationPayload(annotation: ReviewAnnotation): ReviewAnnotationPayload {
+  return {
+    criterion_id: annotation.criterion_id,
+    criterion_title: annotation.criterion_title,
+    element_index: annotation.element_index,
+    element_label: annotation.element_label,
+    points_delta: annotation.points_delta,
+    reason: annotation.reason,
+    field: annotation.field,
+    start: annotation.start,
+    end: annotation.end,
+    quote: annotation.quote
+  }
+}
+
+function buildPayload() {
+  return {
+    comment: comment.value || null,
+    criterion_scores: criterionScoresPayload(criteria.value, points.value, checked.value),
+    annotations: annotations.value.map(annotationPayload)
+  }
+}
+
+function onFragment(fragment: { field: string, start: number, end: number, quote: string }) {
+  if (isDone.value) {
+    return
+  }
+  pending.value = fragment
+  pendingForm.criterion_id = criteria.value[0]?.id ?? ''
+  pendingForm.reason = reasons.value[0] ?? ''
+  pendingForm.points_delta = 1
+}
+
+function cancelPending() {
+  pending.value = null
+}
+
+async function addAnnotation() {
+  const fragment = pending.value
+  if (!fragment || !pendingForm.criterion_id) {
+    return
+  }
+  const criterion = criteria.value.find(item => item.id === pendingForm.criterion_id)
+  const payload: ReviewAnnotationPayload = {
+    criterion_id: pendingForm.criterion_id,
+    criterion_title: criterion?.title ?? null,
+    points_delta: Number(pendingForm.points_delta) || 0,
+    reason: pendingForm.reason || null,
+    field: fragment.field,
+    start: fragment.start,
+    end: fragment.end,
+    quote: fragment.quote
+  }
+  try {
+    const created = await reviewsApi.addAnnotation(answerId.value, payload)
+    annotations.value = [...annotations.value, created]
+    pending.value = null
+  } catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Не удалось добавить замечание'), color: 'error' })
+  }
+}
+
+async function removeAnnotation(annotation: ReviewAnnotation) {
+  try {
+    await reviewsApi.deleteAnnotation(answerId.value, annotation.id)
+    annotations.value = annotations.value.filter(item => item.id !== annotation.id)
+  } catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Не удалось удалить замечание'), color: 'error' })
+  }
+}
+
+async function saveDraft() {
+  saving.value = true
+  try {
+    const result = await reviewsApi.saveDraft(answerId.value, buildPayload())
+    applyReview(result)
+    toast.add({ title: 'Черновик сохранён', color: 'success' })
+  } catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Не удалось сохранить черновик'), color: 'error' })
+  } finally {
+    saving.value = false
+  }
+}
+
+async function complete() {
+  saving.value = true
+  try {
+    const result = await reviewsApi.complete(answerId.value, buildPayload())
+    applyReview(result)
+    toast.add({ title: 'Проверка завершена', color: 'success' })
+  } catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Не удалось завершить проверку'), color: 'error' })
+  } finally {
+    saving.value = false
+  }
+}
+
+async function reopen() {
+  saving.value = true
+  try {
+    const result = await reviewsApi.reopen(answerId.value)
+    applyReview(result)
+    toast.add({ title: 'Проверка открыта заново', color: 'info' })
+  } catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Не удалось открыть проверку заново'), color: 'error' })
+  } finally {
+    saving.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="space-y-6">
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+      <div class="flex items-center gap-3">
+        <UButton
+          icon="i-lucide-arrow-left"
+          color="neutral"
+          variant="ghost"
+          to="/dashboard/reviews"
+        />
+        <div>
+          <h1 class="text-xl font-semibold text-highlighted">
+            Проверка Части 2
+          </h1>
+          <p
+            v-if="detail"
+            class="text-sm text-muted"
+          >
+            {{ detail.student_username ?? detail.student_id }}
+            · {{ detail.variant_title ?? `Вариант #${detail.test_template_id}` }}
+            · задание №{{ detail.task.number }}
+          </p>
+        </div>
+      </div>
+
+      <div
+        v-if="detail"
+        class="flex flex-wrap items-center gap-2"
+      >
+        <UBadge
+          v-if="isDone"
+          label="Проверено"
+          color="success"
+          icon="i-lucide-check"
+          variant="subtle"
+        />
+        <UBadge
+          v-else-if="detail.review"
+          label="Черновик"
+          color="neutral"
+          icon="i-lucide-pencil"
+          variant="subtle"
+        />
+        <UButton
+          v-if="isDone"
+          label="Открыть заново"
+          icon="i-lucide-rotate-ccw"
+          color="neutral"
+          variant="outline"
+          :loading="saving"
+          @click="reopen"
+        />
+        <template v-else>
+          <UButton
+            label="Сохранить черновик"
+            icon="i-lucide-save"
+            color="neutral"
+            variant="outline"
+            :loading="saving"
+            @click="saveDraft"
+          />
+          <UButton
+            label="Завершить проверку"
+            icon="i-lucide-check-check"
+            color="primary"
+            :loading="saving"
+            :disabled="!criteria.length"
+            @click="complete"
+          />
+        </template>
+      </div>
+    </div>
+
+    <UAlert
+      v-if="errorMessage"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      :description="errorMessage"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
+    />
+
+    <div
+      v-if="loading"
+      class="flex items-center justify-center py-16"
+    >
+      <UIcon
+        name="i-lucide-loader-circle"
+        class="size-7 animate-spin text-muted"
+      />
+    </div>
+
+    <div
+      v-else-if="detail"
+      class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_360px]"
+    >
+      <!-- Задание и ответ ученика -->
+      <div class="space-y-4">
+        <UCard>
+          <template #header>
+            <div class="flex items-center justify-between">
+              <span class="font-medium text-highlighted">Задание №{{ detail.task.number }}</span>
+              <UBadge
+                :label="`${detail.task.max_score} балл(ов)`"
+                color="neutral"
+                variant="subtle"
+              />
+            </div>
+          </template>
+
+          <div
+            v-if="detail.task.stimulus"
+            class="mb-4 rounded-lg border border-default bg-elevated/40 p-3"
+          >
+            <p
+              v-if="detail.task.stimulus.title"
+              class="mb-1 text-sm font-medium text-highlighted"
+            >
+              {{ detail.task.stimulus.title }}
+            </p>
+            <TaskHtml :html="detail.task.stimulus.content" />
+          </div>
+
+          <div class="text-sm leading-relaxed text-toned">
+            <TaskHtml :html="detail.task.text" />
+          </div>
+
+          <div
+            v-if="detail.task.files.length"
+            class="mt-4 flex flex-wrap gap-2"
+          >
+            <a
+              v-for="file in detail.task.files"
+              :key="file.id"
+              :href="fileDownloadUrl(file.id)"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="inline-flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm text-toned hover:bg-elevated/60 transition-colors"
+            >
+              <UIcon
+                :name="isImageFile(file.name) ? 'i-lucide-image' : 'i-lucide-file'"
+                class="size-4 text-muted"
+              />
+              <span class="max-w-56 truncate">{{ file.name }}</span>
+            </a>
+          </div>
+        </UCard>
+
+        <UCard>
+          <template #header>
+            <div class="flex items-center justify-between">
+              <span class="font-medium text-highlighted">Ответ ученика</span>
+              <span class="text-xs text-muted">Выделите фрагмент, чтобы снять балл</span>
+            </div>
+          </template>
+
+          <ReviewAnswerView
+            :fields="fields"
+            :annotations="annotations"
+            :disabled="isDone"
+            @fragment="onFragment"
+          />
+        </UCard>
+
+        <UCard v-if="detail.rubric.reference_answer || detail.rubric.guidance">
+          <template #header>
+            <span class="font-medium text-highlighted">Эталон и указания</span>
+          </template>
+          <div class="space-y-3 text-sm text-toned">
+            <div v-if="detail.rubric.reference_answer">
+              <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+                Эталонный ответ
+              </p>
+              <TaskHtml :html="detail.rubric.reference_answer" />
+            </div>
+            <div v-if="detail.rubric.guidance">
+              <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+                Указания по оцениванию
+              </p>
+              <p class="whitespace-pre-line">
+                {{ detail.rubric.guidance }}
+              </p>
+            </div>
+          </div>
+        </UCard>
+      </div>
+
+      <!-- Рубрика, замечания, комментарий -->
+      <div class="space-y-4">
+        <UCard>
+          <template #header>
+            <span class="font-medium text-highlighted">Баллы по критериям</span>
+          </template>
+          <ReviewScorePanel
+            v-model:points="points"
+            :criteria="criteria"
+            :checked="checked"
+            :annotations="annotations"
+            :disabled="isDone"
+            @update:checked="checked = $event"
+          />
+        </UCard>
+
+        <UCard v-if="!isDone">
+          <template #header>
+            <span class="font-medium text-highlighted">Снять балл</span>
+          </template>
+
+          <div
+            v-if="!pending"
+            class="text-sm text-muted"
+          >
+            Выделите фрагмент ответа слева — здесь появится форма замечания.
+          </div>
+
+          <div
+            v-else
+            class="space-y-3"
+          >
+            <p class="rounded-md bg-warning/15 px-2 py-1 text-sm italic text-toned">
+              «{{ pending.quote }}»
+            </p>
+            <UFormField label="Критерий">
+              <USelect
+                v-model="pendingForm.criterion_id"
+                :items="criterionItems"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Типовая причина">
+              <USelect
+                v-model="pendingForm.reason"
+                :items="reasonItems"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Снять баллов">
+              <UInputNumber
+                v-model="pendingForm.points_delta"
+                :min="0"
+                :max="maxTotal"
+                :step="0.5"
+                class="w-32"
+              />
+            </UFormField>
+            <div class="flex items-center justify-end gap-2">
+              <UButton
+                label="Отмена"
+                color="neutral"
+                variant="ghost"
+                @click="cancelPending"
+              />
+              <UButton
+                label="Добавить"
+                icon="i-lucide-plus"
+                color="primary"
+                :disabled="!pendingForm.criterion_id"
+                @click="addAnnotation"
+              />
+            </div>
+          </div>
+        </UCard>
+
+        <UCard>
+          <template #header>
+            <div class="flex items-center justify-between">
+              <span class="font-medium text-highlighted">Журнал замечаний</span>
+              <UBadge
+                :label="String(annotations.length)"
+                color="neutral"
+                variant="subtle"
+              />
+            </div>
+          </template>
+
+          <div
+            v-if="!annotations.length"
+            class="text-sm text-muted"
+          >
+            Замечаний пока нет.
+          </div>
+
+          <ul
+            v-else
+            class="space-y-2"
+          >
+            <li
+              v-for="annotation in annotations"
+              :key="annotation.id"
+              class="rounded-lg border border-default p-2 text-sm"
+            >
+              <div class="flex items-start justify-between gap-2">
+                <div class="min-w-0">
+                  <p class="font-medium text-highlighted">
+                    <span v-if="annotation.points_delta">−{{ annotation.points_delta }} · </span>
+                    {{ annotation.criterion_title || 'Критерий' }}
+                  </p>
+                  <p
+                    v-if="annotation.quote"
+                    class="italic text-muted"
+                  >
+                    «{{ annotation.quote }}»
+                  </p>
+                </div>
+                <UButton
+                  v-if="!isDone"
+                  icon="i-lucide-trash-2"
+                  color="error"
+                  variant="ghost"
+                  size="xs"
+                  aria-label="Удалить замечание"
+                  @click="removeAnnotation(annotation)"
+                />
+              </div>
+              <UFormField
+                v-if="!isDone"
+                label="Причина"
+                class="mt-2"
+              >
+                <UInput
+                  :model-value="annotation.reason ?? ''"
+                  size="sm"
+                  class="w-full"
+                  @update:model-value="annotation.reason = String($event)"
+                />
+              </UFormField>
+              <p
+                v-else-if="annotation.reason"
+                class="mt-1 text-muted"
+              >
+                {{ annotation.reason }}
+              </p>
+            </li>
+          </ul>
+        </UCard>
+
+        <UCard>
+          <template #header>
+            <span class="font-medium text-highlighted">Комментарий к работе</span>
+          </template>
+          <UTextarea
+            v-model="comment"
+            :disabled="isDone"
+            :rows="4"
+            placeholder="Общий комментарий ученику"
+            class="w-full"
+          />
+        </UCard>
+
+        <div
+          v-if="!isDone"
+          class="flex items-center justify-between rounded-lg bg-elevated/60 px-4 py-3"
+        >
+          <span class="text-sm text-muted">Итог</span>
+          <span class="text-lg font-semibold text-highlighted">{{ total }} / {{ maxTotal }}</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>

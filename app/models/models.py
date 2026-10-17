@@ -442,6 +442,12 @@ class Assignment(Base):
     max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Показывать ли ученику правильные ответы после сдачи
     show_answers: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, раздел 10.4)
+    show_review: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # Разрешить ученику менять ответы Части 2 после сдачи (ТЗ, раздел 11, опционально)
+    allow_resubmit_part2: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     # Режим прохождения: "trainer" (проверка после каждого задания) или "exam" (ответы в конце)
     mode: Mapped[str] = mapped_column(String(16), default="exam", server_default="exam", nullable=False)
 
@@ -479,3 +485,118 @@ class StudentAnswer(Base):
     answered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     attempt: Mapped[TestAttempt] = relationship(TestAttempt, back_populates="answers")
+
+
+class Review(Base):
+    """Проверка развёрнутого ответа преподавателем (ТЗ, разделы 10, 13).
+
+    Одна проверка на ответ ``StudentAnswer`` Части 2. Черновик (``draft``)
+    можно свободно править, завершённая проверка (``done``) фиксирует журнал
+    замечаний и итоговый балл. Повторное открытие (``reopen``) увеличивает
+    ``reopen_count`` и пишется в историю (ТЗ, раздел 10.3).
+    """
+
+    __tablename__ = "reviews"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Один ответ — одна проверка (уникальность защищает от дублей).
+    student_answer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("student_answers.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    reviewer_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # draft — черновик, done — проверка завершена.
+    status: Mapped[str] = mapped_column(
+        String(16), default="draft", server_default="draft", nullable=False
+    )
+    # Итоговый балл по заданию (сумма баллов по критериям).
+    total_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Сколько раз проверку открывали заново после завершения (история, раздел 10.3).
+    reopen_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    last_reopened_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    criterion_scores: Mapped[List["ReviewCriterionScore"]] = relationship(
+        "ReviewCriterionScore", back_populates="review", cascade="all, delete-orphan"
+    )
+    annotations: Mapped[List["ReviewAnnotation"]] = relationship(
+        "ReviewAnnotation", back_populates="review", cascade="all, delete-orphan"
+    )
+
+
+class ReviewCriterionScore(Base):
+    """Баллы проверки по одному критерию рубрики (ТЗ, раздел 13).
+
+    Хранит снимок кода/названия/максимума критерия: рубрику можно переписать
+    (``PUT /tasks/{id}/rubric`` заменяет критерии), а выставленные баллы должны
+    пережить это. ``criterion_id`` — ссылка на исходный критерий (обнуляется,
+    если критерий удалён).
+    """
+
+    __tablename__ = "review_criterion_scores"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    review_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("reviews.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    criterion_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rubric_criteria.id", ondelete="SET NULL"), nullable=True
+    )
+    criterion_code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    criterion_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    max_points: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    points: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    # Отмеченные элементы эталона (checklist): индексы в `elements` критерия.
+    checked_elements: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+
+    review: Mapped["Review"] = relationship("Review", back_populates="criterion_scores")
+
+
+class ReviewAnnotation(Base):
+    """Замечание журнала снятых баллов (ТЗ, раздел 10.3).
+
+    Преподаватель выделяет фрагмент ответа (``field`` + ``start``/``end`` +
+    ``quote``) либо добавляет замечание без фрагмента. Указывает критерий,
+    необязательный элемент эталона, сколько баллов снято (``points_delta``) и
+    причину из заготовок или свободным текстом.
+    """
+
+    __tablename__ = "review_annotations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    review_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("reviews.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    criterion_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rubric_criteria.id", ondelete="SET NULL"), nullable=True
+    )
+    # Снимок названия критерия и элемента на момент замечания.
+    criterion_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    element_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    element_label: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Сколько баллов снято замечанием (положительное число — снято).
+    points_delta: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    # Причина из типовых заготовок или свободный текст.
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Фрагмент ответа: поле (подпись подполя), позиции [start, end) и цитата.
+    field: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    end: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    quote: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    review: Mapped["Review"] = relationship("Review", back_populates="annotations")

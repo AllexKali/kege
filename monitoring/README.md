@@ -106,6 +106,11 @@ error …) — общие панели фильтруются по ним. Ни�
 | `stimulus_deleted` | info | удалено общее условие |
 | `media_uploaded` | info | медиафайл загружен в собственное хранилище |
 | `media_rejected` | warning | файл медиа отклонён (тип/размер) |
+| `rubric_saved` | info | рубрика задания Части 2 сохранена (есть `criteria_count`, `total_points`) |
+| `review_started` | info | преподаватель начал проверку развёрнутого ответа |
+| `review_completed` | info | проверка завершена (есть `score`, `max_score`, `annotations`) |
+| `review_reopened` | info | завершённая проверка открыта заново (есть `reopen_count`) |
+| `annotation_added` | info | добавлено замечание в журнал снятых баллов |
 
 Полезные запросы LogQL (Explore → datasource **Loki**):
 

@@ -251,11 +251,27 @@ function scoreLabel(attempt: AttemptSummary): string {
           </template>
 
           <template #status-cell="{ row }">
-            <UBadge
-              :label="row.original.is_finished ? 'Сдано' : 'В процессе'"
-              :color="row.original.is_finished ? 'success' : 'warning'"
-              variant="subtle"
-            />
+            <div class="flex flex-wrap items-center gap-1">
+              <UBadge
+                :label="row.original.is_finished ? 'Сдано' : 'В процессе'"
+                :color="row.original.is_finished ? 'success' : 'warning'"
+                variant="subtle"
+              />
+              <UBadge
+                v-if="row.original.review_status === 'awaiting_review'"
+                label="На проверке"
+                color="warning"
+                icon="i-lucide-clock"
+                variant="subtle"
+              />
+              <UBadge
+                v-else-if="row.original.review_status === 'reviewed'"
+                label="Проверено"
+                color="success"
+                icon="i-lucide-clipboard-check"
+                variant="subtle"
+              />
+            </div>
           </template>
 
           <template #score-cell="{ row }">

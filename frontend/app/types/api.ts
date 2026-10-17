@@ -321,6 +321,10 @@ export interface AssignmentResponse {
   deadline: string | null
   max_attempts: number | null
   show_answers: boolean
+  /** Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, 10.4). */
+  show_review: boolean
+  /** Разрешить менять ответы Части 2 после сдачи (ТЗ, 11). */
+  allow_resubmit_part2: boolean
   mode: AssignmentMode
   created_at: string | null
 }
@@ -336,6 +340,8 @@ export interface AssignmentCreate {
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
+  show_review?: boolean
+  allow_resubmit_part2?: boolean
   mode?: AssignmentMode
 }
 
@@ -344,6 +350,8 @@ export interface AssignmentUpdate {
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
+  show_review?: boolean
+  allow_resubmit_part2?: boolean
   mode?: AssignmentMode
 }
 
@@ -415,6 +423,51 @@ export interface CheckAnswerResult {
 
 export type AnswerStatus = 'correct' | 'partial' | 'incorrect' | 'pending_review'
 
+/** Статус ручной проверки попытки (ТЗ, раздел 11). */
+export type AttemptReviewStatus = 'awaiting_review' | 'reviewed'
+
+/** Баллы по одному критерию рубрики (результат проверки). */
+export interface ReviewCriterionScore {
+  id: string
+  criterion_id: string | null
+  criterion_code?: string | null
+  criterion_title?: string | null
+  max_points: number
+  points: number
+  /** Отмеченные элементы эталона (checklist): индексы в `elements`. */
+  checked_elements?: number[]
+}
+
+/** Замечание журнала снятых баллов (ТЗ, 10.3). */
+export interface ReviewAnnotation {
+  id: string
+  criterion_id: string | null
+  criterion_title?: string | null
+  element_index?: number | null
+  element_label?: string | null
+  /** Сколько баллов снято замечанием (положительное число). */
+  points_delta: number
+  reason?: string | null
+  /** Подпись подполя ответа, к которому относится фрагмент. */
+  field?: string | null
+  start?: number | null
+  end?: number | null
+  quote?: string | null
+}
+
+/** Проверка ответа (черновик или завершённая). */
+export interface ReviewResult {
+  id: string
+  status: 'draft' | 'done'
+  total_score: number | null
+  comment?: string | null
+  reviewer_id?: string | null
+  completed_at?: string | null
+  reopen_count?: number
+  criterion_scores: ReviewCriterionScore[]
+  annotations: ReviewAnnotation[]
+}
+
 export interface AttemptTaskDetail {
   task_id: string
   order: number
@@ -431,6 +484,12 @@ export interface AttemptTaskDetail {
   answer_type?: string
   answer_spec?: Record<string, unknown> | null
   stimulus?: StimulusPreview | null
+  /** Структурированный ответ Части 2 (подполя, план). */
+  payload?: Record<string, unknown> | null
+  /** Результат ручной проверки Части 2 (ТЗ, 10.4). */
+  review?: ReviewResult | null
+  /** Эталонный ответ рубрики (показывается при `show_answers`). */
+  reference_answer?: string | null
 }
 
 export interface AttemptDetail {
@@ -444,6 +503,8 @@ export interface AttemptDetail {
   total_tasks: number
   max_score?: number
   answers_revealed: boolean
+  review_revealed?: boolean
+  review_status?: AttemptReviewStatus | null
   started_at: string
   finished_at: string | null
   tasks: AttemptTaskDetail[]
@@ -458,8 +519,105 @@ export interface AttemptSummary {
   is_finished: boolean
   score: number | null
   max_score: number | null
+  review_status?: AttemptReviewStatus | null
   started_at: string
   finished_at: string | null
+}
+
+/** Строка очереди проверки Части 2 (ТЗ, раздел 10.1). */
+export interface ReviewQueueItem {
+  answer_id: string
+  attempt_id: string
+  assignment_id: number | null
+  test_template_id: number
+  variant_title: string | null
+  student_id: string
+  student_username: string | null
+  group_id: number | null
+  group_name: string | null
+  task_id: string
+  task_number: number
+  order: number
+  part: number
+  subject: string | null
+  max_score: number
+  answered_at: string | null
+  submitted_at: string | null
+  review_status: 'none' | 'draft' | 'done'
+}
+
+export interface ReviewQueueResponse {
+  total: number
+  pending: number
+  reviewed: number
+  items: ReviewQueueItem[]
+}
+
+/** Условие задания на экране проверки. */
+export interface ReviewTaskInfo {
+  task_id: string
+  order: number
+  number: number
+  part: number
+  exam_number?: number | null
+  answer_type: string
+  answer_spec?: Record<string, unknown> | null
+  text: string
+  stimulus?: StimulusPreview | null
+  files: AttemptFile[]
+  max_score: number
+}
+
+/** Ответ ученика на экране проверки. */
+export interface ReviewAnswerInfo {
+  payload?: Record<string, unknown> | null
+  user_answer?: string | null
+  answered_at?: string | null
+}
+
+/** Полное состояние экрана проверки (ТЗ, раздел 10.2). */
+export interface ReviewDetail {
+  answer_id: string
+  attempt_id: string
+  assignment_id: number | null
+  test_template_id: number
+  variant_title: string | null
+  student_id: string
+  student_username: string | null
+  show_review: boolean
+  task: ReviewTaskInfo
+  answer: ReviewAnswerInfo
+  rubric: RubricResponse
+  review: ReviewResult | null
+}
+
+export interface ReviewCriterionScorePayload {
+  criterion_id?: string | null
+  criterion_code?: string | null
+  criterion_title?: string | null
+  max_points: number
+  points: number
+  /** Отмеченные элементы эталона (checklist): индексы в `elements`. */
+  checked_elements?: number[]
+}
+
+export interface ReviewAnnotationPayload {
+  criterion_id?: string | null
+  criterion_title?: string | null
+  element_index?: number | null
+  element_label?: string | null
+  points_delta: number
+  reason?: string | null
+  field?: string | null
+  start?: number | null
+  end?: number | null
+  quote?: string | null
+}
+
+export interface ReviewSavePayload {
+  comment?: string | null
+  criterion_scores: ReviewCriterionScorePayload[]
+  annotations: ReviewAnnotationPayload[]
 }
 
 export interface AnalyticsTaskMeta {
