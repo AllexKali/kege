@@ -129,6 +129,9 @@ error …) — общие панели фильтруются по ним. Ни�
 {service="backend"} | json | event=~"variant_created|task_created|variant_imported_json|variant_import_failed|variant_duplicated|task_duplicated"
 {service="backend"} | json | event=~"media_uploaded|media_rejected"
 
+# рубрики Части 2 (Этап 3)
+{service="backend"} | json | event="rubric_saved"
+
 # сколько было сдач попыток (график по времени)
 sum(count_over_time({service="backend"} | json | event="attempt_submitted" [$__auto]))
 ```

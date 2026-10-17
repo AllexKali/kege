@@ -63,6 +63,26 @@ export interface ExtendedSpec {
   fields?: ExtendedField[]
 }
 
+/** Подпункт сложного плана (Часть 2, обществознание, №24). */
+export interface PlanSubPoint {
+  text: string
+}
+
+/** Пункт сложного плана с подпунктами. */
+export interface PlanPoint {
+  text: string
+  children: PlanSubPoint[]
+}
+
+/**
+ * Значение одного подполя развёрнутого ответа:
+ * текст, список текстов или пункты сложного плана.
+ */
+export type ExtendedFieldValue = string | string[] | PlanPoint[]
+
+/** Структурированный ответ Части 2: подпись подполя → значение. */
+export type ExtendedAnswer = Record<string, ExtendedFieldValue>
+
 export type AnswerSpec
   = | MatchingSpec
     | GapTableSpec
@@ -214,4 +234,135 @@ export function isAnswerComplete(
     return splitDigits(value).length > 0
   }
   return String(value ?? '').trim().length > 0
+}
+
+// ---------------------------------------------------- развёрнутый ответ (Часть 2)
+
+/** Подполя разметки развёрнутого ответа (пустой список, если их нет). */
+export function extendedFields(spec: AnswerSpec): ExtendedField[] {
+  const s = (spec ?? {}) as Record<string, unknown>
+  if (!Array.isArray(s.fields)) {
+    return []
+  }
+  return (s.fields as unknown[])
+    .filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object')
+    .map(item => ({
+      label: String(item.label ?? ''),
+      type: (item.type === 'list' || item.type === 'tree' ? item.type : 'text') as ExtendedField['type'],
+      max_length: typeof item.max_length === 'number' ? item.max_length : null
+    }))
+    .filter(field => field.label !== '')
+}
+
+/** Пустой структурированный ответ по разметке: значения — по типу подполя. */
+export function emptyExtendedAnswer(spec: AnswerSpec): ExtendedAnswer {
+  const answer: ExtendedAnswer = {}
+  for (const field of extendedFields(spec)) {
+    answer[field.label] = field.type === 'text' ? '' : []
+  }
+  return answer
+}
+
+/** Приводит произвольный объект к форме разметки (для восстановления черновика). */
+export function normalizeExtendedAnswer(spec: AnswerSpec, value: unknown): ExtendedAnswer {
+  const source = (value && typeof value === 'object' ? value : {}) as Record<string, unknown>
+  const answer: ExtendedAnswer = {}
+  for (const field of extendedFields(spec)) {
+    const raw = source[field.label]
+    if (field.type === 'text') {
+      answer[field.label] = typeof raw === 'string' ? raw : ''
+    } else if (field.type === 'tree') {
+      answer[field.label] = Array.isArray(raw) ? (raw as PlanPoint[]) : []
+    } else {
+      answer[field.label] = Array.isArray(raw) ? (raw as string[]).map(item => String(item)) : []
+    }
+  }
+  return answer
+}
+
+function isEmptyFieldValue(value: ExtendedFieldValue | undefined): boolean {
+  if (value == null) {
+    return true
+  }
+  if (typeof value === 'string') {
+    return value.trim() === ''
+  }
+  if (Array.isArray(value)) {
+    if (value.length === 0) {
+      return true
+    }
+    // Массив строк (список) либо массив пунктов плана.
+    return value.every((item) => {
+      if (typeof item === 'string') {
+        return item.trim() === ''
+      }
+      if (item && typeof item === 'object') {
+        const point = item as PlanPoint
+        return (point.text ?? '').trim() === '' && (point.children ?? []).length === 0
+      }
+      return true
+    })
+  }
+  return false
+}
+
+/** Пуст ли развёрнутый ответ (все подполя не заполнены). */
+export function isExtendedAnswerEmpty(answer: Record<string, unknown> | null | undefined): boolean {
+  const source = answer ?? {}
+  const keys = Object.keys(source)
+  if (keys.length === 0) {
+    return true
+  }
+  return keys.every(key => isEmptyFieldValue(source[key] as ExtendedFieldValue | undefined))
+}
+
+/** Сложный план в читаемый многострочный текст (для предпросмотра ответа). */
+function planPreview(points: PlanPoint[]): string {
+  return points
+    .filter(point => (point.text ?? '').trim() !== '' || (point.children ?? []).length > 0)
+    .map((point, index) => {
+      const head = `${index + 1}. ${(point.text ?? '').trim()}`
+      const subs = (point.children ?? [])
+        .map(child => (child.text ?? '').trim())
+        .filter(Boolean)
+        .map(child => `   - ${child}`)
+      return [head, ...subs].join('\n')
+    })
+    .join('\n')
+}
+
+/**
+ * Текстовый предпросмотр развёрнутого ответа: он же уходит в `user_answer`
+ * (backend хранит превью отдельно, полный ответ — в `payload`).
+ */
+export function extendedAnswerPreview(answer: Record<string, unknown> | null | undefined): string {
+  const source = answer ?? {}
+  return Object.entries(source)
+    .map(([label, value]) => {
+      if (typeof value === 'string') {
+        return value.trim() ? `${label}: ${value.trim()}` : ''
+      }
+      if (Array.isArray(value) && value.length && typeof value[0] === 'object') {
+        const plan = planPreview(value as PlanPoint[])
+        return plan ? `${label}:\n${plan}` : ''
+      }
+      const list = ((value as string[] | undefined) ?? [])
+        .map(item => String(item).trim())
+        .filter(Boolean)
+      return list.length ? `${label}: ${list.join('; ')}` : ''
+    })
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** Требуется ли для развёрнутого ответа план (счётчики самопроверки). */
+export function planCounts(points: PlanPoint[] | null | undefined): { points: number, subpoints: number } {
+  const list = points ?? []
+  return {
+    points: list.filter(point => (point.text ?? '').trim() !== '').length,
+    subpoints: list.reduce(
+      (total, point) => total + (point.children ?? []).filter(child => (child.text ?? '').trim() !== '').length,
+      0
+    )
+  }
 }

@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import type { StimulusResponse, SubjectProfile, TaskPreview } from '~/types/api'
+import type {
+  RubricCriterion,
+  RubricPayload,
+  StimulusResponse,
+  SubjectProfile,
+  TaskPreview
+} from '~/types/api'
 
 /**
  * Форма задания конструктора (Этап 2, ТЗ разделы 5, 8): создание и правка.
@@ -81,6 +87,36 @@ const stimulusSaving = ref(false)
 const fileInput = ref<HTMLInputElement | null>(null)
 const uploading = ref(false)
 
+// --- рубрика проверки Части 2 (ТЗ, раздел 9.2)
+interface RubricElementForm {
+  label: string
+  acceptedText: string
+}
+interface RubricScaleRow {
+  count: number
+  points: number
+}
+interface RubricCriterionForm {
+  code: string
+  title: string
+  maxPoints: number
+  mode: 'checklist' | 'deduction'
+  elements: RubricElementForm[]
+  scaleRows: RubricScaleRow[]
+  cancelOnWrong: boolean
+  penaltyWrongExtra: number | null
+  penaltyWrongExtraMax: number | null
+  penaltyThreshold: number | null
+  notes: string
+}
+
+const rubricReference = ref('')
+const rubricGuidance = ref('')
+const rubricReasons = ref<string[]>([])
+const rubricCriteria = ref<RubricCriterionForm[]>([])
+// Фактический максимум задания (из рубрики), приоритетнее значения профиля.
+const rubricTaskMaxScore = ref<number | null>(null)
+
 const isEdit = computed(() => !!props.task)
 
 const currentSpec = computed(
@@ -111,6 +147,12 @@ watch(open, async (value) => {
   }
 
   await loadStimuli()
+
+  // Рубрику тянем только для уже развёрнутого задания: для другого типа
+  // endpoint вернёт 422, а у нового задания id ещё нет.
+  if (props.task?.answer_type === 'extended') {
+    await loadRubric(props.task.task_id)
+  }
 })
 
 function listToText(value: unknown): string {
@@ -143,6 +185,16 @@ function fillDefaults() {
   strategy.value = ''
   scoringParamsText.value = ''
   stimulusId.value = ''
+  resetRubric()
+}
+
+/** Сбрасывает редактор рубрики (заполняется отдельно после открытия окна). */
+function resetRubric() {
+  rubricReference.value = ''
+  rubricGuidance.value = ''
+  rubricReasons.value = []
+  rubricCriteria.value = []
+  rubricTaskMaxScore.value = null
 }
 
 function fillFromTask(task: TaskPreview) {
@@ -172,6 +224,7 @@ function fillFromTask(task: TaskPreview) {
       max_length: typeof item.max_length === 'number' ? item.max_length : null
     }
   })
+  resetRubric()
 
   const scoring = (task.scoring_config ?? null) as Record<string, unknown> | null
   if (scoring && typeof scoring.strategy === 'string') {
@@ -199,6 +252,184 @@ function addExtendedField() {
 
 function removeExtendedField(index: number) {
   extendedFields.value = extendedFields.value.filter((_, i) => i !== index)
+}
+
+// ---------------------------------------------------- рубрика Части 2
+
+function emptyCriterion(): RubricCriterionForm {
+  return {
+    code: '',
+    title: '',
+    maxPoints: 0,
+    mode: 'checklist',
+    elements: [],
+    scaleRows: [],
+    cancelOnWrong: false,
+    penaltyWrongExtra: null,
+    penaltyWrongExtraMax: null,
+    penaltyThreshold: null,
+    notes: ''
+  }
+}
+
+function addRubricCriterion() {
+  rubricCriteria.value = [...rubricCriteria.value, emptyCriterion()]
+}
+
+function removeRubricCriterion(index: number) {
+  rubricCriteria.value = rubricCriteria.value.filter((_, i) => i !== index)
+}
+
+function addRubricElement(ci: number) {
+  rubricCriteria.value[ci]?.elements.push({ label: '', acceptedText: '' })
+}
+
+function removeRubricElement(ci: number, ei: number) {
+  rubricCriteria.value[ci]?.elements.splice(ei, 1)
+}
+
+function addRubricScaleRow(ci: number) {
+  rubricCriteria.value[ci]?.scaleRows.push({ count: 0, points: 0 })
+}
+
+function removeRubricScaleRow(ci: number, ri: number) {
+  rubricCriteria.value[ci]?.scaleRows.splice(ri, 1)
+}
+
+function addRubricReason() {
+  rubricReasons.value = [...rubricReasons.value, '']
+}
+
+function removeRubricReason(index: number) {
+  rubricReasons.value = rubricReasons.value.filter((_, i) => i !== index)
+}
+
+async function loadRubric(taskId: string) {
+  try {
+    const data = await api.getRubric(taskId)
+    rubricReference.value = data.reference_answer ?? ''
+    rubricGuidance.value = data.guidance ?? ''
+    rubricReasons.value = [...(data.typical_reasons ?? [])]
+    rubricTaskMaxScore.value = data.max_score ?? null
+    rubricCriteria.value = (data.criteria ?? []).map((criterion) => {
+      const penalty = (criterion.penalty ?? {}) as Record<string, unknown>
+      return {
+        code: criterion.code ?? '',
+        title: criterion.title,
+        maxPoints: criterion.max_points,
+        mode: criterion.mode,
+        elements: (criterion.elements ?? []).map(element => ({
+          label: element.label,
+          acceptedText: (element.accepted ?? []).join('\n')
+        })),
+        scaleRows: Object.entries(criterion.scale ?? {}).map(([count, points]) => ({
+          count: Number(count),
+          points: Number(points)
+        })),
+        cancelOnWrong: Boolean(criterion.cancel_on_wrong),
+        penaltyWrongExtra: typeof penalty.wrong_extra === 'number' ? penalty.wrong_extra : null,
+        penaltyWrongExtraMax: typeof penalty.wrong_extra_max === 'number' ? penalty.wrong_extra_max : null,
+        penaltyThreshold: typeof penalty.threshold === 'number' ? penalty.threshold : null,
+        notes: criterion.notes ?? ''
+      }
+    })
+  } catch (err) {
+    rubricCriteria.value = []
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить рубрику')
+  }
+}
+
+const rubricRequiredTotal = computed(
+  () => rubricTaskMaxScore.value ?? currentSpec.value?.max_score ?? null
+)
+
+/** Заполненные критерии (без пустых строк-заготовок). */
+const rubricFilledCriteria = computed(() => rubricCriteria.value.filter(c => c.title.trim()))
+
+const rubricTotal = computed(
+  () => rubricFilledCriteria.value.reduce((sum, c) => sum + (Number(c.maxPoints) || 0), 0)
+)
+
+const rubricSumMismatch = computed(() => {
+  const required = rubricRequiredTotal.value
+  if (required == null || !rubricFilledCriteria.value.length) {
+    return false
+  }
+  return Math.abs(rubricTotal.value - required) > 1e-6
+})
+
+function buildRubricPayload(): RubricPayload {
+  return {
+    reference_answer: rubricReference.value.trim() || null,
+    guidance: rubricGuidance.value.trim() || null,
+    typical_reasons: rubricReasons.value.map(reason => reason.trim()).filter(Boolean),
+    criteria: rubricFilledCriteria.value.map((criterion): RubricCriterion => {
+      const scale: Record<string, number> = {}
+      if (criterion.mode === 'checklist') {
+        for (const row of criterion.scaleRows) {
+          scale[String(Math.max(0, Math.trunc(Number(row.count) || 0)))] = Number(row.points) || 0
+        }
+      }
+      const penalty: Record<string, number> = {}
+      if (criterion.mode === 'deduction') {
+        if (criterion.penaltyWrongExtra != null) {
+          penalty.wrong_extra = Number(criterion.penaltyWrongExtra)
+        }
+        if (criterion.penaltyWrongExtraMax != null) {
+          penalty.wrong_extra_max = Number(criterion.penaltyWrongExtraMax)
+        }
+        if (criterion.penaltyThreshold != null) {
+          penalty.threshold = Number(criterion.penaltyThreshold)
+        }
+      }
+      return {
+        code: criterion.code.trim() || null,
+        title: criterion.title.trim(),
+        max_points: Number(criterion.maxPoints) || 0,
+        mode: criterion.mode,
+        elements: criterion.mode === 'checklist'
+          ? criterion.elements
+              .filter(element => element.label.trim())
+              .map(element => ({
+                label: element.label.trim(),
+                accepted: element.acceptedText.split(/[\n;]/).map(item => item.trim()).filter(Boolean)
+              }))
+          : [],
+        scale,
+        cancel_on_wrong: criterion.mode === 'checklist' ? criterion.cancelOnWrong : false,
+        penalty: criterion.mode === 'deduction' && Object.keys(penalty).length ? penalty : null,
+        notes: criterion.notes.trim() || null
+      }
+    })
+  }
+}
+
+/** Клиентская проверка рубрики до сохранения: понятные сообщения без похода на сервер. */
+function validateRubricForm(): string {
+  if (!rubricFilledCriteria.value.length) {
+    return 'Для развёрнутого ответа добавьте хотя бы один критерий рубрики'
+  }
+  for (const criterion of rubricFilledCriteria.value) {
+    const label = criterion.code.trim() || criterion.title.trim()
+    if (!(Number(criterion.maxPoints) > 0)) {
+      return `Критерий «${label}»: укажите максимум баллов больше нуля`
+    }
+    if (criterion.mode === 'checklist') {
+      if (!criterion.elements.some(element => element.label.trim())) {
+        return `Критерий «${label}»: добавьте элементы эталона`
+      }
+      if (!criterion.scaleRows.length) {
+        return `Критерий «${label}»: задайте шкалу баллов`
+      }
+      if (criterion.scaleRows.some(row => (Number(row.points) || 0) > (Number(criterion.maxPoints) || 0))) {
+        return `Критерий «${label}»: баллы шкалы превышают максимум критерия`
+      }
+    }
+  }
+  if (rubricSumMismatch.value) {
+    return `Сумма баллов критериев (${rubricTotal.value}) должна совпадать с максимумом задания (${rubricRequiredTotal.value})`
+  }
+  return ''
 }
 
 async function createStimulus() {
@@ -313,11 +544,21 @@ async function save() {
     return
   }
 
+  if (answerType.value === 'extended') {
+    const rubricError = validateRubricForm()
+    if (rubricError) {
+      errorMessage.value = rubricError
+      return
+    }
+  }
+
   const answerSpec = buildAnswerSpec()
   saving.value = true
   try {
+    let savedTaskId: string
     if (props.task) {
-      await api.updateTask(props.task.task_id, {
+      savedTaskId = props.task.task_id
+      await api.updateTask(savedTaskId, {
         exam_number: examNumber.value,
         part: currentSpec.value?.part,
         max_score: currentSpec.value?.max_score ?? undefined,
@@ -330,9 +571,8 @@ async function save() {
         comment: comment.value,
         solve_text: solveText.value
       })
-      toast.add({ title: 'Задание сохранено', color: 'success' })
     } else {
-      await api.addTask(props.variantId, {
+      const created = await api.addTask(props.variantId, {
         exam_number: examNumber.value,
         answer_type: answerType.value,
         answer_spec: answerSpec,
@@ -343,8 +583,27 @@ async function save() {
         comment: comment.value || null,
         solve_text: solveText.value || null
       })
-      toast.add({ title: 'Задание добавлено', color: 'success' })
+      savedTaskId = created.id
     }
+
+    if (answerType.value === 'extended') {
+      try {
+        await api.saveRubric(savedTaskId, buildRubricPayload())
+      } catch (err) {
+        // Задание уже сохранено — не создаём дубликат: закрываем форму и
+        // сообщаем, что рубрику нужно поправить отдельно.
+        toast.add({
+          title: props.task ? 'Задание сохранено' : 'Задание добавлено',
+          description: apiErrorMessage(err, 'Не удалось сохранить рубрику'),
+          color: 'warning'
+        })
+        open.value = false
+        emit('saved')
+        return
+      }
+    }
+
+    toast.add({ title: props.task ? 'Задание сохранено' : 'Задание добавлено', color: 'success' })
     open.value = false
     emit('saved')
   } catch (err) {
@@ -653,6 +912,292 @@ async function save() {
           >
             Для развёрнутого ответа опишите хотя бы одно подполе.
           </p>
+        </div>
+
+        <!-- Рубрика проверки Части 2 -->
+        <div
+          v-if="answerType === 'extended'"
+          class="space-y-4 rounded-lg border border-default p-4"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-sm font-medium text-highlighted">
+              Рубрика проверки
+            </p>
+            <UBadge
+              v-if="rubricRequiredTotal != null"
+              :label="`Сумма баллов критериев = ${rubricRequiredTotal} б.`"
+              :color="rubricSumMismatch ? 'warning' : 'neutral'"
+              variant="subtle"
+            />
+          </div>
+          <p class="text-xs text-muted">
+            Критерии проверяет преподаватель. Ученику они не показываются.
+          </p>
+
+          <UFormField
+            label="Эталонный ответ"
+            name="rubric_reference"
+          >
+            <UTextarea
+              v-model="rubricReference"
+              :rows="3"
+              placeholder="Markdown-эталон…"
+              class="w-full"
+            />
+          </UFormField>
+
+          <UFormField
+            label="Указания по оцениванию"
+            name="rubric_guidance"
+          >
+            <UTextarea
+              v-model="rubricGuidance"
+              :rows="2"
+              class="w-full"
+            />
+          </UFormField>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <p class="text-xs font-medium text-highlighted">
+                Типовые причины снятия баллов
+              </p>
+              <UButton
+                label="Добавить"
+                icon="i-lucide-plus"
+                color="neutral"
+                variant="subtle"
+                size="xs"
+                @click="addRubricReason"
+              />
+            </div>
+            <div
+              v-for="(reason, index) in rubricReasons"
+              :key="index"
+              class="flex items-center gap-2"
+            >
+              <UInput
+                v-model="rubricReasons[index]"
+                placeholder="Например: неточность в факте"
+                class="flex-1"
+              />
+              <UButton
+                icon="i-lucide-trash"
+                color="error"
+                variant="ghost"
+                size="sm"
+                aria-label="Удалить причину"
+                @click="removeRubricReason(index)"
+              />
+            </div>
+          </div>
+
+          <div class="space-y-3">
+            <div class="flex items-center justify-between">
+              <p class="text-xs font-medium text-highlighted">
+                Критерии
+              </p>
+              <UButton
+                label="Добавить критерий"
+                icon="i-lucide-plus"
+                color="neutral"
+                variant="subtle"
+                size="xs"
+                @click="addRubricCriterion"
+              />
+            </div>
+
+            <div
+              v-for="(criterion, ci) in rubricCriteria"
+              :key="ci"
+              class="space-y-3 rounded-md border border-default p-3"
+            >
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                <UInput
+                  v-model="criterion.code"
+                  placeholder="Код (24.1)"
+                />
+                <UInput
+                  v-model="criterion.title"
+                  placeholder="Название критерия"
+                  class="sm:col-span-2"
+                />
+                <UInput
+                  v-model.number="criterion.maxPoints"
+                  type="number"
+                  min="0"
+                  step="0.5"
+                  placeholder="Макс. баллов"
+                />
+              </div>
+
+              <div class="flex flex-wrap items-center gap-3">
+                <USelect
+                  v-model="criterion.mode"
+                  :items="[{ label: 'Отметки элементов (checklist)', value: 'checklist' }, { label: 'Снятие баллов (deduction)', value: 'deduction' }]"
+                  class="w-64"
+                />
+                <UCheckbox
+                  v-if="criterion.mode === 'checklist'"
+                  v-model="criterion.cancelOnWrong"
+                  label="Не засчитывать при неверной позиции"
+                />
+                <UButton
+                  icon="i-lucide-trash"
+                  color="error"
+                  variant="ghost"
+                  size="sm"
+                  class="ml-auto"
+                  aria-label="Удалить критерий"
+                  @click="removeRubricCriterion(ci)"
+                />
+              </div>
+
+              <template v-if="criterion.mode === 'checklist'">
+                <div class="space-y-2">
+                  <div class="flex items-center justify-between">
+                    <p class="text-xs font-medium">
+                      Элементы эталона
+                    </p>
+                    <UButton
+                      label="Добавить элемент"
+                      icon="i-lucide-plus"
+                      color="neutral"
+                      variant="subtle"
+                      size="xs"
+                      @click="addRubricElement(ci)"
+                    />
+                  </div>
+                  <div
+                    v-for="(element, ei) in criterion.elements"
+                    :key="ei"
+                    class="flex items-center gap-2"
+                  >
+                    <UInput
+                      v-model="element.label"
+                      placeholder="Элемент эталона"
+                      class="flex-1"
+                    />
+                    <UInput
+                      v-model="element.acceptedText"
+                      placeholder="Синонимы (с новой строки)"
+                      class="flex-1"
+                    />
+                    <UButton
+                      icon="i-lucide-trash"
+                      color="error"
+                      variant="ghost"
+                      size="sm"
+                      aria-label="Удалить элемент"
+                      @click="removeRubricElement(ci, ei)"
+                    />
+                  </div>
+                </div>
+
+                <div class="space-y-2">
+                  <div class="flex items-center justify-between">
+                    <p class="text-xs font-medium">
+                      Шкала: верных элементов → баллы
+                    </p>
+                    <UButton
+                      label="Добавить строку"
+                      icon="i-lucide-plus"
+                      color="neutral"
+                      variant="subtle"
+                      size="xs"
+                      @click="addRubricScaleRow(ci)"
+                    />
+                  </div>
+                  <div
+                    v-for="(row, ri) in criterion.scaleRows"
+                    :key="ri"
+                    class="flex items-center gap-2"
+                  >
+                    <UInput
+                      v-model.number="row.count"
+                      type="number"
+                      min="0"
+                      placeholder="Верных"
+                      class="w-28"
+                    />
+                    <UIcon
+                      name="i-lucide-arrow-right"
+                      class="size-4 text-muted"
+                    />
+                    <UInput
+                      v-model.number="row.points"
+                      type="number"
+                      min="0"
+                      step="0.5"
+                      placeholder="Баллы"
+                      class="w-28"
+                    />
+                    <UButton
+                      icon="i-lucide-trash"
+                      color="error"
+                      variant="ghost"
+                      size="sm"
+                      aria-label="Удалить строку шкалы"
+                      @click="removeRubricScaleRow(ci, ri)"
+                    />
+                  </div>
+                </div>
+              </template>
+
+              <div
+                v-else
+                class="grid grid-cols-1 gap-2 sm:grid-cols-3"
+              >
+                <UFormField label="Штраф за лишнее">
+                  <UInput
+                    v-model.number="criterion.penaltyWrongExtra"
+                    type="number"
+                    step="0.5"
+                    class="w-full"
+                  />
+                </UFormField>
+                <UFormField label="Макс. штраф">
+                  <UInput
+                    v-model.number="criterion.penaltyWrongExtraMax"
+                    type="number"
+                    step="0.5"
+                    class="w-full"
+                  />
+                </UFormField>
+                <UFormField label="Порог замечаний">
+                  <UInput
+                    v-model.number="criterion.penaltyThreshold"
+                    type="number"
+                    min="0"
+                    class="w-full"
+                  />
+                </UFormField>
+              </div>
+
+              <UFormField label="Пояснение для эксперта">
+                <UTextarea
+                  v-model="criterion.notes"
+                  :rows="2"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
+
+            <p
+              v-if="!rubricCriteria.length"
+              class="text-xs text-muted"
+            >
+              Добавьте хотя бы один критерий рубрики.
+            </p>
+          </div>
+
+          <UAlert
+            v-if="rubricSumMismatch"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-triangle-alert"
+            :description="`Сумма баллов критериев (${rubricTotal}) должна совпадать с максимумом задания (${rubricRequiredTotal}).`"
+          />
         </div>
 
         <UFormField

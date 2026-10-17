@@ -246,7 +246,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"login_success|attempt_started|attempt_resumed|answer_checked|attempt_submitted\" [$__auto]))",
+          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"login_success|attempt_started|attempt_resumed|answer_checked|attempt_submitted|rubric_saved\" [$__auto]))",
           "legendFormat": "{{event}}",
           "queryType": "range",
           "refId": "A"
@@ -436,7 +436,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"variant_created|task_created|variant_imported_json|variant_import_failed|variant_duplicated|task_duplicated|stimulus_created|stimulus_deleted|teacher_subjects_changed\" [$__auto]))",
+          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"variant_created|task_created|variant_imported_json|variant_import_failed|variant_duplicated|task_duplicated|stimulus_created|stimulus_deleted|teacher_subjects_changed|rubric_saved\" [$__auto]))",
           "legendFormat": "{{event}}",
           "queryType": "range",
           "refId": "A"

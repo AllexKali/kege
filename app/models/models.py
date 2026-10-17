@@ -255,6 +255,90 @@ class MediaAsset(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class Rubric(Base):
+    """Рубрика задания с развёрнутым ответом (Часть 2, ТЗ разделы 9.2, 13).
+
+    Одна рубрика на задание ``extended``. Критерии (``RubricCriterion``)
+    описывают, как эксперт выставляет баллы: набор элементов эталона со шкалой
+    (``checklist``) либо снятие баллов с максимума за замечания (``deduction``).
+    Сумма ``max_points`` критериев равна ``max_score`` задания.
+    """
+
+    __tablename__ = "rubrics"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Одно задание — одна рубрика (уникальность защищает от дублей).
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="RESTRICT"),
+        default="informatics", server_default="informatics", nullable=False, index=True,
+    )
+    author_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Эталонный ответ (Markdown). Показывается эксперту и, при `show_answers`, ученику.
+    reference_answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Указания по оцениванию для эксперта.
+    guidance: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Типовые причины снятия баллов (список строк-заготовок для журнала замечаний).
+    typical_reasons: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    criteria: Mapped[List["RubricCriterion"]] = relationship(
+        "RubricCriterion", back_populates="rubric",
+        cascade="all, delete-orphan", order_by="RubricCriterion.order",
+    )
+
+
+class RubricCriterion(Base):
+    """Критерий рубрики (ТЗ, раздел 9.2).
+
+    ``mode='checklist'`` — эксперт отмечает элементы эталона, баллы берутся из
+    ``scale`` по числу верных элементов. ``mode='deduction'`` — старт с
+    ``max_points``, баллы снимаются замечаниями (журнал замечаний, ТЗ раздел 10.3).
+    """
+
+    __tablename__ = "rubric_criteria"
+    __table_args__ = (
+        UniqueConstraint("rubric_id", "order", name="uq_rubric_criteria_rubric_order"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    rubric_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rubrics.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    # Порядок критерия в рубрике (24.1, 24.2, …).
+    order: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    # Код критерия из демоварианта (24.1, 25.2 и т.п.), необязательный.
+    code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    max_points: Mapped[float] = mapped_column(Float, default=1.0, server_default="1", nullable=False)
+    # checklist | deduction.
+    mode: Mapped[str] = mapped_column(
+        String(16), default="checklist", server_default="checklist", nullable=False
+    )
+    # Элементы эталона (checklist): [{"label": "...", "accepted": ["..."]}, ...].
+    elements: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    # Шкала «число верных элементов → баллы»: {"3": 2, "2": 1, "0": 0}.
+    scale: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Правило «элемент не засчитывается при неверной позиции рядом с верной».
+    cancel_on_wrong: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # Штрафные правила: {"wrong_extra": -1, "wrong_extra_max": 0, "threshold": 2}.
+    penalty: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Пояснение для эксперта по этому критерию.
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    rubric: Mapped["Rubric"] = relationship("Rubric", back_populates="criteria")
+
 
 class TaskFile(Base):
     __tablename__ = "task_files"

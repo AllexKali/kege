@@ -1,6 +1,8 @@
 import type {
   ImportVariantJsonResponse,
   MediaResponse,
+  RubricPayload,
+  RubricResponse,
   StimulusCreate,
   StimulusResponse,
   TaskCreate,
@@ -89,6 +91,15 @@ export function useConstructorApi() {
     /** Удалить медиафайл (автор или администратор). */
     deleteMedia: (id: string) =>
       request<null>(`/api/v1/media/${id}`, { method: 'DELETE' }),
+
+    /** Рубрика задания Части 2 (пустая структура, если ещё не заведена). */
+    getRubric: (taskId: string) =>
+      request<RubricResponse>(`/api/v1/tasks/${taskId}/rubric`),
+    saveRubric: (taskId: string, body: RubricPayload) =>
+      request<RubricResponse>(`/api/v1/tasks/${taskId}/rubric`, {
+        method: 'PUT',
+        body
+      }),
 
     /** Удалить условие. */
     deleteStimulus: (id: string) =>

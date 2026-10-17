@@ -245,6 +245,43 @@ export interface TaskUpdate {
   stimulus_id?: string | null
 }
 
+export interface RubricElement {
+  label: string
+  accepted?: string[]
+}
+
+export interface RubricCriterion {
+  /** ID критерия в БД (нужен экрану проверки Части 2). */
+  id?: string | null
+  code?: string | null
+  title: string
+  max_points: number
+  mode: 'checklist' | 'deduction'
+  elements?: RubricElement[]
+  scale?: Record<string, number>
+  cancel_on_wrong?: boolean
+  penalty?: Record<string, unknown> | null
+  notes?: string | null
+}
+
+export interface RubricPayload {
+  reference_answer?: string | null
+  guidance?: string | null
+  typical_reasons?: string[]
+  criteria: RubricCriterion[]
+}
+
+export interface RubricResponse {
+  task_id?: string | null
+  subject?: string | null
+  max_score?: number | null
+  exists: boolean
+  reference_answer?: string | null
+  guidance?: string | null
+  typical_reasons?: string[]
+  criteria: RubricCriterion[]
+}
+
 export interface TaskResponse {
   id: string
   external_task_id: number | null
@@ -333,6 +370,8 @@ export interface AttemptTask {
   answer_spec?: Record<string, unknown> | null
   /** Общее условие группы заданий (текст источника и т.п.). */
   stimulus?: StimulusPreview | null
+  /** Структурированный ответ Части 2 (подполя, план). */
+  payload?: Record<string, unknown> | null
 }
 
 export interface StartedAttempt {
@@ -349,6 +388,7 @@ export interface StartedAttempt {
 export interface AttemptSubmitItem {
   task_id: string
   user_answer: string
+  payload?: Record<string, unknown> | null
 }
 
 export interface AttemptResult {

@@ -37,6 +37,8 @@ class StartAttemptRequest(BaseModel):
 class SubmitAnswerItem(BaseModel):
     task_id: uuid.UUID
     user_answer: str
+    # Структурированный ответ (Часть 2: подполя, план) — ТЗ, раздел 9.1.
+    payload: Optional[dict] = None
 
 
 class SubmitAttemptRequest(BaseModel):
@@ -46,6 +48,7 @@ class SubmitAttemptRequest(BaseModel):
 class CheckAnswerRequest(BaseModel):
     task_id: uuid.UUID
     user_answer: str = ""
+    payload: Optional[dict] = None
 
 
 class SaveAnswersRequest(BaseModel):
@@ -124,14 +127,24 @@ async def _template_max_score(session: AsyncSession, template_id: int) -> float:
     return float(sum(_task_max_points(task) for task in rows))
 
 
-def _apply_answer(answer: StudentAnswer, task: Task, user_answer: str) -> tuple[str, float]:
+def _apply_answer(
+    answer: StudentAnswer,
+    task: Task,
+    user_answer: str,
+    payload: Optional[dict] = None,
+) -> tuple[str, float]:
     """Проверяет ответ и записывает результат в строку StudentAnswer.
 
     Развёрнутые ответы (Часть 2) автоматически не оцениваются — им ставится
     статус ``pending_review`` (ТЗ, раздел 6.2). Остальные проверяются по
     конфигурации задания, а без неё — легаси-логикой информатики.
+
+    ``user_answer`` — текстовое представление ответа (обрезается до длины
+    колонки), ``payload`` — структурированный ответ Части 2 (подполя, план).
     """
-    answer.user_answer = user_answer
+    answer.user_answer = (user_answer or "")[:255]
+    if payload is not None:
+        answer.payload = payload
     if _is_manual_review(task):
         answer.is_correct = False
         answer.status = STATUS_PENDING_REVIEW
@@ -282,6 +295,7 @@ async def start_test_attempt(
             "stimulus": _stimulus_view(task),
             "files": [{"id": f.id, "name": f.name, "relative_url": f.relative_url} for f in task.files],
             "user_answer": saved.user_answer if saved else "",
+            "payload": saved.payload if saved else None,
             "status": saved.status if saved else None,
         })
 
@@ -349,15 +363,16 @@ async def submit_test_attempt(
             row = StudentAnswer(
                 attempt_id=attempt.id,
                 task_id=ans.task_id,
-                user_answer=ans.user_answer,
+                user_answer=(ans.user_answer or "")[:255],
                 is_correct=False,
                 status="incorrect",
                 points=0.0,
+                payload=ans.payload,
             )
             session.add(row)
             answers_by_task[ans.task_id] = row
 
-        _apply_answer(row, task, ans.user_answer)
+        _apply_answer(row, task, ans.user_answer, ans.payload)
 
     # 5. Итоговый балл — сумма баллов за все сохранённые ответы
     await session.flush()
@@ -444,15 +459,18 @@ async def save_attempt_answers(
             row = StudentAnswer(
                 attempt_id=attempt.id,
                 task_id=ans.task_id,
-                user_answer=ans.user_answer,
+                user_answer=(ans.user_answer or "")[:255],
                 is_correct=False,
                 status="incorrect",
                 points=0.0,
+                payload=ans.payload,
             )
             session.add(row)
             answers_by_task[ans.task_id] = row
         else:
-            row.user_answer = ans.user_answer
+            row.user_answer = (ans.user_answer or "")[:255]
+            if ans.payload is not None:
+                row.payload = ans.payload
 
     await session.commit()
     return {"saved": len(data.answers)}
@@ -509,14 +527,15 @@ async def check_task_answer(
         row = StudentAnswer(
             attempt_id=attempt.id,
             task_id=data.task_id,
-            user_answer=data.user_answer,
+            user_answer=(data.user_answer or "")[:255],
             is_correct=False,
             status="incorrect",
             points=0.0,
+            payload=data.payload,
         )
         session.add(row)
 
-    status, points = _apply_answer(row, task, data.user_answer)
+    status, points = _apply_answer(row, task, data.user_answer, data.payload)
 
     await session.flush()
     attempt.score = await _attempt_score(session, attempt.id)
@@ -642,6 +661,8 @@ class AttemptTaskDetail(BaseModel):
     answer_spec: Optional[dict] = None
     stimulus: Optional[dict] = None
     files: List[AttemptFile] = []
+    # Структурированный ответ Части 2 (подполя, план).
+    payload: Optional[dict] = None
 
 
 @router.get("/{attempt_id}")
@@ -725,6 +746,7 @@ async def get_attempt_details(
                 answer_spec=task.answer_spec,
                 stimulus=_stimulus_view(task),
                 files=[AttemptFile.model_validate(f) for f in task.files],
+                payload=ans.payload if ans else None,
             )
         )
 

@@ -4,14 +4,20 @@ import { describe, expect, it } from 'vitest'
 import {
   answerSlotCount,
   answerTypeLabel,
+  emptyExtendedAnswer,
+  extendedAnswerPreview,
+  extendedFields,
   isAnswerComplete,
   isDigitChosen,
+  isExtendedAnswerEmpty,
   isMultiSelectType,
   isPositionalType,
   isTextType,
   joinDigits,
   moveItem,
   normalizeDigits,
+  normalizeExtendedAnswer,
+  planCounts,
   slotValues,
   specItems,
   specOptions,
@@ -129,5 +135,72 @@ describe('полнота ответа', () => {
   it('текстовые типы — непустая строка', () => {
     expect(isAnswerComplete('short_text', null, 'Иван')).toBe(true)
     expect(isAnswerComplete('short_text', null, '   ')).toBe(false)
+  })
+})
+
+describe('развёрнутый ответ Части 2', () => {
+  const spec = {
+    fields: [
+      { label: 'Обоснование', type: 'text', max_length: 100 },
+      { label: 'Примеры', type: 'list' },
+      { label: 'План', type: 'tree' }
+    ]
+  }
+
+  it('extendedFields нормализует разметку и типы', () => {
+    const fields = extendedFields(spec)
+    expect(fields.map(field => field.label)).toEqual(['Обоснование', 'Примеры', 'План'])
+    expect(fields[0].type).toBe('text')
+    expect(fields[1].type).toBe('list')
+    expect(fields[2].type).toBe('tree')
+    expect(fields[0].max_length).toBe(100)
+    // Неизвестный тип трактуется как текст, пустые подписи отбрасываются.
+    expect(extendedFields({ fields: [{ label: 'X', type: 'weird' }, { label: '' }] })[0].type).toBe('text')
+    expect(extendedFields({ fields: [{ label: 'X', type: 'weird' }, { label: '' }] })).toHaveLength(1)
+    expect(extendedFields(null)).toEqual([])
+  })
+
+  it('emptyExtendedAnswer создаёт значения по типу подполя', () => {
+    expect(emptyExtendedAnswer(spec)).toEqual({
+      Обоснование: '',
+      Примеры: [],
+      План: []
+    })
+  })
+
+  it('normalizeExtendedAnswer приводит черновик к форме разметки', () => {
+    const restored = normalizeExtendedAnswer(spec, { Обоснование: 'текст', Примеры: ['а', 'б'] })
+    expect(restored['Обоснование']).toBe('текст')
+    expect(restored['Примеры']).toEqual(['а', 'б'])
+    expect(restored['План']).toEqual([])
+  })
+
+  it('isExtendedAnswerEmpty различает пустой и заполненный ответ', () => {
+    expect(isExtendedAnswerEmpty(null)).toBe(true)
+    expect(isExtendedAnswerEmpty({})).toBe(true)
+    expect(isExtendedAnswerEmpty({ Обоснование: '   ', Примеры: ['', ''] })).toBe(true)
+    expect(isExtendedAnswerEmpty({ Обоснование: 'есть' })).toBe(false)
+    expect(isExtendedAnswerEmpty({ План: [{ text: 'Пункт', children: [] }] })).toBe(false)
+  })
+
+  it('extendedAnswerPreview собирает подписи и план', () => {
+    const preview = extendedAnswerPreview({
+      Обоснование: 'потому что',
+      Примеры: ['раз', 'два'],
+      План: [{ text: 'Пункт', children: [{ text: 'Подпункт' }] }]
+    })
+    expect(preview).toContain('Обоснование: потому что')
+    expect(preview).toContain('Примеры: раз; два')
+    expect(preview).toContain('1. Пункт')
+    expect(preview).toContain('- Подпункт')
+  })
+
+  it('planCounts считает пункты и подпункты', () => {
+    expect(planCounts([
+      { text: 'A', children: [{ text: 'a1' }, { text: 'a2' }] },
+      { text: 'B', children: [] },
+      { text: '  ', children: [{ text: 'x' }] }
+    ])).toEqual({ points: 2, subpoints: 3 })
+    expect(planCounts(null)).toEqual({ points: 0, subpoints: 0 })
   })
 })
