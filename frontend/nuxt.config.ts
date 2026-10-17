@@ -40,6 +40,15 @@ export default defineNuxtConfig({
 
   compatibilityDate: '2026-06-30',
 
+  // katex импортируется лениво из app/utils/sanitize.ts; без pre-bundle
+  // Vite находит его только во время выполнения в dev-режиме и заставляет
+  // перезагружать страницу.
+  vite: {
+    optimizeDeps: {
+      include: ['katex']
+    }
+  },
+
   eslint: {
     config: {
       stylistic: {

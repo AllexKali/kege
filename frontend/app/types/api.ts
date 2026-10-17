@@ -668,10 +668,96 @@ export interface VariantAnalytics {
   /** Режим, если он одинаков у всех назначений, иначе null. */
   mode: 'trainer' | 'exam' | null
   max_score: number
+  subject: string
   tasks: AnalyticsTaskMeta[]
   assigned_count: number
   submissions_count: number
   submissions: AnalyticsSubmission[]
+}
+
+/** Статистика по одному критерию Части 2 (ТЗ, раздел 12). */
+export interface CriteriaStat {
+  task_number: number
+  criterion_code: string | null
+  criterion_title: string | null
+  max_points: number
+  points: number
+  loss: number
+  loss_share_percent: number
+  reviews_count: number
+}
+
+export interface CriteriaAnalytics {
+  subject: string
+  assignment_id: number | null
+  test_template_id: number | null
+  group_id: number | null
+  reviews_count: number
+  total_loss: number
+  criteria: CriteriaStat[]
+}
+
+/** Срез по типовым причинам снятия баллов. */
+export interface CriteriaReason {
+  reason: string
+  count: number
+  points_delta: number
+  share_percent: number
+}
+
+export interface CriteriaReasons {
+  subject: string
+  assignment_id: number | null
+  test_template_id: number | null
+  group_id: number | null
+  total_annotations: number
+  reasons: CriteriaReason[]
+}
+
+/** Баллы по критерию в одной проверке (динамика ученика). */
+export interface StudentCriteriaPoint {
+  criterion_code: string | null
+  criterion_title: string | null
+  max_points: number
+  points: number
+}
+
+export interface StudentCriteriaEntry {
+  attempt_id: string
+  test_template_id: number
+  variant_title: string | null
+  subject: string
+  finished_at: string | null
+  score: number | null
+  test_score: number | null
+  criteria: StudentCriteriaPoint[]
+}
+
+export interface StudentCriteriaAnalytics {
+  student_id: string
+  username: string
+  subject: string | null
+  points: StudentCriteriaEntry[]
+}
+
+/** Строка шкалы перевода: первичный балл → тестовый балл. */
+export interface ScoreScaleRow {
+  primary_score: number
+  test_score: number
+}
+
+export interface ScoreScale {
+  subject: string
+  year: number
+  max_primary_score: number | null
+  rows: ScoreScaleRow[]
+}
+
+export interface ScoreScaleConvert {
+  subject: string
+  year: number
+  primary_score: number
+  test_score: number | null
 }
 
 export interface StudentCredentials {

@@ -73,10 +73,27 @@ const extendedFields = ref<Array<{ label: string, type: string, max_length: numb
 // --- правила проверки
 const strategy = ref('')
 const scoringParamsText = ref('')
+// USelect (Nuxt UI v3) запрещает item с value: '' — «пусто» маппится на сентинел,
+// в логику ниже strategy остаётся ''.
+const NO_STRATEGY = '__default__'
+const strategySelect = computed<string>({
+  get: () => strategy.value || NO_STRATEGY,
+  set: (value) => {
+    strategy.value = value === NO_STRATEGY ? '' : value
+  }
+})
 
 // --- общее условие (stimulus)
 const stimuli = ref<StimulusResponse[]>([])
 const stimulusId = ref<string>('')
+// Аналогично: «Без условия» не может иметь пустой value (см. NO_STRATEGY).
+const NO_STIMULUS = '__none__'
+const stimulusSelect = computed<string>({
+  get: () => stimulusId.value || NO_STIMULUS,
+  set: (value) => {
+    stimulusId.value = value === NO_STIMULUS ? '' : value
+  }
+})
 const stimulusFormOpen = ref(false)
 const stimulusKind = ref('text')
 const stimulusTitle = ref('')
@@ -1220,8 +1237,8 @@ async function save() {
             description="Если не задана — применяется стратегия по умолчанию для типа ответа."
           >
             <USelect
-              v-model="strategy"
-              :items="[{ label: 'По умолчанию', value: '' }, ...(profile?.strategies ?? []).map(name => ({ label: STRATEGY_LABELS[name] ?? name, value: name }))]"
+              v-model="strategySelect"
+              :items="[{ label: 'По умолчанию', value: NO_STRATEGY }, ...(profile?.strategies ?? []).map(name => ({ label: STRATEGY_LABELS[name] ?? name, value: name }))]"
               class="w-full"
             />
           </UFormField>
@@ -1246,8 +1263,8 @@ async function save() {
             name="stimulus_id"
           >
             <USelect
-              v-model="stimulusId"
-              :items="[{ label: 'Без условия', value: '' }, ...stimuli.map(item => ({ label: item.title || `${item.kind} · ${item.id.slice(0, 8)}`, value: item.id }))]"
+              v-model="stimulusSelect"
+              :items="[{ label: 'Без условия', value: NO_STIMULUS }, ...stimuli.map(item => ({ label: item.title || `${item.kind} · ${item.id.slice(0, 8)}`, value: item.id }))]"
               class="w-full"
             />
           </UFormField>

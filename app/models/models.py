@@ -600,3 +600,35 @@ class ReviewAnnotation(Base):
     )
 
     review: Mapped["Review"] = relationship("Review", back_populates="annotations")
+
+
+# ----------------------------------------------------------------------
+# ШКАЛА ПЕРЕВОДА БАЛЛОВ (ТЗ, разделы 4.2, 13, 18.5)
+#
+# Для предмета и года хранится таблица «первичный балл → тестовый балл». Она
+# позволяет аналитике и разбору попытки показать итог в тестовых баллах
+# (например, 100-балльная шкала информатики). Шкала настраивается через API
+# (``GET/PUT /api/v1/score-scales``); профили предметов живут в коде.
+# ----------------------------------------------------------------------
+
+class ScoreScale(Base):
+    """Строка шкалы перевода первичного балла в тестовый (ТЗ, раздел 13)."""
+
+    __tablename__ = "score_scales"
+    __table_args__ = (
+        UniqueConstraint(
+            "subject", "year", "primary_score",
+            name="uq_score_scales_subject_year_primary",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    # Год экзамена, к которому относится шкала (например, 2027).
+    year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    # Первичный балл (0..max) и соответствующий ему тестовый балл (0..100).
+    primary_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    test_score: Mapped[int] = mapped_column(Integer, nullable=False)

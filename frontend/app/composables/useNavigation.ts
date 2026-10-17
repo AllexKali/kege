@@ -19,7 +19,8 @@ export function useDashboardNav() {
         { label: 'Назначения', icon: 'i-lucide-calendar-clock', to: '/dashboard/assignments' },
         { label: 'К проверке', icon: 'i-lucide-clipboard-check', to: '/dashboard/reviews' },
         { label: 'Ученики', icon: 'i-lucide-user-search', to: '/dashboard/students' },
-        { label: 'Аналитика', icon: 'i-lucide-chart-column', to: '/dashboard/analytics' }
+        { label: 'Аналитика', icon: 'i-lucide-chart-column', to: '/dashboard/analytics' },
+        { label: 'Шкала перевода', icon: 'i-lucide-scale', to: '/dashboard/score-scales' }
       )
       if (auth.isAdmin.value) {
         main.push({ label: 'Пользователи', icon: 'i-lucide-shield-check', to: '/dashboard/users' })

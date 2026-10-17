@@ -107,6 +107,7 @@ error …) — общие панели фильтруются по ним. Ни�
 | `media_uploaded` | info | медиафайл загружен в собственное хранилище |
 | `media_rejected` | warning | файл медиа отклонён (тип/размер) |
 | `rubric_saved` | info | рубрика задания Части 2 сохранена (есть `criteria_count`, `total_points`) |
+| `score_scale_updated` | info | шкала перевода первичного балла обновлена (есть `subject`, `rows`) |
 | `review_started` | info | преподаватель начал проверку развёрнутого ответа |
 | `review_completed` | info | проверка завершена (есть `score`, `max_score`, `annotations`) |
 | `review_reopened` | info | завершённая проверка открыта заново (есть `reopen_count`) |
@@ -136,6 +137,12 @@ error …) — общие панели фильтруются по ним. Ни�
 
 # рубрики Части 2 (Этап 3)
 {service="backend"} | json | event="rubric_saved"
+
+# шкала перевода (Этап 5)
+{service="backend"} | json | event="score_scale_updated"
+
+# проверка Части 2 (Этап 4)
+{service="backend"} | json | event=~"review_started|review_completed|review_reopened|annotation_added"
 
 # сколько было сдач попыток (график по времени)
 sum(count_over_time({service="backend"} | json | event="attempt_submitted" [$__auto]))
