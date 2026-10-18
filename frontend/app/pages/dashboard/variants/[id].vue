@@ -28,6 +28,7 @@ const downloadingFiles = ref(false)
 // Конструктор: форма задания, удаление, перестановка, экспорт, предпросмотр.
 const taskFormOpen = ref(false)
 const editingTask = ref<TaskPreview | null>(null)
+const knowledgePickerOpen = ref(false)
 const removeOpen = ref(false)
 const removeTarget = ref<TaskPreview | null>(null)
 const removing = ref(false)
@@ -133,6 +134,11 @@ function openCreate() {
 function openEdit(task: TaskPreview) {
   editingTask.value = task
   taskFormOpen.value = true
+}
+
+/** Открывает выбор заданий из базы знаний (ТЗ, раздел 8). */
+function openKnowledgePicker() {
+  knowledgePickerOpen.value = true
 }
 
 /** Перестановка заданий: отправляем новый порядок в backend и обновляем список. */
@@ -432,6 +438,15 @@ async function duplicateTask(task: TaskPreview) {
           @click="openCreate"
         />
         <UButton
+          v-if="canManage && variant.subject"
+          label="Из базы знаний"
+          icon="i-lucide-book-open"
+          color="neutral"
+          variant="subtle"
+          size="sm"
+          @click="openKnowledgePicker"
+        />
+        <UButton
           v-if="variant.tasks.length"
           label="Предпросмотр ученика"
           icon="i-lucide-eye"
@@ -671,6 +686,14 @@ async function duplicateTask(task: TaskPreview) {
       :profile="profile"
       :task="editingTask"
       @saved="onTaskSaved"
+    />
+
+    <KnowledgeTaskPickerModal
+      v-if="variant && variant.subject"
+      v-model:open="knowledgePickerOpen"
+      :variant-id="variantId"
+      :subject="variant.subject ?? ''"
+      @added="onTaskSaved"
     />
 
     <!-- Предпросмотр глазами ученика: виджеты ответов, без сохранения. -->

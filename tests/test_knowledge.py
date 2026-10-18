@@ -1,0 +1,274 @@
+"""База знаний заданий (ТЗ, раздел 8): задания без привязки к варианту.
+
+Проверяем создание/список/редактирование/удаление заданий по предмету, общее
+условие (stimulus) как общий элемент, попадание задания, созданного в варианте,
+в базу знаний, а также сборку варианта из выбранных заданий.
+"""
+import uuid
+
+from tests.conftest import get_user_id
+
+EXTENDED_SPEC = {"fields": [{"label": "Аргумент", "type": "text", "max_length": 100}]}
+
+
+async def _create_kb_task(client, headers, subject="informatics", exam_number=1, **extra):
+    body = {
+        "subject": subject,
+        "exam_number": exam_number,
+        "answer_type": "text",
+        "key": "42",
+        "text": "<p>Условие</p>",
+    }
+    body.update(extra)
+    return await client.post("/api/v1/knowledge/tasks", json=body, headers=headers)
+
+
+async def _create_variant(client, headers, subject="informatics", title="Вариант", **extra):
+    body = {"subject": subject, "title": title}
+    body.update(extra)
+    return await client.post("/api/v1/tasks/variants", json=body, headers=headers)
+
+
+async def _set_teacher_subjects(client, admin_headers, username, subjects):
+    user_id = await get_user_id(username)
+    resp = await client.put(
+        f"/api/v1/users/{user_id}/subjects", json={"subjects": subjects}, headers=admin_headers
+    )
+    assert resp.status_code == 200, resp.text
+
+
+async def test_create_task_standalone(client, admin_headers):
+    resp = await _create_kb_task(client, admin_headers)
+    assert resp.status_code == 201, resp.text
+    body = resp.json()
+    assert body["task_id"] == body["id"]
+    assert body["subject"] == "informatics"
+    assert body["exam_number"] == 1
+    assert body["number"] == 1
+    assert body["uses_count"] == 0
+    assert body["author_username"] == "admin"
+    # Профильный максимум баллов подставлен автоматически.
+    assert body["max_score"] == 1
+
+
+async def test_create_task_requires_subject_access(client, admin_headers, teacher_headers):
+    # По умолчанию учитель назначается только на информатику.
+    resp = await _create_kb_task(
+        client, admin_headers, subject="history", exam_number=1, answer_type="matching", key="23"
+    )
+    assert resp.status_code == 201, resp.text
+
+    teacher_resp = await _create_kb_task(
+        client, teacher_headers, subject="history", exam_number=1, answer_type="matching", key="23"
+    )
+    assert teacher_resp.status_code == 403
+
+
+async def test_create_task_validates_answer_type(client, admin_headers):
+    # Для информатики номер 1 — не текстовый ответ.
+    resp = await _create_kb_task(client, admin_headers, exam_number=1, answer_type="matching")
+    assert resp.status_code == 422, resp.text
+
+
+async def test_create_extended_task(client, admin_headers):
+    resp = await _create_kb_task(
+        client,
+        admin_headers,
+        subject="history",
+        exam_number=13,
+        part=2,
+        answer_type="extended",
+        key="",
+        answer_spec=EXTENDED_SPEC,
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["part"] == 2
+    assert resp.json()["answer_type"] == "extended"
+
+
+async def test_list_filters_by_subject(client, admin_headers):
+    await _create_kb_task(client, admin_headers, subject="informatics", exam_number=1)
+    await _create_kb_task(client, admin_headers, subject="history", exam_number=1)
+
+    listed = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics", headers=admin_headers
+    )
+    assert listed.status_code == 200, listed.text
+    assert [task["subject"] for task in listed.json()] == ["informatics"]
+
+
+async def test_list_restricted_to_teacher_subjects(client, admin_headers, teacher_headers):
+    await _create_kb_task(client, admin_headers, subject="informatics", exam_number=1)
+    await _create_kb_task(client, admin_headers, subject="history", exam_number=1)
+
+    listed = await client.get("/api/v1/knowledge/tasks", headers=teacher_headers)
+    assert listed.status_code == 200, listed.text
+    assert [task["subject"] for task in listed.json()] == ["informatics"]
+
+
+async def test_list_search(client, admin_headers):
+    await _create_kb_task(client, admin_headers, exam_number=1, key="42", text="<p>яблоко</p>")
+    await _create_kb_task(client, admin_headers, exam_number=2, key="77", text="<p>банан</p>")
+
+    listed = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics&search=яблоко", headers=admin_headers
+    )
+    assert listed.status_code == 200, listed.text
+    assert [task["exam_number"] for task in listed.json()] == [1]
+
+
+async def test_task_created_in_variant_lands_in_kb(client, admin_headers):
+    variant_id = (await _create_variant(client, admin_headers)).json()["id"]
+    added = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks",
+        json={"exam_number": 2, "answer_type": "text", "key": "7", "text": "t"},
+        headers=admin_headers,
+    )
+    assert added.status_code == 201, added.text
+
+    listed = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics", headers=admin_headers
+    )
+    assert listed.status_code == 200, listed.text
+    task = next(t for t in listed.json() if t["exam_number"] == 2)
+    assert task["uses_count"] == 1
+
+
+async def test_add_kb_tasks_to_variant(client, admin_headers):
+    task_id = (await _create_kb_task(client, admin_headers, exam_number=3)).json()["task_id"]
+    variant_id = (await _create_variant(client, admin_headers)).json()["id"]
+
+    resp = await client.post(
+        f"/api/v1/knowledge/variants/{variant_id}/tasks/bulk",
+        json={"task_ids": [task_id]},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json() == {"added": 1, "tasks_count": 1}
+
+    detail = await client.get(f"/api/v1/tasks/variants/{variant_id}", headers=admin_headers)
+    assert detail.json()["tasks_count"] == 1
+
+
+async def test_create_variant_from_tasks_sorted(client, admin_headers):
+    ids = []
+    for number in (3, 1, 2):
+        ids.append((await _create_kb_task(client, admin_headers, exam_number=number)).json()["task_id"])
+
+    resp = await client.post(
+        "/api/v1/knowledge/variants/from-tasks",
+        json={"subject": "informatics", "title": "Сборка", "task_ids": ids},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    variant_id = resp.json()["id"]
+
+    detail = await client.get(f"/api/v1/tasks/variants/{variant_id}", headers=admin_headers)
+    numbers = [task["exam_number"] for task in detail.json()["tasks"]]
+    assert numbers == [1, 2, 3]
+
+
+async def test_from_tasks_rejects_other_subject(client, admin_headers):
+    info_id = (await _create_kb_task(client, admin_headers, subject="informatics")).json()["task_id"]
+    history_id = (
+        await _create_kb_task(
+            client,
+            admin_headers,
+            subject="history",
+            exam_number=13,
+            part=2,
+            answer_type="extended",
+            key="",
+            answer_spec=EXTENDED_SPEC,
+        )
+    ).json()["task_id"]
+
+    resp = await client.post(
+        "/api/v1/knowledge/variants/from-tasks",
+        json={"subject": "informatics", "title": "Сборка", "task_ids": [info_id, history_id]},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 422, resp.text
+
+
+async def test_list_groups_by_stimulus(client, admin_headers):
+    stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "title": "Общее", "content": "текст"},
+        headers=admin_headers,
+    )
+    assert stimulus.status_code == 201, stimulus.text
+    stimulus_id = stimulus.json()["id"]
+
+    for number in (19, 20, 21):
+        resp = await _create_kb_task(
+            client, admin_headers, exam_number=number, stimulus_id=stimulus_id
+        )
+        assert resp.status_code == 201, resp.text
+
+    listed = await client.get(
+        f"/api/v1/knowledge/tasks?subject=informatics&stimulus_id={stimulus_id}",
+        headers=admin_headers,
+    )
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert {task["exam_number"] for task in body} == {19, 20, 21}
+    assert all(task["stimulus"]["title"] == "Общее" for task in body)
+
+
+async def test_get_and_delete_kb_task(client, admin_headers):
+    task_id = (await _create_kb_task(client, admin_headers)).json()["task_id"]
+
+    got = await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+    assert got.status_code == 200, got.text
+    assert got.json()["task_id"] == task_id
+
+    deleted = await client.delete(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+    assert deleted.status_code == 204, deleted.text
+
+    gone = await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+    assert gone.status_code == 404
+
+
+async def test_delete_forbidden_for_other_author(client, admin_headers, teacher_headers, teacher2_headers):
+    # teacher создаёт задание информатики; teacher2 тоже информатика, но не автор.
+    task_id = (await _create_kb_task(client, teacher_headers)).json()["task_id"]
+
+    resp = await client.delete(f"/api/v1/knowledge/tasks/{task_id}", headers=teacher2_headers)
+    assert resp.status_code == 403, resp.text
+
+
+async def test_list_filters_unassigned(client, admin_headers):
+    task_id = (await _create_kb_task(client, admin_headers, exam_number=5)).json()["task_id"]
+    variant_id = (await _create_variant(client, admin_headers)).json()["id"]
+    await client.post(
+        f"/api/v1/knowledge/variants/{variant_id}/tasks/bulk",
+        json={"task_ids": [task_id]},
+        headers=admin_headers,
+    )
+    await _create_kb_task(client, admin_headers, exam_number=6)
+
+    unassigned = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics&unassigned=true", headers=admin_headers
+    )
+    assert unassigned.status_code == 200, unassigned.text
+    assert [task["exam_number"] for task in unassigned.json()] == [6]
+
+
+async def test_patch_kb_task_via_tasks_endpoint(client, admin_headers):
+    task_id = (await _create_kb_task(client, admin_headers)).json()["task_id"]
+    resp = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"text": "<p>Обновлено</p>", "key": "99"},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 200, resp.text
+
+    got = await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+    assert got.json()["key"] == "99"
+    assert got.json()["text"] == "<p>Обновлено</p>"
+
+
+async def test_unknown_task_404(client, admin_headers):
+    resp = await client.get(f"/api/v1/knowledge/tasks/{uuid.uuid4()}", headers=admin_headers)
+    assert resp.status_code == 404

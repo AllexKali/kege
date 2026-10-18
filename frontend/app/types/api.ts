@@ -221,6 +221,74 @@ export interface VariantDetailResponse {
   source?: string
 }
 
+/** Краткое представление общего условия внутри задания базы знаний. */
+export interface StimulusRef {
+  id: string
+  kind: string
+  title: string | null
+  content: string
+}
+
+/**
+ * Задание базы знаний (ТЗ, раздел 8): хранится независимо от варианта.
+ * Дублирование `id`/`task_id` позволяет переиспользовать форму задания.
+ */
+export interface KnowledgeTask {
+  id: string
+  task_id: string
+  subject: string
+  number: number
+  exam_number: number | null
+  part: number
+  max_score: number | null
+  answer_type: string
+  text: string
+  key: string
+  comment: string | null
+  solve_text: string | null
+  is_hidden: boolean
+  answer_spec: Record<string, unknown> | null
+  scoring_config: Record<string, unknown> | null
+  stimulus_id: string | null
+  stimulus: StimulusRef | null
+  author_id: string | null
+  author_username: string | null
+  external_task_id: number | null
+  uses_count: number
+  created_at: string | null
+}
+
+/** Создание задания в базе знаний (без варианта). */
+export interface KnowledgeTaskCreate {
+  subject: string
+  exam_number: number
+  part?: number | null
+  max_score?: number | null
+  answer_type?: string
+  text?: string
+  key?: string
+  comment?: string | null
+  solve_text?: string | null
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
+}
+
+/** Сборка варианта из выбранных заданий базы знаний. */
+export interface VariantFromTasksCreate {
+  subject: string
+  title: string
+  kind?: 'exam' | 'topic'
+  year?: number | null
+  is_public?: boolean
+  task_ids: string[]
+}
+
+export interface KnowledgeBulkAddResponse {
+  added: number
+  tasks_count: number
+}
+
 export interface ImportVariantResponse {
   test_template_id: number
   external_kim: number | null

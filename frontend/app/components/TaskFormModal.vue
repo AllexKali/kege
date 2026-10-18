@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type {
+  KnowledgeTask,
   RubricCriterion,
   RubricPayload,
   StimulusResponse,
@@ -15,19 +16,25 @@ import type {
  * и «развёрнутого ответа» показывается свой редактор разметки (`answer_spec`).
  * Данные профиля предмета (номера, части, баллы, допустимые типы) приходят
  * из backend, чтобы не дублировать структуру экзамена во фронтенде.
+ *
+ * Форма работает в двух режимах (ТЗ, раздел 8): внутри варианта (`variantId`
+ * задан — задание сразу добавляется в вариант) и в базе знаний (`variantId`
+ * пуст — задание сохраняется отдельно и лишь потом попадает в варианты).
  */
 const open = defineModel<boolean>('open', { default: false })
 
 const props = defineProps<{
-  variantId: number
+  /** Вариант, в который добавляется задание; null/undefined — база знаний. */
+  variantId?: number | null
   subject: string
   profile: SubjectProfile | null
-  task: TaskPreview | null
+  task: TaskPreview | KnowledgeTask | null
 }>()
 
 const emit = defineEmits<{ saved: [] }>()
 
 const api = useConstructorApi()
+const knowledgeApi = useKnowledgeApi()
 const toast = useToast()
 
 const ANSWER_TYPE_LABELS: Record<string, string> = {
@@ -214,7 +221,7 @@ function resetRubric() {
   rubricTaskMaxScore.value = null
 }
 
-function fillFromTask(task: TaskPreview) {
+function fillFromTask(task: TaskPreview | KnowledgeTask) {
   examNumber.value = task.exam_number ?? props.profile?.tasks[0]?.exam_number ?? 1
   answerType.value = task.answer_type ?? allowedTypes.value[0] ?? 'text'
   text.value = task.text ?? ''
@@ -490,7 +497,7 @@ async function onMediaSelected(event: Event) {
   uploading.value = true
   errorMessage.value = ''
   try {
-    const asset = await api.uploadMedia(file, props.variantId)
+    const asset = await api.uploadMedia(file, props.variantId ?? undefined)
     const url = mediaAbsoluteUrl(asset.id)
     const tag = asset.content_type.startsWith('image/')
       ? `<p><img src="${url}" alt="${asset.filename}" /></p>`
@@ -588,7 +595,7 @@ async function save() {
         comment: comment.value,
         solve_text: solveText.value
       })
-    } else {
+    } else if (props.variantId) {
       const created = await api.addTask(props.variantId, {
         exam_number: examNumber.value,
         answer_type: answerType.value,
@@ -601,6 +608,21 @@ async function save() {
         solve_text: solveText.value || null
       })
       savedTaskId = created.id
+    } else {
+      // Режим базы знаний: задание сохраняется независимо от варианта.
+      const created = await knowledgeApi.createTask({
+        subject: props.subject,
+        exam_number: examNumber.value,
+        answer_type: answerType.value,
+        answer_spec: answerSpec,
+        scoring_config: scoringConfig,
+        stimulus_id: stimulusId.value || null,
+        text: text.value,
+        key: key.value,
+        comment: comment.value || null,
+        solve_text: solveText.value || null
+      })
+      savedTaskId = created.task_id
     }
 
     if (answerType.value === 'extended') {
@@ -697,10 +719,10 @@ async function save() {
           name="text"
           description="HTML разрешён: формулы, таблицы, изображения."
         >
-          <UTextarea
+          <UEditor
             v-model="text"
-            :rows="5"
-            placeholder="<p>Условие задания…</p>"
+            content-type="html"
+            placeholder="Условие задания…"
             class="w-full"
           />
         </UFormField>
@@ -1290,9 +1312,9 @@ async function save() {
               placeholder="Заголовок (необязательно)"
               class="w-full"
             />
-            <UTextarea
+            <UEditor
               v-model="stimulusContent"
-              :rows="3"
+              content-type="html"
               placeholder="Текст источника…"
               class="w-full"
             />
@@ -1321,9 +1343,10 @@ async function save() {
             label="Решение"
             name="solve_text"
           >
-            <UTextarea
+            <UEditor
               v-model="solveText"
-              :rows="2"
+              content-type="html"
+              placeholder="Авторское решение…"
               class="w-full"
             />
           </UFormField>

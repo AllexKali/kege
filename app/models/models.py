@@ -190,6 +190,13 @@ class Task(Base):
         UUID(as_uuid=True), ForeignKey("stimuli.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
+    # Автор задания в базе знаний: учитель, создавший задание вручную.
+    # NULL — импортированное/легаси задание, видимое (на чтение) всем учителям
+    # предмета (база знаний общая по предмету, ТЗ раздел 8).
+    author_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
     files: Mapped[List["TaskFile"]] = relationship("TaskFile", back_populates="task", cascade="all, delete-orphan")
     stimulus: Mapped[Optional["Stimulus"]] = relationship("Stimulus", back_populates="tasks")
 

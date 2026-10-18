@@ -139,15 +139,18 @@ async def can_manage_task(
 ) -> bool:
     """Может ли ``current_user`` редактировать задание ``task``.
 
-    Администратор — любое задание. Учитель — только задание своего предмета,
-    которое входит хотя бы в один созданный им вариант. Правило не даёт
-    править чужие задания по прямому id и не обходит изоляцию предметов
-    (ТЗ, разделы 4.2, 14, 16).
+    База знаний общая по предмету (ТЗ, раздел 8): учитель с доступом к предмету
+    правит свои собственные задания, а также задания, входящие в созданный им
+    вариант (импортированные/легаси задания без автора остаются только у
+    администратора). Администратор — любое задание. Правило не обходит изоляцию
+    предметов (ТЗ, разделы 4.2, 14, 16).
     """
     if is_admin(current_user):
         return True
     if not await has_subject(session, current_user, task.subject):
         return False
+    if task.author_id is not None and task.author_id == current_user.id:
+        return True
     owned = await session.scalar(
         select(TestTemplateTask.test_template_id)
         .join(TestTemplate, TestTemplate.id == TestTemplateTask.test_template_id)

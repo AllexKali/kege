@@ -294,6 +294,7 @@ async def add_task(
             scoring_config=payload.scoring_config,
             stimulus_id=payload.stimulus_id,
             subject=template.subject,
+            author_id=current_user.id,
         )
         session.add(task)
         await session.flush()
@@ -574,6 +575,7 @@ async def import_variant_json(
             scoring_config=item.scoring_config,
             stimulus_id=stimulus_map[item.stimulus_ref].id if item.stimulus_ref else None,
             subject=document.subject,
+            author_id=current_user.id,
         )
         session.add(task)
         await session.flush()
@@ -609,7 +611,7 @@ async def import_variant_json(
 
 # --------------------------------------------------------------- дублирование
 
-def _clone_task(source: Task, *, subject: str) -> Task:
+def _clone_task(source: Task, *, subject: str, author_id: Optional[uuid.UUID] = None) -> Task:
     """Копия задания с новым id (внешний taskId не переносим — иначе конфликт)."""
     return Task(
         external_task_id=None,
@@ -628,6 +630,7 @@ def _clone_task(source: Task, *, subject: str) -> Task:
         scoring_config=source.scoring_config,
         stimulus_id=source.stimulus_id,
         subject=subject,
+        author_id=author_id,
     )
 
 
@@ -690,7 +693,7 @@ async def duplicate_variant(
     ).all()
 
     for task, order in rows:
-        clone = _clone_task(task, subject=template.subject)
+        clone = _clone_task(task, subject=template.subject, author_id=current_user.id)
         session.add(clone)
         await session.flush()
         session.add(
@@ -751,7 +754,7 @@ async def duplicate_task(
             detail="Нельзя дублировать в вариант задание другого предмета",
         )
 
-    clone = _clone_task(task, subject=template.subject)
+    clone = _clone_task(task, subject=template.subject, author_id=current_user.id)
     session.add(clone)
     await session.flush()
     session.add(
