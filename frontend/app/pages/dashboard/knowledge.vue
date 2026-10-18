@@ -112,6 +112,18 @@ function clearSelection() {
   selectedIds.value = []
 }
 
+/**
+ * Размеры таблицы ответа для задания (информатика 25–27) или `null`, если ответ
+ * вводится строкой. Для учителя табличный ответ тоже показываем таблицей.
+ */
+function tableKey(task: KnowledgeTask) {
+  const type = task.answer_type ?? 'text'
+  if (type !== 'text' && type !== 'table') {
+    return null
+  }
+  return answerTableConfig(task.exam_number ?? task.number)
+}
+
 // ------------------------------------------------------------- загрузка
 
 async function loadSubjects() {
@@ -516,9 +528,25 @@ const variantSelectOptions = computed(() =>
                 </div>
                 <div
                   v-if="task.key"
-                  class="truncate text-xs text-muted"
+                  class="text-xs text-muted"
                 >
-                  Ответ: <span class="font-mono">{{ task.key }}</span>
+                  <template v-if="tableKey(task)">
+                    <p class="mb-1">
+                      Ответ:
+                    </p>
+                    <AnswerTable
+                      :model-value="task.key"
+                      :rows="tableKey(task)?.rows ?? 0"
+                      :cols="tableKey(task)?.cols ?? 0"
+                      readonly
+                    />
+                  </template>
+                  <p
+                    v-else
+                    class="truncate"
+                  >
+                    Ответ: <span class="font-mono">{{ task.key }}</span>
+                  </p>
                 </div>
               </div>
 

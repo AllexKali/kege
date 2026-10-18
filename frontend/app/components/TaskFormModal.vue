@@ -151,6 +151,17 @@ const allowedTypes = computed(
   () => currentSpec.value?.answer_types ?? props.profile?.answer_types ?? []
 )
 
+/**
+ * Форма ключа таблицы (информатика 25–27). Когда задание ждёт табличный ответ,
+ * учитель заполняет его той же таблицей, что и ученик, а не строкой.
+ */
+const keyTableConfig = computed(() => {
+  if (answerType.value !== 'text' && answerType.value !== 'table') {
+    return null
+  }
+  return answerTableConfig(examNumber.value)
+})
+
 watch(examNumber, () => {
   if (allowedTypes.value.length && !allowedTypes.value.includes(answerType.value)) {
     answerType.value = allowedTypes.value[0] ?? 'text'
@@ -977,10 +988,10 @@ async function save() {
             label="Эталонный ответ"
             name="rubric_reference"
           >
-            <UTextarea
+            <UEditor
               v-model="rubricReference"
-              :rows="3"
-              placeholder="Markdown-эталон…"
+              content-type="html"
+              placeholder="Эталонный ответ…"
               class="w-full"
             />
           </UFormField>
@@ -989,9 +1000,10 @@ async function save() {
             label="Указания по оцениванию"
             name="rubric_guidance"
           >
-            <UTextarea
+            <UEditor
               v-model="rubricGuidance"
-              :rows="2"
+              content-type="html"
+              placeholder="Указания по оцениванию…"
               class="w-full"
             />
           </UFormField>
@@ -1214,9 +1226,10 @@ async function save() {
               </div>
 
               <UFormField label="Пояснение для эксперта">
-                <UTextarea
+                <UEditor
                   v-model="criterion.notes"
-                  :rows="2"
+                  content-type="html"
+                  placeholder="Пояснение для эксперта…"
                   class="w-full"
                 />
               </UFormField>
@@ -1243,9 +1256,18 @@ async function save() {
           v-if="answerType !== 'extended'"
           label="Ключ (правильный ответ)"
           name="key"
-          description="Для автоматической проверки; для развёрнутого ответа не нужен."
+          :description="keyTableConfig
+            ? 'Заполните таблицу ответа — значения разложатся по ячейкам.'
+            : 'Для автоматической проверки; для развёрнутого ответа не нужен.'"
         >
+          <AnswerTable
+            v-if="keyTableConfig"
+            v-model="key"
+            :rows="keyTableConfig.rows"
+            :cols="keyTableConfig.cols"
+          />
           <UInput
+            v-else
             v-model="key"
             class="w-full"
           />
