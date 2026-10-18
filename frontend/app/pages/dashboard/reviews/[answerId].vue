@@ -388,9 +388,9 @@ async function reopen() {
               <p class="mb-1 text-xs uppercase tracking-wide text-muted">
                 Указания по оцениванию
               </p>
-              <p class="whitespace-pre-line">
-                {{ detail.rubric.guidance }}
-              </p>
+              <div class="whitespace-pre-line">
+                <TaskHtml :html="detail.rubric.guidance" />
+              </div>
             </div>
           </div>
         </UCard>
@@ -549,13 +549,19 @@ async function reopen() {
           <template #header>
             <span class="font-medium text-highlighted">Комментарий к работе</span>
           </template>
-          <UTextarea
+          <UEditor
+            v-if="!isDone"
             v-model="comment"
-            :disabled="isDone"
-            :rows="4"
+            content-type="html"
             placeholder="Общий комментарий ученику"
             class="w-full"
           />
+          <div
+            v-else-if="comment"
+            class="text-sm text-toned"
+          >
+            <TaskHtml :html="comment" />
+          </div>
         </UCard>
 
         <div

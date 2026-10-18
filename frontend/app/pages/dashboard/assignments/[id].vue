@@ -95,6 +95,19 @@ const activeWidgetType = computed(() => {
 /** Развёрнутый ответ Части 2 (подполя, план) — рисуется отдельным виджетом. */
 const activeIsExtended = computed(() => activeTask.value?.answer_type === 'extended')
 
+/** Табличная форма ответа/ключа (информатика 25–27) в режиме просмотра. */
+const activeReviewTable = computed(() => {
+  const task = activeReview.value
+  if (!task) {
+    return null
+  }
+  const type = task.answer_type ?? 'text'
+  if (type !== 'text' && type !== 'table') {
+    return null
+  }
+  return answerTableConfig(task.number)
+})
+
 /** Есть ли по заданию содержательный ответ (текст или структура Части 2). */
 function hasAnswer(taskId: string): boolean {
   if ((answers.value[taskId] ?? '').trim() !== '') {
@@ -921,17 +934,39 @@ async function submit() {
               v-if="activeReview.answer_type !== 'extended'"
               class="grid gap-2 text-sm sm:grid-cols-2"
             >
-              <p class="text-muted">
-                Ваш ответ:
-                <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeReview.user_answer) || '—' }}</span>
-              </p>
-              <p
+              <div class="text-muted">
+                <p>Ваш ответ:</p>
+                <AnswerTable
+                  v-if="activeReviewTable"
+                  :model-value="activeReview.user_answer ?? ''"
+                  :rows="activeReviewTable.rows"
+                  :cols="activeReviewTable.cols"
+                  readonly
+                  class="mt-1"
+                />
+                <span
+                  v-else
+                  class="font-mono whitespace-pre-line text-highlighted"
+                >{{ formatAnswerLines(activeReview.user_answer) || '—' }}</span>
+              </div>
+              <div
                 v-if="activeReview.key != null"
                 class="text-muted"
               >
-                Правильный:
-                <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeReview.key) }}</span>
-              </p>
+                <p>Правильный:</p>
+                <AnswerTable
+                  v-if="activeReviewTable"
+                  :model-value="activeReview.key"
+                  :rows="activeReviewTable.rows"
+                  :cols="activeReviewTable.cols"
+                  readonly
+                  class="mt-1"
+                />
+                <span
+                  v-else
+                  class="font-mono whitespace-pre-line text-highlighted"
+                >{{ formatAnswerLines(activeReview.key) }}</span>
+              </div>
             </div>
           </div>
         </UCard>

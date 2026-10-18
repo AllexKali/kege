@@ -20,6 +20,22 @@ const activeTask = computed(() => props.detail.tasks[activeIndex.value] ?? null)
 
 const activeReview = computed<ReviewResult | null>(() => activeTask.value?.review ?? null)
 
+/**
+ * Табличная форма ответа для заданий 25, 26, 27 (легаси-информатика): и ответ
+ * ученика, и ключ показываем таблицей — так же, как их вводит ученик.
+ */
+const answerTable = computed(() => {
+  const task = activeTask.value
+  if (!task) {
+    return null
+  }
+  const type = task.answer_type ?? 'text'
+  if (type !== 'text' && type !== 'table') {
+    return null
+  }
+  return answerTableConfig(task.number)
+})
+
 // Подполя ответа для подсветки фрагментов, отмеченных замечаниями.
 const reviewFields = computed(() => answerFields(
   activeTask.value?.answer_spec ?? null,
@@ -150,17 +166,39 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
         v-else
         class="mt-4 grid gap-2 text-sm sm:grid-cols-2"
       >
-        <p class="text-muted">
-          Ваш ответ:
-          <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeTask.user_answer) || '—' }}</span>
-        </p>
-        <p
+        <div class="text-muted">
+          <p>Ваш ответ:</p>
+          <AnswerTable
+            v-if="answerTable"
+            :model-value="activeTask.user_answer ?? ''"
+            :rows="answerTable.rows"
+            :cols="answerTable.cols"
+            readonly
+            class="mt-1"
+          />
+          <span
+            v-else
+            class="font-mono whitespace-pre-line text-highlighted"
+          >{{ formatAnswerLines(activeTask.user_answer) || '—' }}</span>
+        </div>
+        <div
           v-if="activeTask.key != null"
           class="text-muted"
         >
-          Правильный:
-          <span class="font-mono whitespace-pre-line text-success">{{ formatAnswerLines(activeTask.key) }}</span>
-        </p>
+          <p>Правильный:</p>
+          <AnswerTable
+            v-if="answerTable"
+            :model-value="activeTask.key"
+            :rows="answerTable.rows"
+            :cols="answerTable.cols"
+            readonly
+            class="mt-1"
+          />
+          <span
+            v-else
+            class="font-mono whitespace-pre-line text-success"
+          >{{ formatAnswerLines(activeTask.key) }}</span>
+        </div>
       </div>
 
       <!-- Результат ручной проверки Части 2 (ТЗ, раздел 10.4) -->
@@ -220,9 +258,9 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
           <p class="mb-1 text-xs uppercase tracking-wide text-muted">
             Комментарий
           </p>
-          <p class="whitespace-pre-line text-sm text-toned">
-            {{ activeReview.comment }}
-          </p>
+          <div class="text-sm text-toned">
+            <TaskHtml :html="activeReview.comment" />
+          </div>
         </div>
 
         <div v-if="activeTask.reference_answer">
