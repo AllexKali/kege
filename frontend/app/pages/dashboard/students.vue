@@ -12,6 +12,7 @@ const toast = useToast()
 
 const students = ref<StudentCredentials[]>([])
 const groups = ref<GroupResponse[]>([])
+const cardOpen = ref(false)
 const loading = ref(false)
 const errorMessage = ref('')
 
@@ -105,6 +106,12 @@ function openAddGroup(student: StudentCredentials) {
   addGroupOpen.value = true
 }
 
+// Карточка успеваемости ученика (ТЗ, раздел 12).
+function openCard(student: StudentCredentials) {
+  selected.value = student
+  cardOpen.value = true
+}
+
 function askBlock(student: StudentCredentials) {
   selected.value = student
   blockOpen.value = true
@@ -125,6 +132,10 @@ function menuItems(student: StudentCredentials): DropdownMenuItem[][] {
       label: 'Добавить в группу',
       icon: 'i-lucide-users-round',
       onSelect: () => openAddGroup(student)
+    }, {
+      label: 'Успеваемость',
+      icon: 'i-lucide-chart-line',
+      onSelect: () => openCard(student)
     }],
     [{
       label: student.is_active ? 'Заблокировать' : 'Разблокировать',
@@ -410,6 +421,12 @@ async function confirmDelete() {
     <CredentialsResultModal
       v-model:open="resultOpen"
       :items="resultItems"
+    />
+
+    <StudentAnalyticsModal
+      v-model:open="cardOpen"
+      :student-id="selected?.id ?? null"
+      :username="selected?.username ?? null"
     />
 
     <ConfirmModal

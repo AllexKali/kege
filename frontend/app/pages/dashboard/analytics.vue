@@ -234,6 +234,17 @@ const reviewLoading = ref(false)
 const review = ref<AttemptDetail | null>(null)
 const reviewStudent = ref<string | null>(null)
 
+// Карточка успеваемости ученика (ТЗ, раздел 12).
+const studentCardOpen = ref(false)
+const studentCardId = ref<string | null>(null)
+const studentCardName = ref<string | null>(null)
+
+function openStudentCard(submission: AnalyticsSubmission) {
+  studentCardId.value = submission.student_id
+  studentCardName.value = submission.username
+  studentCardOpen.value = true
+}
+
 async function openReview(submission: AnalyticsSubmission) {
   if (!submission.attempt_id) {
     return
@@ -658,6 +669,15 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
                         @click="openStudentCriteria(submission)"
                       />
                       <UButton
+                        icon="i-lucide-chart-line"
+                        color="neutral"
+                        variant="ghost"
+                        size="xs"
+                        aria-label="Успеваемость ученика"
+                        title="Успеваемость ученика"
+                        @click="openStudentCard(submission)"
+                      />
+                      <UButton
                         label="Разбор"
                         icon="i-lucide-search"
                         color="neutral"
@@ -896,5 +916,11 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
         </div>
       </template>
     </UModal>
+
+    <StudentAnalyticsModal
+      v-model:open="studentCardOpen"
+      :student-id="studentCardId"
+      :username="studentCardName"
+    />
   </div>
 </template>

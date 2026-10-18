@@ -750,6 +750,28 @@ export interface StudentCriteriaAnalytics {
   points: StudentCriteriaEntry[]
 }
 
+/** Одна попытка в карточке успеваемости ученика (ТЗ, раздел 12). */
+export interface StudentAnalyticsAttempt {
+  attempt_id: string
+  test_template_id: number
+  variant_title: string | null
+  subject: string | null
+  score: number | null
+  test_score: number | null
+  started_at: string
+  finished_at: string | null
+}
+
+/** Успеваемость ученика: все его попытки и средний первичный балл. */
+export interface StudentAnalytics {
+  student_id: string
+  username: string
+  total_attempts: number
+  finished_attempts: number
+  average_score: number
+  attempts: StudentAnalyticsAttempt[]
+}
+
 /** Строка шкалы перевода: первичный балл → тестовый балл. */
 export interface ScoreScaleRow {
   primary_score: number

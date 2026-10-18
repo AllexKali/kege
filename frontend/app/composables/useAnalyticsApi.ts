@@ -2,6 +2,7 @@ import type {
   AssignmentAnalytics,
   CriteriaAnalytics,
   CriteriaReasons,
+  StudentAnalytics,
   StudentCriteriaAnalytics,
   VariantAnalytics
 } from '~/types/api'
@@ -25,6 +26,15 @@ export function useAnalyticsApi() {
       request<VariantAnalytics>(`/api/v1/analytics/variants/${testTemplateId}`, {
         query: groupId != null ? { group_id: groupId } : undefined
       }),
+
+    /**
+     * Успеваемость ученика: все попытки, средний и тестовый балл.
+     *
+     * Доступен учителю (по своим ученикам) и самому ученику. Карточка не привязана
+     * к выбранному варианту — в отличие от срезов по назначению/варианту.
+     */
+    student: (studentId: string) =>
+      request<StudentAnalytics>(`/api/v1/analytics/students/${studentId}`),
 
     /**
      * Срез по критериям Части 2 (ТЗ, раздел 12): где теряются баллы чаще всего.

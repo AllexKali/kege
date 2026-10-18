@@ -137,3 +137,33 @@ async def test_test_score_in_variant_analytics(
     assert resp.status_code == status.HTTP_200_OK, resp.text
     submissions = {row["username"]: row for row in resp.json()["submissions"]}
     assert submissions["student"]["test_score"] == 60
+
+
+async def test_test_score_in_student_card(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """Карточка успеваемости ученика переводит балл каждой попытки в тестовый."""
+    await _set_variant_year(enrolled_assignment["test_template_id"], 2027)
+    await _put_scale(client, teacher_headers, 2027)
+    await _submit_one_correct(client, student_headers, enrolled_assignment["assignment_id"])
+
+    matrix = await client.get(
+        f"/api/v1/analytics/assignments/{enrolled_assignment['assignment_id']}",
+        headers=teacher_headers,
+    )
+    student_id = next(
+        row["student_id"]
+        for row in matrix.json()["submissions"]
+        if row["username"] == "student"
+    )
+
+    card = await client.get(
+        f"/api/v1/analytics/students/{student_id}", headers=teacher_headers
+    )
+    assert card.status_code == status.HTTP_200_OK, card.text
+    body = card.json()
+    assert body["username"] == "student"
+    assert body["finished_attempts"] == 1
+    assert body["average_score"] == 1.0
+    assert body["attempts"][0]["score"] == 1.0
+    assert body["attempts"][0]["test_score"] == 60
