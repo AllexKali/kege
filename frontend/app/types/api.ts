@@ -407,6 +407,8 @@ export interface AttemptResult {
   total_tasks: number
   score: number | null
   max_score?: number
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score?: number | null
   finished_at: string
 }
 
@@ -498,6 +500,8 @@ export interface AttemptDetail {
   test_template_id: number
   is_finished: boolean
   score: number | null
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score?: number | null
   correct_answers: number
   partial_answers?: number
   total_tasks: number
@@ -519,6 +523,8 @@ export interface AttemptSummary {
   is_finished: boolean
   score: number | null
   max_score: number | null
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score?: number | null
   review_status?: AttemptReviewStatus | null
   started_at: string
   finished_at: string | null
@@ -635,6 +641,8 @@ export interface AnalyticsSubmission {
   username: string
   mode: AssignmentMode
   score: number | null
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score: number | null
   started_at: string | null
   finished_at: string | null
   is_finished: boolean

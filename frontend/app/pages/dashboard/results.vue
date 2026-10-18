@@ -18,6 +18,7 @@ const columns: TableColumn<AttemptSummary>[] = [
   { id: 'mode', header: sortableHeader('Режим'), enableSorting: true, accessorFn: row => modeLabel(row.mode) },
   { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => (row.is_finished ? 1 : 0) },
   { id: 'score', accessorKey: 'score', header: sortableHeader('Балл'), enableSorting: true },
+  { id: 'test', header: sortableHeader('Тестовый'), enableSorting: true, accessorFn: row => row.test_score ?? -1 },
   { id: 'started', accessorKey: 'started_at', header: sortableHeader('Начата'), enableSorting: true },
   { id: 'finished', accessorKey: 'finished_at', header: sortableHeader('Завершена'), enableSorting: true },
   { id: 'actions', header: '' }
@@ -106,6 +107,11 @@ function scoreLabel(attempt: AttemptSummary): string {
     return `${score} / ${attempt.max_score}`
   }
   return String(score)
+}
+
+/** Тестовый балл (шкала перевода) — прочерк, если шкала не настроена. */
+function testScoreLabel(attempt: AttemptSummary): string {
+  return attempt.test_score == null ? '—' : String(attempt.test_score)
 }
 </script>
 
@@ -278,6 +284,15 @@ function scoreLabel(attempt: AttemptSummary): string {
             <span class="font-mono text-toned">{{ scoreLabel(row.original) }}</span>
           </template>
 
+          <template #test-cell="{ row }">
+            <span
+              class="font-mono"
+              :class="row.original.test_score == null ? 'text-muted' : 'text-toned'"
+            >
+              {{ testScoreLabel(row.original) }}
+            </span>
+          </template>
+
           <template #started-cell="{ row }">
             <span class="text-sm text-toned">{{ formatDateTime(row.original.started_at) }}</span>
           </template>
@@ -357,6 +372,14 @@ function scoreLabel(attempt: AttemptSummary): string {
               </p>
               <p class="text-xs text-muted">
                 частично
+              </p>
+            </div>
+            <div v-if="review.test_score != null">
+              <p class="text-2xl font-semibold text-primary">
+                {{ review.test_score }}
+              </p>
+              <p class="text-xs text-muted">
+                тестовый
               </p>
             </div>
           </div>

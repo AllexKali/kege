@@ -570,6 +570,9 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
                 <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
                   Балл
                 </th>
+                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                  Тест
+                </th>
                 <th
                   v-for="task in analytics.tasks"
                   :key="task.order"
@@ -591,7 +594,7 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
                   class="bg-elevated"
                 >
                   <td
-                    :colspan="analytics.tasks.length + 3"
+                    :colspan="analytics.tasks.length + 4"
                     class="px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted"
                   >
                     {{ submission.group_name ?? 'Без группы' }}
@@ -617,6 +620,14 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
                   <td class="px-3 py-2 whitespace-nowrap font-mono text-toned">
                     <template v-if="submission.score != null">
                       {{ submission.score }}/{{ analytics.max_score }}
+                    </template>
+                    <template v-else>
+                      —
+                    </template>
+                  </td>
+                  <td class="px-3 py-2 whitespace-nowrap font-mono text-toned">
+                    <template v-if="submission.test_score != null">
+                      {{ submission.test_score }}
                     </template>
                     <template v-else>
                       —

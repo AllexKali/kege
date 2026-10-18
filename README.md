@@ -145,10 +145,10 @@ Backend пишет их с машиночитаемым полем `event` (`app
 | Assignments | `PATCH /api/v1/assignments/{id}` | автор/admin | Изменить `mode`, `start_time`, `deadline`, `max_attempts`, `show_answers` |
 | Assignments | `DELETE /api/v1/assignments/{id}` | автор/admin | Отменить назначение (история попыток сохраняется) |
 | Attempts | `POST /api/v1/attempts/start` | авторизованные | Начать прохождение (проверяются время открытия, дедлайн, лимит попыток, членство); в ответе — `mode` |
-| Attempts | `POST /api/v1/attempts/{id}/submit` | авторизованные | Отправить ответы (upsert); возвращает балл, число верных и частичных ответов, `max_score` |
+| Attempts | `POST /api/v1/attempts/{id}/submit` | авторизованные | Отправить ответы (upsert); возвращает балл, число верных и частичных ответов, `max_score` и `test_score` (тестовый балл по шкале перевода; `null`, если шкала не задана) |
 | Attempts | `POST /api/v1/attempts/{id}/check` | авторизованные | Проверить **одно** задание (только `mode: trainer`) и сразу сохранить ответ в статистику; поддержан частичный балл (задания 26/27) |
-| Attempts | `GET /api/v1/attempts/` | авторизованные | История своих попыток (название варианта, режим, балл и максимум) |
-| Attempts | `GET /api/v1/attempts/{id}` | владелец (после сдачи) / teacher/admin | Разбор попытки со статусами по заданиям; `answers_revealed` зависит от `show_answers` назначения |
+| Attempts | `GET /api/v1/attempts/` | авторизованные | История своих попыток (название варианта, режим, балл, максимум, тестовый балл) |
+| Attempts | `GET /api/v1/attempts/{id}` | владелец (после сдачи) / teacher/admin | Разбор попытки со статусами по заданиям и тестовым баллом; `answers_revealed` зависит от `show_answers` назначения |
 | Analytics | `GET /api/v1/analytics/assignments/{id}` | teacher/admin | Сводка по назначению: матрица «ученики × задания» со статусами, включая незавершённые тренировки |
 | Analytics | `GET /api/v1/analytics/variants/{id}` | teacher/admin | Аналитика по варианту: последняя попытка каждого ученика, `?group_id=` — фильтр по группе |
 | Analytics | `GET /api/v1/analytics/students/{id}` | teacher/admin; ученик — себе | Успеваемость ученика |
@@ -208,6 +208,11 @@ Backend пишет их с машиночитаемым полем `event` (`app
   конкретный первичный балл в тестовый (если шкала не задана — `null`).
 
 Изменение шкалы пишет бизнес-событие `score_scale_updated` (видно в Grafana).
+
+Тестовый балл возвращается в результатах попытки (`POST /attempts/{id}/submit`,
+`GET /attempts/`, `GET /attempts/{id}`) и в строках матрицы аналитики
+(`GET /analytics/assignments/{id}`, `GET /analytics/variants/{id}`) полем
+`test_score`. Если год варианта или шкала не заданы, поле равно `null`.
 
 **Аналитика по критериям** (ТЗ, раздел 4.2.5) позволяет учителю видеть, какие
 критерии рубрик Части 2 ученики снимают чаще всего:

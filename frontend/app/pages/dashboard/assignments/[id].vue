@@ -785,6 +785,14 @@ async function submit() {
                 баллов
               </p>
             </div>
+            <div v-if="result.test_score != null">
+              <p class="text-3xl font-semibold text-primary">
+                {{ result.test_score }}
+              </p>
+              <p class="text-sm text-muted">
+                тестовый балл
+              </p>
+            </div>
             <div>
               <p class="text-3xl font-semibold text-success">
                 {{ result.correct_answers }}

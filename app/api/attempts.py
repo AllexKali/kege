@@ -11,6 +11,7 @@ from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.access import can_access_student
 from app.api.deps import get_current_user
+from app.api.score_scales import convert_primary_score
 from app.core.grading import (
     STATUS_PENDING_REVIEW,
     grade_task_answer,
@@ -240,6 +241,42 @@ async def _template_max_score(session: AsyncSession, template_id: int) -> float:
         )
     ).scalars().all()
     return float(sum(_task_max_points(task) for task in rows))
+
+
+async def _test_score_for(
+    session: AsyncSession,
+    cache: Dict[tuple, Optional[int]],
+    template: Optional[TestTemplate],
+    score: Optional[float],
+) -> Optional[int]:
+    """Тестовый балл по шкале перевода (ТЗ, разделы 12, 18.5).
+
+    Возвращает ``None``, если шкала для (предмет, год) не настроена или у
+    варианта не задан год. Кэш действует в пределах одного запроса.
+    """
+    if template is None or template.subject is None or template.year is None:
+        return None
+    if score is None:
+        return None
+    primary = int(round(score))
+    key = (template.subject, template.year, primary)
+    if key not in cache:
+        cache[key] = await convert_primary_score(
+            session, template.subject, template.year, primary
+        )
+    return cache[key]
+
+
+async def _test_score_for_attempt(
+    session: AsyncSession, attempt: TestAttempt
+) -> Optional[int]:
+    """Тестовый балл одной попытки (шаблон подтягивается по ``test_template_id``)."""
+    template = (
+        await session.execute(
+            select(TestTemplate).where(TestTemplate.id == attempt.test_template_id)
+        )
+    ).scalar_one_or_none()
+    return await _test_score_for(session, {}, template, attempt.score)
 
 
 def _apply_answer(
@@ -523,6 +560,8 @@ async def submit_test_attempt(
         "total_tasks": len(tasks),
         "score": attempt.score,
         "max_score": max_score,
+        # Тестовый балл по шкале перевода (ТЗ, раздел 12); None — шкалы нет.
+        "test_score": await _test_score_for_attempt(session, attempt),
         "finished_at": attempt.finished_at
     }
 
@@ -721,6 +760,8 @@ class AttemptSummary(BaseModel):
     mode: Optional[str] = None
     is_finished: bool
     score: Optional[float] = None
+    # Тестовый балл по шкале перевода (ТЗ, раздел 12); None, если шкалы нет.
+    test_score: Optional[int] = None
     max_score: Optional[float] = None
     # awaiting_review — есть непроверенная Часть 2; reviewed — ручная проверка завершена.
     review_status: Optional[str] = None
@@ -746,6 +787,7 @@ async def list_my_attempts(
     template_ids = {a.test_template_id for a in rows}
     titles: Dict[int, str] = {}
     max_scores: Dict[int, float] = {}
+    templates: Dict[int, TestTemplate] = {}
     for template_id in template_ids:
         template = (
             await session.execute(
@@ -754,6 +796,7 @@ async def list_my_attempts(
         ).scalar_one_or_none()
         if template is not None:
             titles[template_id] = template.title
+            templates[template_id] = template
         max_scores[template_id] = await _template_max_score(session, template_id)
 
     # Режим прохождения берём из назначения (если попытка привязана к нему).
@@ -772,22 +815,29 @@ async def list_my_attempts(
     pending_attempts = await _attempts_with_pending_review(session, attempt_ids)
     part2_attempts = await _attempts_with_part2_answers(session, attempt_ids)
 
-    return [
-        AttemptSummary(
-            attempt_id=a.id,
-            assignment_id=a.assignment_id,
-            test_template_id=a.test_template_id,
-            variant_title=titles.get(a.test_template_id),
-            mode=modes.get(a.assignment_id) if a.assignment_id is not None else None,
-            is_finished=a.finished_at is not None,
-            score=a.score,
-            max_score=max_scores.get(a.test_template_id),
-            review_status=_review_status_for(a, pending_attempts, part2_attempts),
-            started_at=a.started_at,
-            finished_at=a.finished_at,
+    test_cache: Dict[tuple, Optional[int]] = {}
+    summaries: List[AttemptSummary] = []
+    for a in rows:
+        test_score = await _test_score_for(
+            session, test_cache, templates.get(a.test_template_id), a.score
         )
-        for a in rows
-    ]
+        summaries.append(
+            AttemptSummary(
+                attempt_id=a.id,
+                assignment_id=a.assignment_id,
+                test_template_id=a.test_template_id,
+                variant_title=titles.get(a.test_template_id),
+                mode=modes.get(a.assignment_id) if a.assignment_id is not None else None,
+                is_finished=a.finished_at is not None,
+                score=a.score,
+                test_score=test_score,
+                max_score=max_scores.get(a.test_template_id),
+                review_status=_review_status_for(a, pending_attempts, part2_attempts),
+                started_at=a.started_at,
+                finished_at=a.finished_at,
+            )
+        )
+    return summaries
 
 
 class AttemptFile(BaseModel):
@@ -957,6 +1007,7 @@ async def get_attempt_details(
         "test_template_id": attempt.test_template_id,
         "is_finished": attempt.finished_at is not None,
         "score": attempt.score,
+        "test_score": await _test_score_for_attempt(session, attempt),
         "correct_answers": correct_answers,
         "partial_answers": partial_answers,
         "total_tasks": len(tasks),

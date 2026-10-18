@@ -156,6 +156,27 @@ async def _usernames_for(
     return {uid: name for uid, name in rows}
 
 
+async def _test_score_cached(
+    session: AsyncSession,
+    cache: Dict[tuple, Optional[int]],
+    subject: Optional[str],
+    year: Optional[int],
+    score: Optional[float],
+) -> Optional[int]:
+    """Тестовый балл попытки по шкале перевода (ТЗ, разделы 12, 18.5).
+
+    Результат кэшируется в пределах одного запроса: срез считает балл для
+    множества строк, а шкала задаётся парой (предмет, год).
+    """
+    if subject is None or year is None or score is None:
+        return None
+    primary = int(round(score))
+    key = (subject, year, primary)
+    if key not in cache:
+        cache[key] = await convert_primary_score(session, subject, year, primary)
+    return cache[key]
+
+
 def _submission(
     attempt: Optional[TestAttempt],
     *,
@@ -168,6 +189,7 @@ def _submission(
     attempts_count: int,
     answer_map: Dict[uuid.UUID, StudentAnswer],
     orders_by_task: Dict[uuid.UUID, list[int]],
+    test_score: Optional[int] = None,
 ) -> dict:
     """Строка матрицы: ученик и его последняя попытка (или её отсутствие)."""
     execution_time_minutes = None
@@ -184,6 +206,7 @@ def _submission(
         "username": username,
         "mode": mode,
         "score": attempt.score if attempt is not None else None,
+        "test_score": test_score,
         "started_at": attempt.started_at if attempt is not None else None,
         "finished_at": attempt.finished_at if attempt is not None else None,
         "is_finished": bool(attempt is not None and attempt.finished_at is not None),
@@ -568,8 +591,14 @@ async def get_assignment_analytics(
     )
 
     results = []
+    test_cache: Dict[tuple, Optional[int]] = {}
     for student_id in student_ids:
         attempt = last.get((assignment_id, student_id))
+        test_score = None
+        if attempt is not None and template is not None:
+            test_score = await _test_score_cached(
+                session, test_cache, template.subject, template.year, attempt.score
+            )
         results.append(
             _submission(
                 attempt,
@@ -582,6 +611,7 @@ async def get_assignment_analytics(
                 attempts_count=counts.get((assignment_id, student_id), 0),
                 answer_map=answers_by_attempt.get(attempt.id, {}) if attempt else {},
                 orders_by_task=orders_by_task,
+                test_score=test_score,
             )
         )
     results.sort(key=lambda item: item["username"].lower())
@@ -669,6 +699,7 @@ async def get_variant_analytics(
     )
 
     results = []
+    test_cache: Dict[tuple, Optional[int]] = {}
     for item in assignments:
         if item.group_id is not None:
             group = groups_by_id.get(item.group_id)
@@ -680,6 +711,11 @@ async def get_variant_analytics(
 
         for student_id in members:
             attempt = last.get((item.id, student_id))
+            test_score = None
+            if attempt is not None:
+                test_score = await _test_score_cached(
+                    session, test_cache, template.subject, template.year, attempt.score
+                )
             results.append(
                 _submission(
                     attempt,
@@ -692,6 +728,7 @@ async def get_variant_analytics(
                     attempts_count=counts.get((item.id, student_id), 0),
                     answer_map=answers_by_attempt.get(attempt.id, {}) if attempt else {},
                     orders_by_task=orders_by_task,
+                    test_score=test_score,
                 )
             )
 
