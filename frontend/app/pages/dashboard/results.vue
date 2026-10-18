@@ -113,6 +113,32 @@ function scoreLabel(attempt: AttemptSummary): string {
 function testScoreLabel(attempt: AttemptSummary): string {
   return attempt.test_score == null ? '—' : String(attempt.test_score)
 }
+
+/** Дописать/переписать ответы Части 2 после сдачи (ТЗ, раздел 11). */
+const resubmitOpen = ref(false)
+const resubmitTarget = ref<AttemptSummary | null>(null)
+
+function openResubmit(attempt: AttemptSummary) {
+  resubmitTarget.value = attempt
+  resubmitOpen.value = true
+}
+
+async function onResubmitted() {
+  await load()
+  // Обновляем разбор, если он открыт поверх таблицы.
+  if (reviewOpen.value && reviewTarget.value) {
+    try {
+      review.value = await attemptsApi.detail(reviewTarget.value.attempt_id)
+    } catch {
+      // разбор не критичен
+    }
+  }
+}
+
+/** Можно ли ученику дописать Часть 2 по этой попытке. */
+function canResubmit(attempt: AttemptSummary): boolean {
+  return Boolean(attempt.is_finished && attempt.allow_resubmit_part2 && attempt.assignment_id != null)
+}
 </script>
 
 <template>
@@ -312,6 +338,15 @@ function testScoreLabel(attempt: AttemptSummary): string {
                 @click="openReview(row.original)"
               />
               <UButton
+                v-if="canResubmit(row.original)"
+                label="Изменить Часть 2"
+                icon="i-lucide-pencil-line"
+                color="primary"
+                variant="ghost"
+                size="sm"
+                @click="openResubmit(row.original)"
+              />
+              <UButton
                 v-if="!row.original.is_finished && row.original.assignment_id != null"
                 label="Продолжить"
                 icon="i-lucide-play"
@@ -395,5 +430,11 @@ function testScoreLabel(attempt: AttemptSummary): string {
         </div>
       </template>
     </UModal>
+
+    <ResubmitPart2Modal
+      v-model:open="resubmitOpen"
+      :attempt="resubmitTarget"
+      @saved="onResubmitted"
+    />
   </div>
 </template>

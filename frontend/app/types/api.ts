@@ -525,6 +525,8 @@ export interface AttemptSummary {
   max_score: number | null
   /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
   test_score?: number | null
+  /** Разрешено дописывать/переписывать ответы Части 2 после сдачи (ТЗ, 11). */
+  allow_resubmit_part2?: boolean
   review_status?: AttemptReviewStatus | null
   started_at: string
   finished_at: string | null

@@ -765,6 +765,8 @@ class AttemptSummary(BaseModel):
     max_score: Optional[float] = None
     # awaiting_review — есть непроверенная Часть 2; reviewed — ручная проверка завершена.
     review_status: Optional[str] = None
+    # Разрешено ли доучивать/переписывать ответы Части 2 после сдачи (ТЗ, 11).
+    allow_resubmit_part2: bool = False
     started_at: datetime
     finished_at: Optional[datetime] = None
 
@@ -799,9 +801,10 @@ async def list_my_attempts(
             templates[template_id] = template
         max_scores[template_id] = await _template_max_score(session, template_id)
 
-    # Режим прохождения берём из назначения (если попытка привязана к нему).
+    # Режим прохождения и разрешение дописать Часть 2 берём из назначения.
     assignment_ids = {a.assignment_id for a in rows if a.assignment_id is not None}
     modes: Dict[int, str] = {}
+    resubmit: Dict[int, bool] = {}
     if assignment_ids:
         assignments = (
             await session.execute(
@@ -809,6 +812,7 @@ async def list_my_attempts(
             )
         ).scalars().all()
         modes = {a.id: a.mode for a in assignments}
+        resubmit = {a.id: a.allow_resubmit_part2 for a in assignments}
 
     # Статус ручной проверки Части 2 (ТЗ, раздел 11): вычисляем на лету.
     attempt_ids = [a.id for a in rows]
@@ -833,6 +837,9 @@ async def list_my_attempts(
                 test_score=test_score,
                 max_score=max_scores.get(a.test_template_id),
                 review_status=_review_status_for(a, pending_attempts, part2_attempts),
+                allow_resubmit_part2=(
+                    resubmit.get(a.assignment_id, False) if a.assignment_id is not None else False
+                ),
                 started_at=a.started_at,
                 finished_at=a.finished_at,
             )
