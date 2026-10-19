@@ -101,10 +101,13 @@ async def test_list_assignments_filter_by_subject(client, admin_headers, teacher
     # Только история.
     history_resp = await client.get("/api/v1/assignments/?subject=history", headers=teacher_headers)
     assert [a["id"] for a in history_resp.json()] == [history_assignment]
+    # Serializer отдаёт предмет варианта (для цветовой индикации в аналитике).
+    assert history_resp.json()[0]["subject"] == "history"
 
     # Только информатика.
     info_resp = await client.get("/api/v1/assignments/?subject=informatics", headers=teacher_headers)
     assert [a["id"] for a in info_resp.json()] == [info_assignment]
+    assert info_resp.json()[0]["subject"] == "informatics"
 
     # Неизвестный предмет — пусто.
     empty_resp = await client.get("/api/v1/assignments/?subject=chemistry", headers=teacher_headers)

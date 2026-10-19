@@ -395,6 +395,8 @@ export interface AssignmentResponse {
   allow_resubmit_part2: boolean
   mode: AssignmentMode
   created_at: string | null
+  /** Предмет варианта — для цветовой индикации в аналитике. */
+  subject?: string | null
 }
 
 /** Режим прохождения: тренажёр (проверка по заданиям) или проверочная (ответы в конце). */

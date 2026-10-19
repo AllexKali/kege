@@ -76,6 +76,8 @@ class AssignmentResponse(BaseModel):
     allow_resubmit_part2: bool = False
     mode: str
     created_at: Optional[datetime] = None
+    # Предмет варианта — для цветовой индикации на экране аналитики.
+    subject: Optional[str] = None
 
 
 async def _serialize_assignments(
@@ -90,11 +92,15 @@ async def _serialize_assignments(
     student_ids = {a.student_id for a in assignments if a.student_id is not None}
 
     title_map: Dict[int, str] = {}
+    subject_map: Dict[int, str] = {}
     template_rows = await session.execute(
-        select(TestTemplate.id, TestTemplate.title).where(TestTemplate.id.in_(template_ids))
+        select(TestTemplate.id, TestTemplate.title, TestTemplate.subject).where(
+            TestTemplate.id.in_(template_ids)
+        )
     )
-    for tid, title in template_rows.all():
+    for tid, title, subject in template_rows.all():
         title_map[tid] = title
+        subject_map[tid] = subject
 
     group_map: Dict[int, str] = {}
     if group_ids:
@@ -130,6 +136,7 @@ async def _serialize_assignments(
             allow_resubmit_part2=a.allow_resubmit_part2,
             mode=a.mode,
             created_at=getattr(a, "created_at", None),
+            subject=subject_map.get(a.test_template_id),
         )
         for a in assignments
     ]

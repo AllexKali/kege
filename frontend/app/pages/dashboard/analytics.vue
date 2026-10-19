@@ -7,18 +7,36 @@ import type {
   CriteriaAnalytics,
   CriteriaReasons,
   StudentCriteriaAnalytics,
+  Subject,
   VariantAnalytics
 } from '~/types/api'
+import type { SubjectColorKey } from '~/utils/subjectColors'
+
+import { SUBJECT_COLOR_KEYS, SUBJECT_COLOR_STYLES } from '~/utils/subjectColors'
 
 definePageMeta({ title: 'Аналитика', roles: ['teacher', 'admin'] })
 
 const assignmentsApi = useAssignmentsApi()
 const analyticsApi = useAnalyticsApi()
 const attemptsApi = useAttemptsApi()
+const subjectsApi = useSubjectsApi()
 const route = useRoute()
 const toast = useToast()
 
+// Цвета предметов: дефолты (информатика — синий, обществознание — зелёный,
+// история — amber) + переопределения пользователя из localStorage.
+const { colorKey, colorStyle, setColor, resetAll, hasOverrides } = useSubjectColors()
+
+/** Текущий цвет предмета в редакторе палитры. */
+const colorKeyFor = colorKey
+
+/** Класс кружка для сырого ключа цвета (предпросмотр в палитре). */
+function colorStyleOverride(key: SubjectColorKey): string {
+  return SUBJECT_COLOR_STYLES[key].dot
+}
+
 const assignments = ref<AssignmentResponse[]>([])
+const subjectCatalog = ref<Subject[]>([])
 const variantId = ref<string | undefined>(undefined)
 const groupId = ref('0')
 const analytics = ref<VariantAnalytics | null>(null)
@@ -38,22 +56,44 @@ const focusedAssignment = computed(() =>
     : null
 )
 
-// Варианты, по которым есть назначения (отсортированы по названию).
+// Варианты, по которым есть назначения: название + предмет (для цвета),
+// отсортированы по предмету, затем по названию.
 const variantItems = computed(() => {
-  const seen = new Map<string, string>()
+  const seen = new Map<string, { value: string, label: string, subject: string | null }>()
   for (const assignment of assignments.value) {
     const key = String(assignment.test_template_id)
     if (!seen.has(key)) {
-      seen.set(
-        key,
-        assignment.variant_title ?? `Вариант #${assignment.test_template_id}`
-      )
+      seen.set(key, {
+        value: key,
+        label: assignment.variant_title ?? `Вариант #${assignment.test_template_id}`,
+        subject: assignment.subject ?? null
+      })
     }
   }
-  return [...seen.entries()]
-    .map(([value, label]) => ({ value, label }))
-    .sort((a, b) => a.label.localeCompare(b.label))
+  return [...seen.values()].sort(
+    (a, b) =>
+      subjectName(a.subject ?? '', subjectCatalog.value).localeCompare(
+        subjectName(b.subject ?? '', subjectCatalog.value)
+      ) || a.label.localeCompare(b.label)
+  )
 })
+
+/** Цветной кружок предмета варианта (в списке и в триггере селекта). */
+function variantDotClass(item: { subject: string | null } | undefined): string {
+  return colorStyle(item?.subject ?? null).dot
+}
+
+/** Выбранный вариант — для кружка в триггере селекта. */
+const selectedVariantItem = computed(() =>
+  variantItems.value.find(item => item.value === variantId.value)
+)
+
+/** Подпись предмета для списка вариантов. */
+function variantSubjectLabel(item: { subject: string | null } | undefined): string {
+  return item?.subject ? subjectName(item.subject, subjectCatalog.value) : ''
+}
+
+/** Цветные кружки для сгруппированного списка групп не нужны — группы однотипны. */
 
 // Группы, которым назначен выбранный вариант (первый пункт — «все группы»).
 const groupItems = computed(() => {
@@ -113,6 +153,13 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
+    // Справочник нужен для подписей/цветов предметов; его падение не должно
+    // ломать экран — ловим отдельно.
+    try {
+      subjectCatalog.value = await subjectsApi.list()
+    } catch {
+      subjectCatalog.value = []
+    }
     assignments.value = await assignmentsApi.list()
 
     // Фокус на конкретном назначении (переход со страницы «Назначения»).
@@ -363,30 +410,130 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
           label="Вариант"
           class="w-full sm:w-72"
         >
-          <USelect
+          <USelectMenu
             v-model="variantId"
             :items="variantItems"
-            placeholder="Выберите вариант"
+            value-key="value"
+            placeholder="Поиск варианта…"
             icon="i-lucide-file-text"
+            :search-input="{ placeholder: 'Введите название или предмет…', variant: 'none' }"
             :disabled="!variantItems.length"
             class="w-full"
             @update:model-value="focusedAssignmentId = null"
-          />
+          >
+            <template #leading>
+              <span
+                class="size-2 rounded-full shrink-0"
+                :class="variantDotClass(selectedVariantItem)"
+              />
+            </template>
+            <template #item-leading="{ item }">
+              <span
+                class="size-2 rounded-full shrink-0"
+                :class="variantDotClass(item)"
+              />
+            </template>
+            <template #item-label="{ item }">
+              <span class="flex min-w-0 items-baseline gap-1.5">
+                <span class="truncate">{{ item.label }}</span>
+                <span
+                  v-if="variantSubjectLabel(item)"
+                  class="text-xs text-muted truncate"
+                >
+                  {{ variantSubjectLabel(item) }}
+                </span>
+              </span>
+            </template>
+          </USelectMenu>
         </UFormField>
 
         <UFormField
           label="Группа"
           class="w-full sm:w-60"
         >
-          <USelect
+          <USelectMenu
             v-model="groupId"
             :items="groupItems"
+            value-key="value"
+            placeholder="Поиск группы…"
             icon="i-lucide-users"
+            :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
             :disabled="!groupItems.length || groupItems.length <= 1"
             class="w-full"
             @update:model-value="focusedAssignmentId = null"
           />
         </UFormField>
+
+        <UPopover>
+          <UButton
+            label="Цвета"
+            icon="i-lucide-palette"
+            color="neutral"
+            variant="soft"
+            :trailing-icon="hasOverrides ? 'i-lucide-circle-dot' : undefined"
+          />
+          <template #content>
+            <div class="w-80 p-3">
+              <div class="mb-2 flex items-center justify-between">
+                <p class="text-sm font-medium text-highlighted">
+                  Цвета предметов
+                </p>
+                <UButton
+                  v-if="hasOverrides"
+                  label="Сбросить"
+                  icon="i-lucide-rotate-ccw"
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  @click="resetAll"
+                />
+              </div>
+              <p class="mb-3 text-xs text-muted">
+                Цвет подсвечивает варианты предмета в списке и заголовке.
+              </p>
+              <div
+                v-if="!subjectCatalog.length"
+                class="text-sm text-muted"
+              >
+                Справочник предметов пуст.
+              </div>
+              <ul
+                v-else
+                class="space-y-2"
+              >
+                <li
+                  v-for="subject in subjectCatalog"
+                  :key="subject.code"
+                  class="flex items-center justify-between gap-2"
+                >
+                  <span class="flex min-w-0 items-center gap-2 text-sm text-toned">
+                    <span
+                      class="size-2.5 rounded-full shrink-0"
+                      :class="colorStyle(subject.code).dot"
+                    />
+                    <span class="truncate">{{ subject.name }}</span>
+                  </span>
+                  <span class="flex gap-1">
+                    <button
+                      v-for="key in SUBJECT_COLOR_KEYS"
+                      :key="key"
+                      type="button"
+                      class="size-5 rounded-full transition-transform hover:scale-110"
+                      :class="[
+                        colorKeyFor(subject.code) === key
+                          ? 'ring-2 ring-highlighted ring-offset-1 ring-offset-default'
+                          : '',
+                        colorStyleOverride(key)
+                      ]"
+                      :title="key"
+                      @click="setColor(subject.code, key)"
+                    />
+                  </span>
+                </li>
+              </ul>
+            </div>
+          </template>
+        </UPopover>
       </div>
     </div>
 
@@ -499,6 +646,12 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
         <template #header>
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">
+              <UBadge
+                v-if="analytics.subject"
+                :label="subjectName(analytics.subject, subjectCatalog)"
+                :class="colorStyle(analytics.subject).badge"
+                icon="i-lucide-book-open"
+              />
               <UBadge
                 v-if="analytics.mode"
                 :label="analytics.mode === 'trainer' ? 'Тренажёр' : 'Проверочная'"
