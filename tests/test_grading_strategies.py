@@ -28,10 +28,16 @@ def test_normalize_digits_strips_separators():
 
 
 def test_normalize_short_text_is_case_and_yo_insensitive():
-    assert normalize_short_text("Николай Второй") == normalize_short_text("николайВторой") or (
-        normalize_short_text("Николай Второй") == "николай второй"
-    )
     assert normalize_short_text("СОРОК ЧЕТВЁРТОМ") == normalize_short_text("сорок четвертом")
+
+
+def test_normalize_short_text_ignores_spaces_for_monarchs():
+    """ТЗ 6.2: для имён монархов пробелы игнорируются."""
+    assert normalize_short_text("Николай Второй", ignore_spaces=True) == "николайвторой"
+    assert normalize_short_text("николайВторой", ignore_spaces=True) == "николайвторой"
+    assert normalize_short_text("Николай Второй", ignore_spaces=True) == normalize_short_text(
+        "николайВторой", ignore_spaces=True
+    )
 
 
 # ---------------------------------------------------------------- 6.3 контрольные примеры
@@ -79,11 +85,29 @@ def test_positional_social_studies_task_3():
 
 
 def test_short_text_history_task_11():
-    """ист. 11: Немана; Неман — регистр не важен."""
-    config = {"accepted": ["Немана", "Неман"], "mode": "lenient"}
-    assert grade_scored("exact", "", "неман", max_score=1, config=config) == ("correct", 1.0)
-    assert grade_scored("exact", "", "НЕМАНА", max_score=1, config=config) == ("correct", 1.0)
-    assert grade_scored("exact", "", "волга", max_score=1, config=config) == ("incorrect", 0.0)
+    """ист. 11: ключ «Немана; Неман» — регистр не важен, варианты через «;»."""
+    config = {"mode": "lenient"}
+    assert grade_scored("exact", "Немана; Неман", "неман", max_score=1, config=config) == ("correct", 1.0)
+    assert grade_scored("exact", "Немана; Неман", "НЕМАНА", max_score=1, config=config) == ("correct", 1.0)
+    assert grade_scored("exact", "Немана; Неман", "Неман", max_score=1, config=config) == ("correct", 1.0)
+    assert grade_scored("exact", "Немана; Неман", "волга", max_score=1, config=config) == ("incorrect", 0.0)
+
+
+def test_exact_monarch_name_ignores_spaces():
+    """ТЗ 6.2: «НиколайВторой» = «Николай Второй» (пробелы игнорируются)."""
+    config = {"mode": "lenient", "ignore_spaces": True}
+    assert grade_scored("exact", "Николай Второй", "НиколайВторой", max_score=1, config=config) == (
+        "correct",
+        1.0,
+    )
+    assert grade_scored("exact", "Николай Второй", "николай второй", max_score=1, config=config) == (
+        "correct",
+        1.0,
+    )
+    assert grade_scored("exact", "Николай Второй", "Пётр Первый", max_score=1, config=config) == (
+        "incorrect",
+        0.0,
+    )
 
 
 def test_positional_length_mismatch_scores_zero():

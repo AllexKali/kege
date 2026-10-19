@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Dict, List, Literal, Optional
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
@@ -219,12 +219,14 @@ async def create_assignment(
 @router.get("/", response_model=List[AssignmentResponse])
 async def get_assignments(
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    subject: Optional[str] = Query(None, description="Показать только назначения по выбранному предмету"),
 ):
     """
     Получение списка назначений:
     - Учитель видит все назначения, которые он создал.
     - Ученик видит тесты, назначенные на его группы и лично ему.
+    - `?subject=` фильтрует по предмету варианта (ТЗ, раздел 4).
     """
     user_roles = [role.name for role in current_user.roles]
 
@@ -237,6 +239,11 @@ async def get_assignments(
         subq = select(group_students.c.group_id).where(group_students.c.student_id == current_user.id)
         stmt = select(Assignment).where(
             or_(Assignment.group_id.in_(subq), Assignment.student_id == current_user.id)
+        )
+
+    if subject:
+        stmt = stmt.join(TestTemplate, TestTemplate.id == Assignment.test_template_id).where(
+            TestTemplate.subject == subject
         )
 
     result = await session.execute(stmt)

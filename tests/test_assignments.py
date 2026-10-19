@@ -71,6 +71,46 @@ async def test_student_sees_assignments_of_own_groups(client, teacher_headers, s
     assert [a["id"] for a in after.json()] == [assignment_id]
 
 
+async def test_list_assignments_filter_by_subject(client, admin_headers, teacher_headers, seeded_variant):
+    """?subject= фильтрует список назначений по предмету варианта (ТЗ, раздел 4)."""
+    # Учителю выдаём второй предмет, чтобы создать вариант по истории.
+    users = (await client.get("/api/v1/users/", headers=admin_headers)).json()
+    teacher_id = next(u["id"] for u in users["items"] if u["username"] == "teacher")
+    grant = await client.put(
+        f"/api/v1/users/{teacher_id}/subjects",
+        json={"subjects": ["informatics", "history"]},
+        headers=admin_headers,
+    )
+    assert grant.status_code == 200, grant.text
+
+    group_id = await create_group(client, teacher_headers)
+    info_assignment = await create_assignment(client, teacher_headers, seeded_variant["test_template_id"], group_id)
+
+    variant = await client.post(
+        "/api/v1/tasks/variants",
+        json={"subject": "history", "title": "История-тест"},
+        headers=teacher_headers,
+    )
+    assert variant.status_code == 201, variant.text
+    history_assignment = await create_assignment(client, teacher_headers, variant.json()["id"], group_id)
+
+    # Без фильтра — оба назначения.
+    all_resp = await client.get("/api/v1/assignments/", headers=teacher_headers)
+    assert {a["id"] for a in all_resp.json()} == {info_assignment, history_assignment}
+
+    # Только история.
+    history_resp = await client.get("/api/v1/assignments/?subject=history", headers=teacher_headers)
+    assert [a["id"] for a in history_resp.json()] == [history_assignment]
+
+    # Только информатика.
+    info_resp = await client.get("/api/v1/assignments/?subject=informatics", headers=teacher_headers)
+    assert [a["id"] for a in info_resp.json()] == [info_assignment]
+
+    # Неизвестный предмет — пусто.
+    empty_resp = await client.get("/api/v1/assignments/?subject=chemistry", headers=teacher_headers)
+    assert empty_resp.json() == []
+
+
 # ---------------------------------------------------- карточка назначения (новый эндпоинт)
 
 
