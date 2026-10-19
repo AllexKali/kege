@@ -5,9 +5,10 @@
 задания в конструкторе: сообщения об ошибках показываются преподавателю
 (ТЗ раздел 16).
 
-``answer_spec`` описывает входные данные виджета (метки, варианты, ключ), а
+``answer_spec`` описывает входные данные виджета (метки, варианты, подполя), а
 ``scoring_config`` — стратегию автоматической проверки из реестра
-``app.core.grading`` плюс её параметры.
+``app.core.grading`` плюс её параметры. Сам правильный ответ хранится в одном
+поле ``Task.key``; ``answer_spec`` ключ не дублирует.
 """
 from __future__ import annotations
 
@@ -25,7 +26,6 @@ class MatchingSpec(BaseModel):
 
     rows: list[str] = Field(..., min_length=1, description="Метки строк (А, Б, В…)")
     options: list[str] = Field(..., min_length=1, description="Пронумерованный список вариантов")
-    key: str = Field(..., min_length=1, description="Строка цифр — правильная позиционная комбинация")
     allow_repeats: bool = Field(False, description="Разрешены ли повторы цифр (в обществознании — да)")
 
 
@@ -36,7 +36,6 @@ class GapTableSpec(BaseModel):
 
     cells: list[str] = Field(..., min_length=1, description="Метки пропусков")
     options: list[str] = Field(..., min_length=1, description="Общий перечень вариантов")
-    key: str = Field(..., min_length=1, description="Строка цифр — правильная комбинация")
 
 
 class SequenceOrderSpec(BaseModel):
@@ -45,7 +44,6 @@ class SequenceOrderSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     items: list[str] = Field(..., min_length=1, description="Элементы для упорядочивания")
-    key: str = Field(..., min_length=1, description="Правильный порядок (цифры)")
 
 
 class MultiSelectSpec(BaseModel):
@@ -54,7 +52,6 @@ class MultiSelectSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     options: list[str] = Field(..., min_length=1, description="Список вариантов")
-    key: str = Field(..., min_length=1, description="Правильные варианты (строка цифр)")
     reveal_count: bool = Field(
         False, description="Показывать ученику число верных ответов (по умолчанию нет)"
     )

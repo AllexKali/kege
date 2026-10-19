@@ -30,7 +30,7 @@ describe('needsKey / isAutoGraded', () => {
 })
 
 describe('defaultAnswerSpec', () => {
-  it('matching has rows/options/key', () => {
+  it('matching has rows/options', () => {
     const spec = defaultAnswerSpec('matching')
     expect(spec).not.toBeNull()
     expect((spec!.rows as string[]).length).toBeGreaterThan(0)
@@ -74,9 +74,10 @@ describe('validateAnswerSpec', () => {
   it('rejects unknown type', () => {
     expect(validateAnswerSpec('unknown', {}).length).toBeGreaterThan(0)
   })
-  it('matching needs key', () => {
-    const spec = { rows: ['А'], options: ['1', '2'], key: '' }
-    expect(validateAnswerSpec('matching', spec).length).toBeGreaterThan(0)
+  it('matching needs rows and options', () => {
+    expect(validateAnswerSpec('matching', { rows: [], options: ['1', '2'] }).length).toBeGreaterThan(0)
+    expect(validateAnswerSpec('matching', { rows: ['А'], options: [] }).length).toBeGreaterThan(0)
+    expect(validateAnswerSpec('matching', { rows: ['А'], options: ['1', '2'] })).toEqual([])
   })
   it('short_text needs accepted', () => {
     const errors = validateAnswerSpec('short_text', { accepted: [], mode: 'lenient' })
@@ -107,8 +108,7 @@ describe('validateTaskSpec', () => {
     expect(errors.join(' ')).toContain('key')
   })
   it('passes when key present', () => {
-    const spec = { ...defaultAnswerSpec('matching') as object, key: '12' }
-    const errors = validateTaskSpec({ answer_type: 'matching', key: '12', answer_spec: spec })
+    const errors = validateTaskSpec({ answer_type: 'matching', key: '12', answer_spec: defaultAnswerSpec('matching') })
     expect(errors).toEqual([])
   })
 })

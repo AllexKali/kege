@@ -54,13 +54,13 @@ export function isAutoGraded(answerType: string): boolean {
 export function defaultAnswerSpec(answerType: string): Record<string, unknown> | null {
   switch (answerType) {
     case 'matching':
-      return { rows: ['А', 'Б'], options: ['1', '2', '3'], key: '', allow_repeats: false }
+      return { rows: ['А', 'Б'], options: ['1', '2', '3'], allow_repeats: false }
     case 'gap_table':
-      return { cells: ['1', '2'], options: ['1', '2', '3'], key: '' }
+      return { cells: ['1', '2'], options: ['1', '2', '3'] }
     case 'sequence_order':
-      return { items: ['А', 'Б', 'В'], key: '' }
+      return { items: ['А', 'Б', 'В'] }
     case 'multi_select':
-      return { options: ['1', '2', '3'], key: '', reveal_count: false }
+      return { options: ['1', '2', '3'], reveal_count: false }
     case 'short_text':
       return { accepted: [], mode: 'lenient' }
     case 'extended':
@@ -161,7 +161,6 @@ export function validateAnswerSpec(answerType: string, spec: unknown): string[] 
       const options = asStringArray(spec.options)
       if (!rows || rows.length === 0) return ['answer_spec.rows: нужны метки строк (А, Б, В…)']
       if (!options || options.length === 0) return ['answer_spec.options: нужен список вариантов']
-      if (typeof spec.key !== 'string' || !spec.key.trim()) return ['answer_spec.key: строка цифр — правильная комбинация']
       return []
     }
     case 'gap_table': {
@@ -169,19 +168,16 @@ export function validateAnswerSpec(answerType: string, spec: unknown): string[] 
       const options = asStringArray(spec.options)
       if (!cells || cells.length === 0) return ['answer_spec.cells: нужны метки пропусков']
       if (!options || options.length === 0) return ['answer_spec.options: нужен общий перечень вариантов']
-      if (typeof spec.key !== 'string' || !spec.key.trim()) return ['answer_spec.key: строка цифр — правильная комбинация']
       return []
     }
     case 'sequence_order': {
       const items = asStringArray(spec.items)
       if (!items || items.length === 0) return ['answer_spec.items: нужны элементы для упорядочивания']
-      if (typeof spec.key !== 'string' || !spec.key.trim()) return ['answer_spec.key: правильный порядок (цифры)']
       return []
     }
     case 'multi_select': {
       const options = asStringArray(spec.options)
       if (!options || options.length === 0) return ['answer_spec.options: нужен список вариантов']
-      if (typeof spec.key !== 'string' || !spec.key.trim()) return ['answer_spec.key: правильные варианты (строка цифр)']
       return []
     }
     case 'short_text': {

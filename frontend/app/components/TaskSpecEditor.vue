@@ -127,14 +127,6 @@ const typeLabel = computed(() => taskAnswerTypeLabel(props.answerType))
         </div>
       </UFormField>
 
-      <UFormField label="Правильный ответ (цифры по позициям)">
-        <UInput
-          :model-value="String(spec.key ?? '')"
-          placeholder="Например, 23"
-          @update:model-value="set('key', $event)"
-        />
-      </UFormField>
-
       <UCheckbox
         v-if="answerType === 'matching'"
         :model-value="Boolean(spec.allow_repeats)"
@@ -180,13 +172,6 @@ const typeLabel = computed(() => taskAnswerTypeLabel(props.answerType))
           />
         </div>
       </UFormField>
-      <UFormField label="Правильный порядок (цифры)">
-        <UInput
-          :model-value="String(spec.key ?? '')"
-          placeholder="Например, 312"
-          @update:model-value="set('key', $event)"
-        />
-      </UFormField>
     </template>
 
     <!-- multi_select -->
@@ -221,13 +206,6 @@ const typeLabel = computed(() => taskAnswerTypeLabel(props.answerType))
             @click="addListItem('options')"
           />
         </div>
-      </UFormField>
-      <UFormField label="Правильные варианты (цифры)">
-        <UInput
-          :model-value="String(spec.key ?? '')"
-          placeholder="Например, 13"
-          @update:model-value="set('key', $event)"
-        />
       </UFormField>
       <UCheckbox
         :model-value="Boolean(spec.reveal_count)"

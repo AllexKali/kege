@@ -29,24 +29,20 @@ export type AnswerType
 export interface MatchingSpec {
   rows: string[]
   options: string[]
-  key?: string
   allow_repeats?: boolean
 }
 
 export interface GapTableSpec {
   cells: string[]
   options: string[]
-  key?: string
 }
 
 export interface SequenceOrderSpec {
   items: string[]
-  key?: string
 }
 
 export interface MultiSelectSpec {
   options: string[]
-  key?: string
   reveal_count?: boolean
 }
 

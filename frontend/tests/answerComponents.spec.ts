@@ -10,8 +10,7 @@ import AnswerWidget from '../app/components/AnswerWidget.vue'
 
 const MATCHING_SPEC = {
   rows: ['А', 'Б'],
-  options: ['1. Иван', '2. Пётр', '3. Анна'],
-  key: '23'
+  options: ['1. Иван', '2. Пётр', '3. Анна']
 }
 
 function lastEmitted(wrapper: ReturnType<typeof mount>): unknown {

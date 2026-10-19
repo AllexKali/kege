@@ -399,7 +399,7 @@ async def _variant_with_task(client, headers, subject="history", key="23", title
             "answer_type": "matching",
             "text": "<p>Соответствие</p>",
             "key": key,
-            "answer_spec": {"rows": ["А", "Б"], "options": ["1", "2", "3"], "key": key},
+            "answer_spec": {"rows": ["А", "Б"], "options": ["1", "2", "3"]},
         }
 
     task = await client.post(

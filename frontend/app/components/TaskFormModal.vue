@@ -69,7 +69,6 @@ const solveText = ref('')
 // --- разметка ответа
 const rowsText = ref('')
 const optionsText = ref('')
-const specKey = ref('')
 const allowRepeats = ref(false)
 const cellsText = ref('')
 const itemsText = ref('')
@@ -210,7 +209,6 @@ function fillDefaults() {
   solveText.value = ''
   rowsText.value = ''
   optionsText.value = ''
-  specKey.value = ''
   allowRepeats.value = false
   cellsText.value = ''
   itemsText.value = ''
@@ -244,7 +242,6 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
   const spec = (task.answer_spec ?? {}) as Record<string, unknown>
   rowsText.value = listToText(spec.rows)
   optionsText.value = listToText(spec.options)
-  specKey.value = typeof spec.key === 'string' ? spec.key : ''
   allowRepeats.value = Boolean(spec.allow_repeats)
   cellsText.value = listToText(spec.cells)
   itemsText.value = listToText(spec.items)
@@ -527,19 +524,17 @@ function buildAnswerSpec(): Record<string, unknown> | null {
       return {
         rows: textToList(rowsText.value),
         options: textToList(optionsText.value),
-        key: specKey.value,
         allow_repeats: allowRepeats.value
       }
     case 'gap_table':
       return {
         cells: textToList(cellsText.value),
-        options: textToList(optionsText.value),
-        key: specKey.value
+        options: textToList(optionsText.value)
       }
     case 'sequence_order':
-      return { items: textToList(itemsText.value), key: specKey.value }
+      return { items: textToList(itemsText.value) }
     case 'multi_select':
-      return { options: textToList(optionsText.value), key: specKey.value }
+      return { options: textToList(optionsText.value) }
     case 'short_text':
       return { accepted: textToList(acceptedText.value), mode: shortTextMode.value }
     case 'extended':
@@ -784,16 +779,9 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Ключ (цифры по строкам)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              placeholder="231"
-              class="w-full"
-            />
-          </UFormField>
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — цифры по строкам (например, 23).
+          </p>
           <UCheckbox
             v-model="allowRepeats"
             label="Разрешить повторы цифр"
@@ -825,15 +813,9 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Ключ (цифры по пропускам)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              class="w-full"
-            />
-          </UFormField>
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — цифры по пропускам.
+          </p>
         </div>
 
         <div
@@ -850,16 +832,9 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Правильный порядок (цифры)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              placeholder="321"
-              class="w-full"
-            />
-          </UFormField>
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — порядок цифр (например, 312).
+          </p>
         </div>
 
         <div
@@ -876,16 +851,9 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Правильные варианты (цифры)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              placeholder="134"
-              class="w-full"
-            />
-          </UFormField>
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — цифры верных вариантов (например, 13).
+          </p>
         </div>
 
         <div

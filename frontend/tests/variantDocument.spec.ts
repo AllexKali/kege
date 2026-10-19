@@ -17,7 +17,7 @@ function validDoc() {
         answer_type: 'matching',
         key: '23',
         text: 't',
-        answer_spec: { rows: ['А', 'Б'], options: ['1', '2', '3'], key: '23' },
+        answer_spec: { rows: ['А', 'Б'], options: ['1', '2', '3'] },
         stimulus_ref: 's1'
       },
       { exam_number: 8, answer_type: 'short_text', key: 'Иван', text: 't' }
