@@ -13,6 +13,8 @@
  * Здесь нет DOM и Vue: только функции, поэтому модуль удобно покрывать тестами.
  */
 
+import { looksLikeHtml, richTextToText } from './richText'
+
 /** Типы ответа из реестра `answer_spec` (ядро выбирает поведение по имени). */
 export type AnswerType
   = | 'text'
@@ -27,30 +29,19 @@ export type AnswerType
 export interface MatchingSpec {
   rows: string[]
   options: string[]
-  key?: string
-  allow_repeats?: boolean
 }
 
 export interface GapTableSpec {
   cells: string[]
   options: string[]
-  key?: string
 }
 
 export interface SequenceOrderSpec {
   items: string[]
-  key?: string
 }
 
 export interface MultiSelectSpec {
   options: string[]
-  key?: string
-  reveal_count?: boolean
-}
-
-export interface ShortTextSpec {
-  accepted?: string[]
-  mode?: 'strict' | 'lenient'
 }
 
 export interface ExtendedField {
@@ -88,7 +79,6 @@ export type AnswerSpec
     | GapTableSpec
     | SequenceOrderSpec
     | MultiSelectSpec
-    | ShortTextSpec
     | ExtendedSpec
     | null
     | undefined
@@ -285,7 +275,8 @@ function isEmptyFieldValue(value: ExtendedFieldValue | undefined): boolean {
     return true
   }
   if (typeof value === 'string') {
-    return value.trim() === ''
+    // Текст rich-редактора — пуст и `<p></p>` (или `<p><br></p>`).
+    return (looksLikeHtml(value) ? richTextToText(value) : value).trim() === ''
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
@@ -340,7 +331,8 @@ export function extendedAnswerPreview(answer: Record<string, unknown> | null | u
   return Object.entries(source)
     .map(([label, value]) => {
       if (typeof value === 'string') {
-        return value.trim() ? `${label}: ${value.trim()}` : ''
+        const text = (looksLikeHtml(value) ? richTextToText(value) : value).trim()
+        return text ? `${label}: ${text}` : ''
       }
       if (Array.isArray(value) && value.length && typeof value[0] === 'object') {
         const plan = planPreview(value as PlanPoint[])

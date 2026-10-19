@@ -15,6 +15,7 @@ import { computed } from 'vue'
 
 import type { ExtendedAnswer, PlanPoint } from '../utils/answerWidgets'
 import { extendedFields, normalizeExtendedAnswer } from '../utils/answerWidgets'
+import { looksLikeHtml } from '../utils/richText'
 
 const props = withDefaults(defineProps<{
   modelValue?: Record<string, unknown> | null
@@ -92,23 +93,31 @@ function setListItem(label: string, index: number, text: string) {
     >
       <label class="block text-sm font-medium text-highlighted">{{ field.label }}</label>
 
-      <!-- Многострочный текст -->
+      <!-- Многострочный текст (rich-редактор, как в условии задания) -->
       <template v-if="field.type === 'text'">
-        <textarea
-          class="w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm disabled:bg-gray-100"
-          :value="textValue(field.label)"
-          :maxlength="field.max_length ?? undefined"
-          :disabled="disabled || readonly"
+        <template v-if="readonly || disabled">
+          <div
+            v-if="looksLikeHtml(textValue(field.label))"
+            class="min-h-16 rounded-md border border-gray-300 bg-white px-3 py-2 text-sm"
+          >
+            <TaskHtml :html="textValue(field.label)" />
+          </div>
+          <div
+            v-else
+            class="min-h-16 whitespace-pre-wrap rounded-md border border-gray-300 bg-white px-3 py-2 text-sm"
+          >
+            {{ textValue(field.label) }}
+          </div>
+        </template>
+        <RichTextEditor
+          v-else
+          :model-value="textValue(field.label)"
+          :max-length="field.max_length ?? undefined"
+          :placeholder="`${field.label}…`"
           :aria-label="field.label"
-          rows="4"
-          @input="setText(field.label, ($event.target as HTMLTextAreaElement).value)"
+          compact
+          @update:model-value="setText(field.label, $event)"
         />
-        <p
-          v-if="field.max_length"
-          class="text-xs text-gray-500"
-        >
-          {{ textValue(field.label).length }}/{{ field.max_length }}
-        </p>
       </template>
 
       <!-- Список развёрнутых пунктов -->

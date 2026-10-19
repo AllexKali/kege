@@ -399,7 +399,7 @@ async def _variant_with_task(client, headers, subject="history", key="23", title
             "answer_type": "matching",
             "text": "<p>Соответствие</p>",
             "key": key,
-            "answer_spec": {"rows": ["А", "Б"], "options": ["1", "2", "3"], "key": key},
+            "answer_spec": {"rows": ["А", "Б"], "options": ["1", "2", "3"]},
         }
 
     task = await client.post(
@@ -509,7 +509,7 @@ async def test_subject_profile_admin_history(client, admin_headers):
     by_number = {t["exam_number"]: t for t in body["tasks"]}
     assert by_number[1]["answer_types"] == ["matching"]
     assert by_number[1]["max_score"] == 2
-    assert by_number[4]["answer_types"] == ["gap_table"]
+    assert by_number[4]["answer_types"] == ["matching", "gap_table"]
     assert body["part2_max"] == 23
 
 

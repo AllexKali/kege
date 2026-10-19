@@ -30,7 +30,6 @@ async def _create_variant(client, headers, subject="history", title="Демо в
 MATCHING_SPEC = {
     "rows": ["А", "Б"],
     "options": ["1", "2", "3"],
-    "key": "23",
 }
 
 
@@ -115,7 +114,10 @@ async def test_add_history_matching_task(client, admin_headers):
     assert task["part"] == 1
     assert task["max_score"] == 2
     assert task["answer_type"] == "matching"
-    assert task["answer_spec"]["key"] == "23"
+    # Правильный ответ хранится в Task.key, а answer_spec его не дублирует.
+    assert task["key"] == "23"
+    assert "key" not in task["answer_spec"]
+    assert task["answer_spec"]["rows"] == ["А", "Б"]
 
 
 async def test_add_task_appears_in_variant_detail(client, admin_headers):
@@ -189,7 +191,7 @@ async def test_add_task_bad_answer_spec_rejected(client, admin_headers):
             "key": "23",
             "text": "t",
             # Нет обязательного rows/options.
-            "answer_spec": {"key": "23"},
+            "answer_spec": {},
         },
         headers=admin_headers,
     )
@@ -425,7 +427,6 @@ def _doc(**overrides) -> dict:
                 "answer_type": "short_text",
                 "text": "Назовите термин",
                 "key": "Иван",
-                "answer_spec": {"accepted": ["Иван"], "mode": "lenient"},
             },
         ],
     }
@@ -708,7 +709,7 @@ async def test_task_stimulus_visible_to_student_with_attempt(
     task = started.json()["tasks"][0]
     assert task["answer_type"] == "matching"
     assert task["part"] == 1
-    assert task["answer_spec"]["key"] == "23"
+    assert task["answer_spec"]["rows"] == ["А", "Б"]
     assert task["stimulus"]["content"] == "источник"
     assert task["stimulus"]["id"] == stimulus_id
 
@@ -718,7 +719,7 @@ async def test_task_stimulus_visible_to_student_with_attempt(
     assert detail.status_code == 200, detail.text
     detail_task = detail.json()["tasks"][0]
     assert detail_task["answer_type"] == "matching"
-    assert detail_task["answer_spec"]["key"] == "23"
+    assert detail_task["answer_spec"]["rows"] == ["А", "Б"]
     assert detail_task["stimulus"]["id"] == stimulus_id
 
 
@@ -818,7 +819,8 @@ async def test_duplicate_task_appends_copy(client, admin_headers):
     clone = resp.json()
     assert clone["id"] != task_id
     assert clone["key"] == "23"
-    assert clone["answer_spec"]["key"] == "23"
+    assert clone["answer_spec"]["rows"] == ["А", "Б"]
+    assert "key" not in clone["answer_spec"]
 
     detail = await client.get(f"/api/v1/tasks/variants/{variant_id}", headers=admin_headers)
     ids = [t["task_id"] for t in detail.json()["tasks"]]

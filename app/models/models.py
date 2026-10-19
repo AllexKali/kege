@@ -219,6 +219,9 @@ class Stimulus(Base):
     # text / image / scheme / table / fragments (ТЗ, раздел 7).
     kind: Mapped[str] = mapped_column(String(16), default="text", server_default="text", nullable=False)
     title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    # Подпись номерной группы («19–21», «9–12»). NULL — подпись выводится
+    # из номеров участников (или метки профиля предмета).
+    numbers: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     content: Mapped[str] = mapped_column(Text, default="", server_default="", nullable=False)  # Markdown
     author_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True

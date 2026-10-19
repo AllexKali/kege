@@ -7,6 +7,7 @@ import type {
   SubjectProfile,
   TaskPreview
 } from '~/types/api'
+import { defaultScoringConfig } from '~/utils/taskSpec'
 
 /**
  * Форма задания конструктора (Этап 2, ТЗ разделы 5, 8): создание и правка.
@@ -48,13 +49,6 @@ const ANSWER_TYPE_LABELS: Record<string, string> = {
   extended: 'Развёрнутый ответ (Часть 2)'
 }
 
-const STRATEGY_LABELS: Record<string, string> = {
-  exact: 'Точное совпадение',
-  positional: 'Позиционная (соответствия, пропуски)',
-  set: 'Множество (порядок не важен)',
-  per_value: 'По значению'
-}
-
 const saving = ref(false)
 const errorMessage = ref('')
 
@@ -69,31 +63,14 @@ const solveText = ref('')
 // --- разметка ответа
 const rowsText = ref('')
 const optionsText = ref('')
-const specKey = ref('')
-const allowRepeats = ref(false)
 const cellsText = ref('')
 const itemsText = ref('')
-const acceptedText = ref('')
-const shortTextMode = ref<'strict' | 'lenient'>('lenient')
 const extendedFields = ref<Array<{ label: string, type: string, max_length: number | null }>>([])
-
-// --- правила проверки
-const strategy = ref('')
-const scoringParamsText = ref('')
-// USelect (Nuxt UI v3) запрещает item с value: '' — «пусто» маппится на сентинел,
-// в логику ниже strategy остаётся ''.
-const NO_STRATEGY = '__default__'
-const strategySelect = computed<string>({
-  get: () => strategy.value || NO_STRATEGY,
-  set: (value) => {
-    strategy.value = value === NO_STRATEGY ? '' : value
-  }
-})
 
 // --- общее условие (stimulus)
 const stimuli = ref<StimulusResponse[]>([])
 const stimulusId = ref<string>('')
-// Аналогично: «Без условия» не может иметь пустой value (см. NO_STRATEGY).
+// «Без условия» не может иметь пустой value (USelect Nuxt UI v3) — сентинел.
 const NO_STIMULUS = '__none__'
 const stimulusSelect = computed<string>({
   get: () => stimulusId.value || NO_STIMULUS,
@@ -150,6 +127,17 @@ const currentSpec = computed(
 const allowedTypes = computed(
   () => currentSpec.value?.answer_types ?? props.profile?.answer_types ?? []
 )
+
+/**
+ * Типы ответа для выбора. `gap_table` — устаревший алиас «соответствия» (тот
+ * же виджет и проверка): новым заданиям он не предлагается, но уже созданные
+ * открываются и редактируются без потери типа.
+ */
+const answerTypeOptions = computed(() => {
+  return allowedTypes.value
+    .filter(value => value !== 'gap_table' || answerType.value === 'gap_table')
+    .map(value => ({ label: ANSWER_TYPE_LABELS[value] ?? value, value }))
+})
 
 /**
  * Форма ключа таблицы (информатика 25–27). Когда задание ждёт табличный ответ,
@@ -210,15 +198,9 @@ function fillDefaults() {
   solveText.value = ''
   rowsText.value = ''
   optionsText.value = ''
-  specKey.value = ''
-  allowRepeats.value = false
   cellsText.value = ''
   itemsText.value = ''
-  acceptedText.value = ''
-  shortTextMode.value = 'lenient'
   extendedFields.value = []
-  strategy.value = ''
-  scoringParamsText.value = ''
   stimulusId.value = ''
   resetRubric()
 }
@@ -244,12 +226,8 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
   const spec = (task.answer_spec ?? {}) as Record<string, unknown>
   rowsText.value = listToText(spec.rows)
   optionsText.value = listToText(spec.options)
-  specKey.value = typeof spec.key === 'string' ? spec.key : ''
-  allowRepeats.value = Boolean(spec.allow_repeats)
   cellsText.value = listToText(spec.cells)
   itemsText.value = listToText(spec.items)
-  acceptedText.value = listToText(spec.accepted)
-  shortTextMode.value = spec.mode === 'strict' ? 'strict' : 'lenient'
   const fields = Array.isArray(spec.fields) ? spec.fields : []
   extendedFields.value = fields.map((field) => {
     const item = field as Record<string, unknown>
@@ -260,17 +238,6 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
     }
   })
   resetRubric()
-
-  const scoring = (task.scoring_config ?? null) as Record<string, unknown> | null
-  if (scoring && typeof scoring.strategy === 'string') {
-    strategy.value = scoring.strategy
-    const rest = { ...scoring }
-    delete rest.strategy
-    scoringParamsText.value = Object.keys(rest).length ? JSON.stringify(rest, null, 2) : ''
-  } else {
-    strategy.value = ''
-    scoringParamsText.value = ''
-  }
 }
 
 async function loadStimuli() {
@@ -526,22 +493,20 @@ function buildAnswerSpec(): Record<string, unknown> | null {
     case 'matching':
       return {
         rows: textToList(rowsText.value),
-        options: textToList(optionsText.value),
-        key: specKey.value,
-        allow_repeats: allowRepeats.value
+        options: textToList(optionsText.value)
       }
     case 'gap_table':
       return {
         cells: textToList(cellsText.value),
-        options: textToList(optionsText.value),
-        key: specKey.value
+        options: textToList(optionsText.value)
       }
     case 'sequence_order':
-      return { items: textToList(itemsText.value), key: specKey.value }
+      return { items: textToList(itemsText.value) }
     case 'multi_select':
-      return { options: textToList(optionsText.value), key: specKey.value }
+      return { options: textToList(optionsText.value) }
     case 'short_text':
-      return { accepted: textToList(acceptedText.value), mode: shortTextMode.value }
+      // Допустимые ответы перечисляются в ключе задания через «;».
+      return null
     case 'extended':
       return {
         fields: extendedFields.value
@@ -557,27 +522,17 @@ function buildAnswerSpec(): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Конфигурация проверки выбирается автоматически по типу ответа — стратегию и
+ * её параметры преподаватель не задаёт (готовый пресет, см. `taskSpec.ts`).
+ */
 function buildScoring(): Record<string, unknown> | null {
-  if (!strategy.value) {
-    return null
-  }
-  const config: Record<string, unknown> = { strategy: strategy.value }
-  if (scoringParamsText.value.trim()) {
-    const extra = JSON.parse(scoringParamsText.value) as Record<string, unknown>
-    Object.assign(config, extra)
-  }
-  return config
+  return defaultScoringConfig(answerType.value, currentSpec.value?.max_score ?? null)
 }
 
 async function save() {
   errorMessage.value = ''
-  let scoringConfig: Record<string, unknown> | null = null
-  try {
-    scoringConfig = buildScoring()
-  } catch {
-    errorMessage.value = 'Параметры стратегии должны быть корректным JSON-объектом'
-    return
-  }
+  const scoringConfig = buildScoring()
 
   if (answerType.value === 'extended') {
     const rubricError = validateRubricForm()
@@ -702,7 +657,7 @@ async function save() {
           >
             <USelect
               v-model="answerType"
-              :items="allowedTypes.map(value => ({ label: ANSWER_TYPE_LABELS[value] ?? value, value }))"
+              :items="answerTypeOptions"
               class="w-full"
             />
           </UFormField>
@@ -730,9 +685,8 @@ async function save() {
           name="text"
           description="HTML разрешён: формулы, таблицы, изображения."
         >
-          <UEditor
+          <RichTextEditor
             v-model="text"
-            content-type="html"
             placeholder="Условие задания…"
             class="w-full"
           />
@@ -785,20 +739,9 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Ключ (цифры по строкам)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              placeholder="231"
-              class="w-full"
-            />
-          </UFormField>
-          <UCheckbox
-            v-model="allowRepeats"
-            label="Разрешить повторы цифр"
-          />
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — цифры по строкам (например, 23).
+          </p>
         </div>
 
         <div
@@ -826,15 +769,9 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Ключ (цифры по пропускам)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              class="w-full"
-            />
-          </UFormField>
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — цифры по пропускам.
+          </p>
         </div>
 
         <div
@@ -851,16 +788,9 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Правильный порядок (цифры)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              placeholder="321"
-              class="w-full"
-            />
-          </UFormField>
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — порядок цифр (например, 312).
+          </p>
         </div>
 
         <div
@@ -877,43 +807,17 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField
-            label="Правильные варианты (цифры)"
-            name="spec_key"
-          >
-            <UInput
-              v-model="specKey"
-              placeholder="134"
-              class="w-full"
-            />
-          </UFormField>
+          <p class="text-xs text-muted">
+            Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — цифры верных вариантов (например, 13).
+          </p>
         </div>
 
-        <div
+        <p
           v-else-if="answerType === 'short_text'"
-          class="space-y-4 rounded-lg border border-default p-4"
+          class="text-xs text-muted"
         >
-          <UFormField
-            label="Допустимые ответы (по одному на строку)"
-            name="accepted"
-          >
-            <UTextarea
-              v-model="acceptedText"
-              :rows="3"
-              class="w-full"
-            />
-          </UFormField>
-          <UFormField
-            label="Строгость"
-            name="mode"
-          >
-            <USelect
-              v-model="shortTextMode"
-              :items="[{ label: 'Мягкая (цифрами)', value: 'lenient' }, { label: 'Строгая', value: 'strict' }]"
-              class="w-full"
-            />
-          </UFormField>
-        </div>
+          Допустимые формулировки перечислите в поле «Ключ» через «;» — например, «Неман; Немана».
+        </p>
 
         <div
           v-else-if="answerType === 'extended'"
@@ -988,9 +892,8 @@ async function save() {
             label="Эталонный ответ"
             name="rubric_reference"
           >
-            <UEditor
+            <RichTextEditor
               v-model="rubricReference"
-              content-type="html"
               placeholder="Эталонный ответ…"
               class="w-full"
             />
@@ -1000,9 +903,8 @@ async function save() {
             label="Указания по оцениванию"
             name="rubric_guidance"
           >
-            <UEditor
+            <RichTextEditor
               v-model="rubricGuidance"
-              content-type="html"
               placeholder="Указания по оцениванию…"
               class="w-full"
             />
@@ -1226,9 +1128,8 @@ async function save() {
               </div>
 
               <UFormField label="Пояснение для эксперта">
-                <UEditor
+                <RichTextEditor
                   v-model="criterion.notes"
-                  content-type="html"
                   placeholder="Пояснение для эксперта…"
                   class="w-full"
                 />
@@ -1273,32 +1174,12 @@ async function save() {
           />
         </UFormField>
 
-        <!-- Правила проверки -->
-        <div class="space-y-3 rounded-lg border border-default p-4">
-          <UFormField
-            label="Стратегия автопроверки"
-            name="strategy"
-            description="Если не задана — применяется стратегия по умолчанию для типа ответа."
-          >
-            <USelect
-              v-model="strategySelect"
-              :items="[{ label: 'По умолчанию', value: NO_STRATEGY }, ...(profile?.strategies ?? []).map(name => ({ label: STRATEGY_LABELS[name] ?? name, value: name }))]"
-              class="w-full"
-            />
-          </UFormField>
-          <UFormField
-            v-if="strategy"
-            label="Параметры стратегии (JSON)"
-            name="scoring_params"
-            description="Например: {&quot;errors_to_score&quot;: {&quot;0&quot;: 2, &quot;1&quot;: 1}}"
-          >
-            <UTextarea
-              v-model="scoringParamsText"
-              :rows="3"
-              class="w-full font-mono"
-            />
-          </UFormField>
-        </div>
+        <!-- Правила проверки задаются автоматически по типу ответа -->
+        <p class="text-xs text-muted">
+          Стратегия автопроверки выбирается автоматически по типу ответа:
+          соответствие/пропуски/последовательность — позиционная проверка,
+          множественный выбор — по множеству, короткий текст — точное совпадение.
+        </p>
 
         <!-- Общее условие -->
         <div class="space-y-3 rounded-lg border border-default p-4">
@@ -1334,9 +1215,8 @@ async function save() {
               placeholder="Заголовок (необязательно)"
               class="w-full"
             />
-            <UEditor
+            <RichTextEditor
               v-model="stimulusContent"
-              content-type="html"
               placeholder="Текст источника…"
               class="w-full"
             />
@@ -1365,9 +1245,8 @@ async function save() {
             label="Решение"
             name="solve_text"
           >
-            <UEditor
+            <RichTextEditor
               v-model="solveText"
-              content-type="html"
               placeholder="Авторское решение…"
               class="w-full"
             />

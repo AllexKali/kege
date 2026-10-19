@@ -59,6 +59,12 @@ describe('answerFieldText', () => {
   it('пустое значение даёт пустую строку', () => {
     expect(answerFieldText(null)).toBe('')
   })
+
+  it('HTML подполя превращается в текст для замечаний', () => {
+    expect(answerFieldText('<p>Раз</p><p>Два</p>')).toBe('Раз\nДва')
+    expect(answerFieldText('<ul><li>а</li><li>б</li></ul>')).toBe('а\nб')
+    expect(answerFieldText('обычный текст')).toBe('обычный текст')
+  })
 })
 
 describe('answerFields', () => {

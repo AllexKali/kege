@@ -36,6 +36,8 @@ class StimulusCreate(BaseModel):
     subject: str = Field(..., description="Код предмета")
     kind: str = Field("text", description=f"Тип: {', '.join(ALLOWED_KINDS)}")
     title: Optional[str] = Field(None, max_length=255)
+    # Подпись номерной группы («19–21»); пусто — выводится из состава.
+    numbers: Optional[str] = Field(None, max_length=64)
     content: str = Field("", description="Markdown-содержимое условия")
     is_public: bool = False
 
@@ -43,6 +45,9 @@ class StimulusCreate(BaseModel):
 class StimulusUpdate(BaseModel):
     kind: Optional[str] = None
     title: Optional[str] = Field(None, max_length=255)
+    numbers: Optional[str] = Field(
+        None, max_length=64, description="Подпись группы; пустая строка — вернуть авто-подпись"
+    )
     content: Optional[str] = None
     is_public: Optional[bool] = None
 
@@ -52,6 +57,7 @@ class StimulusResponse(BaseModel):
     subject: str
     kind: str
     title: Optional[str] = None
+    numbers: Optional[str] = None
     content: str
     is_public: bool
     author_id: Optional[uuid.UUID] = None
@@ -93,6 +99,7 @@ async def create_stimulus(
         subject=payload.subject,
         kind=payload.kind,
         title=payload.title,
+        numbers=(payload.numbers or "").strip() or None,
         content=payload.content,
         is_public=payload.is_public,
         author_id=current_user.id,
@@ -195,6 +202,9 @@ async def update_stimulus(
         stimulus.content = payload.content
     if payload.is_public is not None:
         stimulus.is_public = payload.is_public
+    if payload.numbers is not None:
+        # Пустая строка сбрасывает подпись в режим авто (вывод из состава).
+        stimulus.numbers = payload.numbers.strip() or None
 
     await session.commit()
     await session.refresh(stimulus)

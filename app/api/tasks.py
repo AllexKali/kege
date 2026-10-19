@@ -591,7 +591,6 @@ async def update_task(
             data.answer_type,
             data.answer_spec,
             data.scoring_config,
-            data.stimulus_id,
         )
     )
     if structural:
@@ -629,7 +628,10 @@ async def update_task(
         task.answer_spec = data.answer_spec
     if data.scoring_config is not None:
         task.scoring_config = data.scoring_config
-    if data.stimulus_id is not None:
+    # Привязка/отвязка группы (stimulus): срабатывает и на явный null —
+    # иначе нельзя убрать задание из группы. Отсутствие поля в запросе
+    # привязку не трогает.
+    if "stimulus_id" in data.model_fields_set:
         task.stimulus_id = data.stimulus_id
 
     await session.commit()

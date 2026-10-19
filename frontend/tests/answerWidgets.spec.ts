@@ -102,7 +102,7 @@ describe('чтение разметки answer_spec', () => {
     expect(answerSlotCount('matching', { rows: ['А', 'Б'], options: [] })).toBe(2)
     expect(answerSlotCount('gap_table', { cells: ['1', '2', '3'], options: [] })).toBe(3)
     expect(answerSlotCount('sequence_order', { items: ['А'] })).toBe(1)
-    expect(answerSlotCount('short_text', { accepted: [] })).toBe(0)
+    expect(answerSlotCount('short_text', {})).toBe(0)
   })
 
   it('specRows читает rows или cells', () => {
@@ -202,5 +202,16 @@ describe('развёрнутый ответ Части 2', () => {
       { text: '  ', children: [{ text: 'x' }] }
     ])).toEqual({ points: 2, subpoints: 3 })
     expect(planCounts(null)).toEqual({ points: 0, subpoints: 0 })
+  })
+
+  it('пустышка HTML-редактора не считается заполненным ответом', () => {
+    expect(isExtendedAnswerEmpty({ Обоснование: '<p></p>' })).toBe(true)
+    expect(isExtendedAnswerEmpty({ Обоснование: '<p><br></p>' })).toBe(true)
+    expect(isExtendedAnswerEmpty({ Обоснование: '<p>Есть текст</p>' })).toBe(false)
+  })
+
+  it('extendedAnswerPreview снимает разметку с текста', () => {
+    const preview = extendedAnswerPreview({ Обоснование: '<p>Потому что <strong>так</strong></p>' })
+    expect(preview).toBe('Обоснование: Потому что так')
   })
 })

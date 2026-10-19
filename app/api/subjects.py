@@ -40,6 +40,9 @@ class SubjectTaskSpecResponse(BaseModel):
     part: int
     max_score: Optional[float] = None
     answer_types: List[str]
+    # Метка номерной группы («19–21»), если номер входит в блок с общим
+    # условием; None — сольный номер.
+    group: Optional[str] = None
 
 
 class SubjectProfileResponse(BaseModel):
@@ -144,6 +147,7 @@ async def get_subject_profile(
                 part=spec.part,
                 max_score=spec.max_score,
                 answer_types=list(spec.answer_types),
+                group=spec.group,
             )
             for spec in specs
         ],

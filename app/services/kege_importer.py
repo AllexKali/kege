@@ -5,12 +5,41 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import Task, TaskFile, TestTemplate, TestTemplateTask
+from app.models.models import Stimulus, Task, TaskFile, TestTemplate, TestTemplateTask
 from app.core.grading import task_max_points
+from app.subjects import get_profile
 
 logger = logging.getLogger(__name__)
 
 KOMPEGE_API_URL = "https://kompege.ru/api/v1/variant/kim/{kim_number}"
+
+# Тройка заданий информатики с ОДНИМ taskId на kompege.ru: их объединяет
+# одно общее условие (игра/таблица в задании 19). Без стимула в банке заданий
+# невозможно понять, какие 20 и 21 относятся к какому 19.
+STIMULUS_GROUP_NUMBERS = (19, 20, 21)
+
+
+def _group_stimulus_title(kim_number: int) -> str:
+    """Человекочитаемое название стимула тройки 19/20/21.
+
+    Для поиска существующего стимула название НЕ используется: у разных
+    троек одного КИМ оно одинаковое. Ищем по привязке к заданию либо по
+    совпадению содержимого (текст задания 19 у троек разный).
+    """
+    return f"КИМ {kim_number} · задания 19–21"
+
+
+def _group_numbers_label() -> str:
+    """Подпись номерной группы из профиля предмета («19–21»).
+
+    Фолбэк — диапазон ``STIMULUS_GROUP_NUMBERS``, если профиль недоступен.
+    """
+    profile = get_profile("informatics")
+    if profile is not None:
+        spec = profile.task_spec(STIMULUS_GROUP_NUMBERS[0])
+        if spec is not None and spec.group:
+            return spec.group
+    return f"{STIMULUS_GROUP_NUMBERS[0]}–{STIMULUS_GROUP_NUMBERS[-1]}"
 
 
 class KEGEImportError(Exception):
@@ -220,6 +249,8 @@ async def import_kim_to_db(
         await session.flush()  # Получаем сгенерированный new_template.id до коммита
 
     # 4. Обрабатываем каждую задачу (включая подзадачи 19/20/21) и сохраняем в БД
+    #    Заодно собираем группы «общего условия»: тройки 19/20/21 с одним taskId.
+    stimulus_groups: Dict[int, List[Task]] = {}
     for order_index, task_data in enumerate(normalize_kim_tasks(raw_tasks), start=1):
         ext_task_id = task_data.get("taskId")
         task_number = task_data.get("number")
@@ -259,6 +290,10 @@ async def import_kim_to_db(
             for field, value in _informatics_task_fields(task_number, task.key).items():
                 setattr(task, field, value)
 
+        # Группа общего условия: taskId + номера 19/20/21
+        if task_number in STIMULUS_GROUP_NUMBERS:
+            stimulus_groups.setdefault(ext_task_id, []).append(task)
+
         # Сохраняем прикрепленные файлы к задаче
         files_data = task_data.get("files", [])
         for file_info in files_data:
@@ -288,6 +323,67 @@ async def import_kim_to_db(
             subject=new_template.subject,
         )
         session.add(template_task)
+
+    # 5. Общее условие (stimulus) для троек 19/20/21: одно условие на группу
+    #    с общим taskId, содержимое — текст задания 19 (общая часть варианта).
+    for group_task_id, members in stimulus_groups.items():
+        if len(members) < 2:
+            continue  # одна задача из тройки — группировать нечего
+        parent = next((t for t in members if t.number == 19), None)
+        if parent is None:
+            continue
+
+        title = _group_stimulus_title(kim_number)
+        stimulus: Optional[Stimulus] = None
+        # а) стимул уже привязан к заданию группы (повторный импорт)
+        for member in members:
+            if member.stimulus_id:
+                stimulus = (
+                    await session.execute(
+                        select(Stimulus).where(Stimulus.id == member.stimulus_id)
+                    )
+                ).scalar_one_or_none()
+                if stimulus:
+                    break
+        # б) стимул с тем же общим условием — создан миграцией-бэкфиллом или
+        #    прежним импортом, когда привязку к заданиям сняли вручную.
+        #    Сравниваем содержимое (текст 19): по названию искать нельзя —
+        #    у двух троек одного КИМ название одинаковое, тексты разные.
+        if stimulus is None:
+            stimulus = (
+                await session.execute(
+                    select(Stimulus).where(
+                        Stimulus.subject == "informatics",
+                        Stimulus.content == parent.text,
+                    )
+                )
+            ).scalars().first()
+
+        if stimulus is None:
+            stimulus = Stimulus(
+                subject="informatics",
+                kind="text",
+                title=title,
+                numbers=_group_numbers_label(),
+                content=parent.text,
+                # Общее условие варианта — не личное: видно всем учителям предмета.
+                is_public=True,
+                author_id=author_id,
+            )
+            session.add(stimulus)
+            await session.flush()
+        elif stimulus.title == title and stimulus.content != parent.text:
+            # Свой стимул при force_refresh синхронизируем с kompege.ru —
+            # как и тексты заданий; чужой (созданный учителем) не трогаем.
+            stimulus.content = parent.text
+
+        # Подпись группы «19–21» — только если её ещё нет: ручную подпись
+        # учителя импорт не перетирает.
+        if not stimulus.numbers:
+            stimulus.numbers = _group_numbers_label()
+
+        for member in members:
+            member.stimulus_id = stimulus.id
 
     # Сохраняем все транзакции в Postgres
     await session.commit()

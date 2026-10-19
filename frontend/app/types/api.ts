@@ -21,6 +21,8 @@ export interface SubjectTaskSpec {
   part: number
   max_score: number | null
   answer_types: string[]
+  /** Метка номерной группы («19–21»); null — сольный номер. */
+  group?: string | null
 }
 
 /** Профиль предмета из GET /api/v1/subjects/{code}/profile. */
@@ -108,6 +110,8 @@ export interface StimulusPreview {
   id: string
   kind: string
   title: string | null
+  /** Подпись номерной группы («19–21»); null — выводится из состава. */
+  numbers?: string | null
   content: string
 }
 
@@ -162,6 +166,8 @@ export interface StimulusResponse {
   subject: string
   kind: string
   title: string | null
+  /** Подпись номерной группы («19–21»); null — выводится из состава. */
+  numbers: string | null
   content: string
   author_id: string | null
   is_public: boolean
@@ -172,6 +178,7 @@ export interface StimulusCreate {
   subject: string
   kind?: string
   title?: string | null
+  numbers?: string | null
   content?: string
   is_public?: boolean
 }
@@ -226,6 +233,8 @@ export interface StimulusRef {
   id: string
   kind: string
   title: string | null
+  /** Подпись номерной группы («19–21»); null — выводится из состава. */
+  numbers?: string | null
   content: string
 }
 
@@ -395,6 +404,8 @@ export interface AssignmentResponse {
   allow_resubmit_part2: boolean
   mode: AssignmentMode
   created_at: string | null
+  /** Предмет варианта — для цветовой индикации в аналитике. */
+  subject?: string | null
 }
 
 /** Режим прохождения: тренажёр (проверка по заданиям) или проверочная (ответы в конце). */

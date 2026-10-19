@@ -165,16 +165,27 @@ def _grade_exact(
 ) -> tuple[str, float]:
     """Полное совпадение: верно → ``max_score``, иначе 0.
 
-    Если в конфигурации есть список ``accepted`` (допустимые ответы для
-    ``short_text``), совпадение с любым из них засчитывается.
+    Допустимые варианты перечисляются через точку с запятой прямо в ключе
+    (``«Немана; Неман»``) и/или в конфиге ``accepted`` (ТЗ, раздел 6.2). При
+    ``mode`` в конфиге используется нормализация ``short_text``; флаг
+    ``ignore_spaces`` убирает пробелы (имена монархов).
     """
     config = config or {}
+    ignore_spaces = bool(config.get("ignore_spaces"))
+
+    # Ключ может содержать несколько вариантов через «;» — делим.
+    candidates = [part.strip() for part in (key or "").split(";") if part.strip()]
     accepted = config.get("accepted")
     if accepted:
-        normalizer = normalize_short_text if config.get("mode") else normalize
+        candidates.extend(str(item) for item in accepted)
+
+    if candidates:
+        if config.get("mode"):
+            normalizer = lambda value: normalize_short_text(value, ignore_spaces=ignore_spaces)  # noqa: E731
+        else:
+            normalizer = normalize
         given = normalizer(user_answer)
-        candidates = [key, *accepted] if key else list(accepted)
-        if given and any(given == normalizer(candidate) for candidate in candidates if candidate):
+        if given and any(given == normalizer(candidate) for candidate in candidates):
             return STATUS_CORRECT, float(max_score)
         return STATUS_INCORRECT, 0.0
 

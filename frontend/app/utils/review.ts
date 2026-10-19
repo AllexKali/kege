@@ -1,5 +1,6 @@
 import { extendedFields } from './answerWidgets'
 import type { AnswerSpec } from './answerWidgets'
+import { looksLikeHtml, richTextToText } from './richText'
 import type {
   ReviewAnnotation,
   ReviewCriterionScore,
@@ -84,7 +85,9 @@ function flattenPlan(points: unknown[]): string[] {
 /** Превращает значение подполя ответа в читаемый текст. */
 export function answerFieldText(value: unknown): string {
   if (value == null) return ''
-  if (typeof value === 'string') return value
+  // Подполя с типом `text` хранят HTML rich-редактора — для выделения
+  // замечаний нужен обычный текст (смещения считаются по нему же).
+  if (typeof value === 'string') return looksLikeHtml(value) ? richTextToText(value) : value
   if (typeof value === 'number' || typeof value === 'boolean') return String(value)
   if (Array.isArray(value)) {
     if (value.length > 0 && typeof value[0] === 'object') {

@@ -78,6 +78,14 @@ export function useConstructorApi() {
     listStimuli: (subject?: string) =>
       request<StimulusResponse[]>('/api/v1/stimuli', { query: subject ? { subject } : undefined }),
 
+    /** Получить общее условие по ID. */
+    getStimulus: (id: string) =>
+      request<StimulusResponse>(`/api/v1/stimuli/${id}`),
+
+    /** Обновить общее условие (автор/администратор). */
+    updateStimulus: (id: string, body: Partial<StimulusResponse>) =>
+      request<StimulusResponse>(`/api/v1/stimuli/${id}`, { method: 'PATCH', body }),
+
     /** Загрузить медиафайл в собственное хранилище (возможно, в контексте варианта). */
     uploadMedia: (file: File, variantId?: number) => {
       const form = new FormData()
