@@ -427,7 +427,6 @@ def _doc(**overrides) -> dict:
                 "answer_type": "short_text",
                 "text": "Назовите термин",
                 "key": "Иван",
-                "answer_spec": {"accepted": ["Иван"], "mode": "lenient"},
             },
         ],
     }

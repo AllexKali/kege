@@ -44,11 +44,6 @@ export interface MultiSelectSpec {
   options: string[]
 }
 
-export interface ShortTextSpec {
-  accepted?: string[]
-  mode?: 'strict' | 'lenient'
-}
-
 export interface ExtendedField {
   label: string
   type?: 'text' | 'list' | 'tree'
@@ -84,7 +79,6 @@ export type AnswerSpec
     | GapTableSpec
     | SequenceOrderSpec
     | MultiSelectSpec
-    | ShortTextSpec
     | ExtendedSpec
     | null
     | undefined

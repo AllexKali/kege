@@ -29,7 +29,7 @@ def test_history_structure_from_tz():
     assert profile.part2_max == 23
     assert profile.task_spec(1).answer_types == ("matching",)
     assert profile.task_spec(1).max_score == 2
-    assert profile.task_spec(4).answer_types == ("gap_table",)
+    assert profile.task_spec(4).answer_types == ("matching", "gap_table")
     assert profile.task_spec(4).max_score == 3
     assert profile.task_spec(6).answer_types == ("multi_select",)
     assert profile.task_spec(2).answer_types == ("sequence_order",)

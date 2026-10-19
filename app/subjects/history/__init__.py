@@ -28,7 +28,9 @@ _TASK_SPECS = {
     _spec(1, 1, _MATCHING, 2),
     _spec(2, 1, ("sequence_order",)),
     _spec(3, 1, _MATCHING),
-    _spec(4, 1, ("gap_table",), 3),
+    # №4 — таблица с пропусками; реализация совпадает с «соответствием», поэтому
+    # основной тип для новых заданий — matching, gap_table оставлен для старых.
+    _spec(4, 1, ("matching", "gap_table"), 3),
     _spec(5, 1, _MATCHING),
     _spec(6, 1, ("multi_select",), 2),
     _spec(7, 1, _MATCHING),

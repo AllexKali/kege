@@ -102,7 +102,7 @@ describe('чтение разметки answer_spec', () => {
     expect(answerSlotCount('matching', { rows: ['А', 'Б'], options: [] })).toBe(2)
     expect(answerSlotCount('gap_table', { cells: ['1', '2', '3'], options: [] })).toBe(3)
     expect(answerSlotCount('sequence_order', { items: ['А'] })).toBe(1)
-    expect(answerSlotCount('short_text', { accepted: [] })).toBe(0)
+    expect(answerSlotCount('short_text', {})).toBe(0)
   })
 
   it('specRows читает rows или cells', () => {

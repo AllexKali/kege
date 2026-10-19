@@ -54,14 +54,14 @@ class MultiSelectSpec(BaseModel):
 
 
 class ShortTextSpec(BaseModel):
-    """Короткий текстовый ответ со списком допустимых вариантов (ист. 8–11)."""
+    """Короткий текстовый ответ (ист. 8–11). Дополнительной разметки нет.
+
+    Допустимые формулировки перечисляются прямо в ключе задания через «;»
+    (например, «Немана; Неман»); отдельного поля ``accepted`` больше нет, как и
+    «строгости» ``mode`` — нормализация одна.
+    """
 
     model_config = ConfigDict(extra="forbid")
-
-    accepted: list[str] = Field(default_factory=list, description="Допустимые ответы")
-    mode: Literal["strict", "lenient"] = Field(
-        "lenient", description="strict — числа словами, lenient — допускается цифрами"
-    )
 
 
 class PlainSpec(BaseModel):
@@ -102,7 +102,15 @@ ANSWER_SPEC_SCHEMAS: dict[str, type[BaseModel]] = {
 
 # Типы ответа, для которых ключ обязателен в самом задании (Task.key непустой).
 KEY_REQUIRED_TYPES = frozenset(
-    {"text", "table", "matching", "gap_table", "sequence_order", "multi_select"}
+    {
+        "text",
+        "table",
+        "matching",
+        "gap_table",
+        "sequence_order",
+        "multi_select",
+        "short_text",
+    }
 )
 
 

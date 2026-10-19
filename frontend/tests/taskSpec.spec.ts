@@ -14,7 +14,7 @@ describe('needsKey / isAutoGraded', () => {
   it('key required for auto-graded types only', () => {
     expect(needsKey('matching')).toBe(true)
     expect(needsKey('multi_select')).toBe(true)
-    expect(needsKey('short_text')).toBe(false)
+    expect(needsKey('short_text')).toBe(true)
     expect(needsKey('extended')).toBe(false)
   })
   it('extended is manual review', () => {
@@ -36,9 +36,10 @@ describe('defaultAnswerSpec', () => {
     expect((spec!.rows as string[]).length).toBeGreaterThan(0)
     expect((spec!.options as string[]).length).toBeGreaterThan(0)
   })
-  it('text and table have no spec', () => {
+  it('text, table and short_text have no spec', () => {
     expect(defaultAnswerSpec('text')).toBeNull()
     expect(defaultAnswerSpec('table')).toBeNull()
+    expect(defaultAnswerSpec('short_text')).toBeNull()
   })
   it('extended starts with empty fields', () => {
     expect(defaultAnswerSpec('extended')).toEqual({ fields: [] })
@@ -79,13 +80,9 @@ describe('validateAnswerSpec', () => {
     expect(validateAnswerSpec('matching', { rows: ['А'], options: [] }).length).toBeGreaterThan(0)
     expect(validateAnswerSpec('matching', { rows: ['А'], options: ['1', '2'] })).toEqual([])
   })
-  it('short_text needs accepted', () => {
-    const errors = validateAnswerSpec('short_text', { accepted: [], mode: 'lenient' })
-    expect(errors.length).toBeGreaterThan(0)
-  })
-  it('short_text validates mode', () => {
-    const errors = validateAnswerSpec('short_text', { accepted: ['x'], mode: 'wrong' })
-    expect(errors.join(' ')).toContain('mode')
+  it('short_text has no extra markup', () => {
+    expect(validateAnswerSpec('short_text', null)).toEqual([])
+    expect(validateAnswerSpec('short_text', {})).toEqual([])
   })
 })
 

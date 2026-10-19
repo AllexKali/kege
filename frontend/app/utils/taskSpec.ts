@@ -36,7 +36,8 @@ const KEY_REQUIRED: ReadonlySet<string> = new Set([
   'matching',
   'gap_table',
   'sequence_order',
-  'multi_select'
+  'multi_select',
+  'short_text'
 ])
 
 export function needsKey(answerType: string): boolean {
@@ -61,42 +62,40 @@ export function defaultAnswerSpec(answerType: string): Record<string, unknown> |
       return { items: ['А', 'Б', 'В'] }
     case 'multi_select':
       return { options: ['1', '2', '3'] }
-    case 'short_text':
-      return { accepted: [], mode: 'lenient' }
     case 'extended':
       return { fields: [] }
     default:
-      // text / table — без дополнительной разметки.
+      // text / table / short_text — без дополнительной разметки.
       return null
   }
 }
 
 /**
- * Стратегия по умолчанию для типа ответа (ТЗ, раздел 6.1). Для `extended`
- * стратегии нет — проверка вручную.
+ * Стратегия по умолчанию для типа ответа (ТЗ, раздел 6.1). Преподаватель её не
+ * выбирает: `text`/`table` идут легаси-путём информатики, `short_text` —
+ * точным совпадением, позиционные типы и множественный выбор — своими
+ * стратегиями, `extended` проверяется вручную.
  */
 export function defaultScoringStrategy(answerType: string): ScoringStrategy | null {
   switch (answerType) {
     case 'matching':
     case 'gap_table':
     case 'sequence_order':
-    case 'text':
       return 'positional'
     case 'multi_select':
       return 'set'
     case 'short_text':
       return 'exact'
-    case 'table':
-      return 'per_value'
     default:
       return null
   }
 }
 
 /**
- * Конфигурация проверки по умолчанию. Для позиционных типов предлагаем таблицу
- * `errors → score` по самому частому образцу (0 ошибок = полный балл, 1 ошибка =
- * половина/единица), которую преподаватель уточняет в редакторе.
+ * Конфигурация проверки по умолчанию. Для позиционных типов задаём таблицу
+ * `errors → score` (0 ошибок = полный балл, 1 ошибка = балл на единицу меньше),
+ * для `set` включаем частичный балл при замене, для `short_text` — мягкую
+ * нормализацию. Эти параметры — готовый пресет, вручную их не редактируют.
  */
 export function defaultScoringConfig(answerType: string, maxScore?: number | null): Record<string, unknown> | null {
   const strategy = defaultScoringStrategy(answerType)
@@ -114,7 +113,6 @@ export function defaultScoringConfig(answerType: string, maxScore?: number | nul
   }
   if (strategy === 'set') {
     config.substitution_partial = true
-    config.partial_score = 1.0
   }
   if (strategy === 'exact' && answerType === 'short_text') {
     config.mode = 'lenient'
@@ -180,15 +178,9 @@ export function validateAnswerSpec(answerType: string, spec: unknown): string[] 
       if (!options || options.length === 0) return ['answer_spec.options: нужен список вариантов']
       return []
     }
-    case 'short_text': {
-      const accepted = asStringArray(spec.accepted)
-      if (!accepted || accepted.length === 0) return ['answer_spec.accepted: перечислите допустимые ответы']
-      const mode = spec.mode
-      if (mode !== undefined && mode !== 'strict' && mode !== 'lenient') {
-        return ['answer_spec.mode: «strict» или «lenient»']
-      }
+    case 'short_text':
+      // Допустимые ответы задаются в ключе задания (через «;»), разметки нет.
       return []
-    }
     case 'extended': {
       const fields = spec.fields
       if (!Array.isArray(fields) || fields.length === 0) {

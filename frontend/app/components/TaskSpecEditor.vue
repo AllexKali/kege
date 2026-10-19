@@ -202,49 +202,12 @@ const typeLabel = computed(() => taskAnswerTypeLabel(props.answerType))
     </template>
 
     <!-- short_text -->
-    <template v-else-if="answerType === 'short_text'">
-      <UFormField label="Допустимые ответы (по одному на строку)">
-        <div class="space-y-2">
-          <div
-            v-for="(_, index) in listValue('accepted')"
-            :key="index"
-            class="flex items-center gap-2"
-          >
-            <UInput
-              :model-value="listValue('accepted')[index]"
-              class="w-full"
-              @update:model-value="updateListItem('accepted', index, $event)"
-            />
-            <UButton
-              icon="i-lucide-trash-2"
-              color="error"
-              variant="ghost"
-              size="sm"
-              :aria-label="`Удалить вариант ${index + 1}`"
-              @click="removeListItem('accepted', index)"
-            />
-          </div>
-          <UButton
-            label="Добавить вариант"
-            icon="i-lucide-plus"
-            color="neutral"
-            variant="outline"
-            size="sm"
-            @click="addListItem('accepted')"
-          />
-        </div>
-      </UFormField>
-      <UFormField label="Режим проверки">
-        <USelect
-          :model-value="String(spec.mode ?? 'lenient')"
-          :items="[
-            { value: 'lenient', label: 'Мягкий (допускаются цифры)' },
-            { value: 'strict', label: 'Строгий (числа словами)' }
-          ]"
-          @update:model-value="set('mode', $event)"
-        />
-      </UFormField>
-    </template>
+    <p
+      v-else-if="answerType === 'short_text'"
+      class="text-xs text-muted"
+    >
+      Допустимые формулировки задаются в ключе задания через «;» — отдельной разметки нет.
+    </p>
 
     <!-- extended -->
     <template v-else-if="answerType === 'extended'">
