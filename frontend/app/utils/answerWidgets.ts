@@ -13,6 +13,8 @@
  * Здесь нет DOM и Vue: только функции, поэтому модуль удобно покрывать тестами.
  */
 
+import { looksLikeHtml, richTextToText } from './richText'
+
 /** Типы ответа из реестра `answer_spec` (ядро выбирает поведение по имени). */
 export type AnswerType
   = | 'text'
@@ -285,7 +287,8 @@ function isEmptyFieldValue(value: ExtendedFieldValue | undefined): boolean {
     return true
   }
   if (typeof value === 'string') {
-    return value.trim() === ''
+    // Текст rich-редактора — пуст и `<p></p>` (или `<p><br></p>`).
+    return (looksLikeHtml(value) ? richTextToText(value) : value).trim() === ''
   }
   if (Array.isArray(value)) {
     if (value.length === 0) {
@@ -340,7 +343,8 @@ export function extendedAnswerPreview(answer: Record<string, unknown> | null | u
   return Object.entries(source)
     .map(([label, value]) => {
       if (typeof value === 'string') {
-        return value.trim() ? `${label}: ${value.trim()}` : ''
+        const text = (looksLikeHtml(value) ? richTextToText(value) : value).trim()
+        return text ? `${label}: ${text}` : ''
       }
       if (Array.isArray(value) && value.length && typeof value[0] === 'object') {
         const plan = planPreview(value as PlanPoint[])

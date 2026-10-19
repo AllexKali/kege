@@ -227,6 +227,7 @@ def _stimulus_view(task: Task) -> Optional[dict]:
         "id": str(stimulus.id),
         "kind": stimulus.kind,
         "title": stimulus.title,
+        "numbers": stimulus.numbers,
         "content": stimulus.content,
     }
 

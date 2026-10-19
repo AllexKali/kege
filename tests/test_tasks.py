@@ -159,6 +159,77 @@ async def test_import_preserves_triple_clusters_order(client, admin_headers, mon
     assert len({t["task_id"] for t in tasks}) == 6
 
 
+async def test_import_creates_stimulus_for_triples(client, admin_headers, monkeypatch):
+    """Каждая тройка 19/20/21 получает свой стимул с текстом задания 19."""
+    async def fake_fetch(kim_number):
+        return TRIPLE_CLUSTER_KIM
+
+    monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch)
+
+    resp = await client.post("/api/v1/tasks/import/98003", headers=admin_headers)
+    assert resp.status_code == 201, resp.text
+
+    listed = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics", headers=admin_headers
+    )
+    assert listed.status_code == 200, listed.text
+    tasks = listed.json()
+    by_text = {task["text"]: task for task in tasks}
+
+    a19, a20, a21 = (by_text[f"<p>{n}a</p>"] for n in (19, 20, 21))
+    b19, b20, b21 = (by_text[f"<p>{n}b</p>"] for n in (19, 20, 21))
+
+    # Тройка связана одним стимулом, тройки между собой различаются
+    assert a19["stimulus_id"] == a20["stimulus_id"] == a21["stimulus_id"]
+    assert b19["stimulus_id"] == b20["stimulus_id"] == b21["stimulus_id"]
+    assert a19["stimulus_id"] != b19["stimulus_id"]
+
+    # Содержимое — текст задания 19, название — с номером КИМ
+    assert a19["stimulus"]["content"] == "<p>19a</p>"
+    assert b19["stimulus"]["content"] == "<p>19b</p>"
+    assert a19["stimulus"]["title"] == "КИМ 98003 · задания 19–21"
+
+
+async def test_reimport_keeps_single_stimulus_per_triple(client, admin_headers, monkeypatch):
+    """Повторный импорт (refresh) не плодит дубли стимулов."""
+    async def fake_fetch(kim_number):
+        return TRIPLE_CLUSTER_KIM
+
+    monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch)
+
+    first = await client.post("/api/v1/tasks/import/98004", headers=admin_headers)
+    assert first.status_code == 201, first.text
+    second = await client.post(
+        "/api/v1/tasks/import/98004?refresh=true", headers=admin_headers
+    )
+    assert second.status_code == 201, second.text
+
+    stimuli = await client.get("/api/v1/stimuli?subject=informatics", headers=admin_headers)
+    assert stimuli.status_code == 200, stimuli.text
+    assert len(stimuli.json()) == 2  # по одному на каждую тройку, без дублей
+
+    listed = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics", headers=admin_headers
+    )
+    for task in listed.json():
+        assert task["stimulus_id"] is not None
+
+
+async def test_import_without_triples_creates_no_stimulus(client, admin_headers, monkeypatch):
+    """Обычный вариант без троек — стимулы не создаются."""
+    async def fake_fetch(kim_number):
+        return FAKE_TASKS
+
+    monkeypatch.setattr("app.services.kege_importer.fetch_kim_variant", fake_fetch)
+
+    resp = await client.post("/api/v1/tasks/import/98005", headers=admin_headers)
+    assert resp.status_code == 201, resp.text
+
+    stimuli = await client.get("/api/v1/stimuli?subject=informatics", headers=admin_headers)
+    assert stimuli.status_code == 200, stimuli.text
+    assert stimuli.json() == []
+
+
 async def test_import_uses_description_as_default_title(client, admin_headers, monkeypatch):
     """Если имя не задано, название берётся из поля description kompege.ru."""
     async def fake_fetch(kim_number):

@@ -629,7 +629,7 @@ async function submit() {
 
           <!-- Общее условие группы заданий (текст источника, схема) -->
           <div
-            v-if="activeTask.stimulus"
+            v-if="activeTask.stimulus && shouldShowStimulus(activeTask.stimulus, activeTask.text)"
             class="space-y-2 rounded-xl border border-default bg-elevated/40 p-4"
           >
             <p

@@ -320,7 +320,7 @@ async function reopen() {
           </template>
 
           <div
-            v-if="detail.task.stimulus"
+            v-if="detail.task.stimulus && shouldShowStimulus(detail.task.stimulus, detail.task.text)"
             class="mb-4 rounded-lg border border-default bg-elevated/40 p-3"
           >
             <p

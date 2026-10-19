@@ -730,9 +730,8 @@ async function save() {
           name="text"
           description="HTML разрешён: формулы, таблицы, изображения."
         >
-          <UEditor
+          <RichTextEditor
             v-model="text"
-            content-type="html"
             placeholder="Условие задания…"
             class="w-full"
           />
@@ -988,9 +987,8 @@ async function save() {
             label="Эталонный ответ"
             name="rubric_reference"
           >
-            <UEditor
+            <RichTextEditor
               v-model="rubricReference"
-              content-type="html"
               placeholder="Эталонный ответ…"
               class="w-full"
             />
@@ -1000,9 +998,8 @@ async function save() {
             label="Указания по оцениванию"
             name="rubric_guidance"
           >
-            <UEditor
+            <RichTextEditor
               v-model="rubricGuidance"
-              content-type="html"
               placeholder="Указания по оцениванию…"
               class="w-full"
             />
@@ -1226,9 +1223,8 @@ async function save() {
               </div>
 
               <UFormField label="Пояснение для эксперта">
-                <UEditor
+                <RichTextEditor
                   v-model="criterion.notes"
-                  content-type="html"
                   placeholder="Пояснение для эксперта…"
                   class="w-full"
                 />
@@ -1334,9 +1330,8 @@ async function save() {
               placeholder="Заголовок (необязательно)"
               class="w-full"
             />
-            <UEditor
+            <RichTextEditor
               v-model="stimulusContent"
-              content-type="html"
               placeholder="Текст источника…"
               class="w-full"
             />
@@ -1365,9 +1360,8 @@ async function save() {
             label="Решение"
             name="solve_text"
           >
-            <UEditor
+            <RichTextEditor
               v-model="solveText"
-              content-type="html"
               placeholder="Авторское решение…"
               class="w-full"
             />

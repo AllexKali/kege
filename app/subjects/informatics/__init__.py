@@ -9,6 +9,11 @@ from app.subjects.base import SubjectProfile, TaskSpec
 # Задания 26 и 27 по спецификации ФИПИ весят два первичных балла.
 _TWO_POINT_NUMBERS = frozenset({26, 27})
 
+# Задания 19–21 объединены общим условием (описание игры в камушки):
+# блок групповой, шаблон — №19.
+_GROUP_LABEL = "19–21"
+_GROUP_NUMBERS = frozenset({19, 20, 21})
+
 _TASK_SPECS = {
     number: TaskSpec(
         exam_number=number,
@@ -16,6 +21,7 @@ _TASK_SPECS = {
         max_score=2 if number in _TWO_POINT_NUMBERS else 1,
         # Информатика использует обычный ввод и таблицу (задания 25–27).
         answer_types=("text", "table"),
+        group=_GROUP_LABEL if number in _GROUP_NUMBERS else None,
     )
     for number in range(1, 28)
 }

@@ -126,6 +126,12 @@ function stimulusOf(task: TaskPreview): StimulusResponse | null {
   return (task.stimulus_id && stimuliById.value[task.stimulus_id]) || null
 }
 
+/** Общее условие над заданием: скрыто, если дублирует текст (импорт 19). */
+function visibleStimulus(task: TaskPreview): StimulusResponse | null {
+  const stimulus = stimulusOf(task)
+  return shouldShowStimulus(stimulus, task.text) ? stimulus : null
+}
+
 function openCreate() {
   editingTask.value = null
   taskFormOpen.value = true
@@ -521,13 +527,13 @@ async function duplicateTask(task: TaskPreview) {
             class="border-t border-default px-4 py-4 space-y-4"
           >
             <div
-              v-if="stimulusOf(task)"
+              v-if="visibleStimulus(task)"
               class="rounded-lg bg-elevated/60 px-3 py-2 text-sm text-toned"
             >
               <p class="text-xs font-medium text-muted uppercase tracking-wide mb-1">
                 Общее условие
               </p>
-              <TaskHtml :html="stimulusOf(task)?.content" />
+              <TaskHtml :html="visibleStimulus(task)?.content" />
             </div>
 
             <!-- Содержимое приходит с kompege.ru: очищается и рендерит формулы -->
@@ -734,10 +740,10 @@ async function duplicateTask(task: TaskPreview) {
             </div>
 
             <div
-              v-if="stimulusOf(task)"
+              v-if="visibleStimulus(task)"
               class="rounded-lg bg-elevated/60 px-3 py-2 text-sm text-toned"
             >
-              <TaskHtml :html="stimulusOf(task)?.content" />
+              <TaskHtml :html="visibleStimulus(task)?.content" />
             </div>
 
             <div class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_p]:my-1 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1">

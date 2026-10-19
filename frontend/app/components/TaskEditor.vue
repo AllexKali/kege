@@ -204,10 +204,9 @@ function submit() {
       name="text"
       required
     >
-      <UTextarea
+      <RichTextEditor
         v-model="draft.text"
-        :rows="4"
-        placeholder="Текст задания (HTML)"
+        placeholder="Условие задания…"
       />
     </UFormField>
 

@@ -203,4 +203,15 @@ describe('развёрнутый ответ Части 2', () => {
     ])).toEqual({ points: 2, subpoints: 3 })
     expect(planCounts(null)).toEqual({ points: 0, subpoints: 0 })
   })
+
+  it('пустышка HTML-редактора не считается заполненным ответом', () => {
+    expect(isExtendedAnswerEmpty({ Обоснование: '<p></p>' })).toBe(true)
+    expect(isExtendedAnswerEmpty({ Обоснование: '<p><br></p>' })).toBe(true)
+    expect(isExtendedAnswerEmpty({ Обоснование: '<p>Есть текст</p>' })).toBe(false)
+  })
+
+  it('extendedAnswerPreview снимает разметку с текста', () => {
+    const preview = extendedAnswerPreview({ Обоснование: '<p>Потому что <strong>так</strong></p>' })
+    expect(preview).toBe('Обоснование: Потому что так')
+  })
 })

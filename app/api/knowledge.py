@@ -57,6 +57,8 @@ class StimulusRef(BaseModel):
     id: uuid.UUID
     kind: str
     title: Optional[str] = None
+    # Подпись номерной группы («19–21»); None — выводится из состава.
+    numbers: Optional[str] = None
     content: str = ""
 
     class Config:
