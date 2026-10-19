@@ -69,7 +69,6 @@ const solveText = ref('')
 // --- разметка ответа
 const rowsText = ref('')
 const optionsText = ref('')
-const allowRepeats = ref(false)
 const cellsText = ref('')
 const itemsText = ref('')
 const acceptedText = ref('')
@@ -209,7 +208,6 @@ function fillDefaults() {
   solveText.value = ''
   rowsText.value = ''
   optionsText.value = ''
-  allowRepeats.value = false
   cellsText.value = ''
   itemsText.value = ''
   acceptedText.value = ''
@@ -242,7 +240,6 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
   const spec = (task.answer_spec ?? {}) as Record<string, unknown>
   rowsText.value = listToText(spec.rows)
   optionsText.value = listToText(spec.options)
-  allowRepeats.value = Boolean(spec.allow_repeats)
   cellsText.value = listToText(spec.cells)
   itemsText.value = listToText(spec.items)
   acceptedText.value = listToText(spec.accepted)
@@ -523,8 +520,7 @@ function buildAnswerSpec(): Record<string, unknown> | null {
     case 'matching':
       return {
         rows: textToList(rowsText.value),
-        options: textToList(optionsText.value),
-        allow_repeats: allowRepeats.value
+        options: textToList(optionsText.value)
       }
     case 'gap_table':
       return {
@@ -782,10 +778,6 @@ async function save() {
           <p class="text-xs text-muted">
             Правильный ответ вводится ниже, в поле «Ключ (правильный ответ)» — цифры по строкам (например, 23).
           </p>
-          <UCheckbox
-            v-model="allowRepeats"
-            label="Разрешить повторы цифр"
-          />
         </div>
 
         <div

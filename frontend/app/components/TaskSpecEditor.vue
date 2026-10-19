@@ -126,14 +126,6 @@ const typeLabel = computed(() => taskAnswerTypeLabel(props.answerType))
           />
         </div>
       </UFormField>
-
-      <UCheckbox
-        v-if="answerType === 'matching'"
-        :model-value="Boolean(spec.allow_repeats)"
-        label="Повторы цифр разрешены"
-        description="В обществознании варианты могут повторяться."
-        @update:model-value="set('allow_repeats', $event)"
-      />
     </template>
 
     <!-- sequence_order -->
@@ -207,11 +199,6 @@ const typeLabel = computed(() => taskAnswerTypeLabel(props.answerType))
           />
         </div>
       </UFormField>
-      <UCheckbox
-        :model-value="Boolean(spec.reveal_count)"
-        label="Показывать ученику число верных ответов"
-        @update:model-value="set('reveal_count', $event)"
-      />
     </template>
 
     <!-- short_text -->

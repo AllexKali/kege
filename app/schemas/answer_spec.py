@@ -26,7 +26,6 @@ class MatchingSpec(BaseModel):
 
     rows: list[str] = Field(..., min_length=1, description="Метки строк (А, Б, В…)")
     options: list[str] = Field(..., min_length=1, description="Пронумерованный список вариантов")
-    allow_repeats: bool = Field(False, description="Разрешены ли повторы цифр (в обществознании — да)")
 
 
 class GapTableSpec(BaseModel):
@@ -52,9 +51,6 @@ class MultiSelectSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     options: list[str] = Field(..., min_length=1, description="Список вариантов")
-    reveal_count: bool = Field(
-        False, description="Показывать ученику число верных ответов (по умолчанию нет)"
-    )
 
 
 class ShortTextSpec(BaseModel):

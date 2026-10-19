@@ -54,13 +54,13 @@ export function isAutoGraded(answerType: string): boolean {
 export function defaultAnswerSpec(answerType: string): Record<string, unknown> | null {
   switch (answerType) {
     case 'matching':
-      return { rows: ['А', 'Б'], options: ['1', '2', '3'], allow_repeats: false }
+      return { rows: ['А', 'Б'], options: ['1', '2', '3'] }
     case 'gap_table':
       return { cells: ['1', '2'], options: ['1', '2', '3'] }
     case 'sequence_order':
       return { items: ['А', 'Б', 'В'] }
     case 'multi_select':
-      return { options: ['1', '2', '3'], reveal_count: false }
+      return { options: ['1', '2', '3'] }
     case 'short_text':
       return { accepted: [], mode: 'lenient' }
     case 'extended':

@@ -26,7 +26,6 @@ const emit = defineEmits<{
 }>()
 
 const options = computed(() => specOptions(props.spec as never))
-const revealCount = computed(() => Boolean((props.spec as Record<string, unknown> | null)?.reveal_count))
 
 function toggle(optionIndex: number) {
   emit('update:modelValue', toggleDigit(props.modelValue, String(optionIndex + 1)))
@@ -39,12 +38,6 @@ function checked(optionIndex: number): boolean {
 
 <template>
   <div class="space-y-2">
-    <p
-      v-if="revealCount"
-      class="text-xs text-gray-500"
-    >
-      Отметьте все верные варианты.
-    </p>
     <label
       v-for="(option, optionIndex) in options"
       :key="optionIndex"

@@ -29,7 +29,6 @@ export type AnswerType
 export interface MatchingSpec {
   rows: string[]
   options: string[]
-  allow_repeats?: boolean
 }
 
 export interface GapTableSpec {
@@ -43,7 +42,6 @@ export interface SequenceOrderSpec {
 
 export interface MultiSelectSpec {
   options: string[]
-  reveal_count?: boolean
 }
 
 export interface ShortTextSpec {
