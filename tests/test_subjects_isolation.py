@@ -5,6 +5,13 @@
 """
 import pytest
 
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+
+from app.core.database import AsyncSessionLocal
+from app.models.models import Task
+from app.models.models import TestTemplate as VariantModel
+from app.models.models import TestTemplateTask as VariantTaskLink
 from tests.conftest import create_group, get_user_id
 
 
@@ -362,3 +369,246 @@ async def test_student_without_assignments_has_no_subjects(client, student_heade
     resp = await client.get("/api/v1/subjects", headers=student_headers)
     assert resp.status_code == 200
     assert resp.json() == []
+
+
+# --------------------------------------------------------------- доступ к правке задания
+
+
+async def _variant_with_task(client, headers, subject="history", key="23", title="Вариант"):
+    """Создаёт вариант и одно задание конструктором. Возвращает (variant_id, task_id)."""
+    variant = await client.post(
+        "/api/v1/tasks/variants",
+        json={"subject": subject, "title": title},
+        headers=headers,
+    )
+    assert variant.status_code == 201, variant.text
+    variant_id = variant.json()["id"]
+
+    if subject == "informatics":
+        payload = {
+            "exam_number": 1,
+            "part": 1,
+            "answer_type": "text",
+            "text": "<p>Краткий ответ</p>",
+            "key": key,
+        }
+    else:
+        payload = {
+            "exam_number": 1,
+            "part": 1,
+            "answer_type": "matching",
+            "text": "<p>Соответствие</p>",
+            "key": key,
+            "answer_spec": {"rows": ["А", "Б"], "options": ["1", "2", "3"], "key": key},
+        }
+
+    task = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks",
+        json=payload,
+        headers=headers,
+    )
+    assert task.status_code == 201, task.text
+    return variant_id, task.json()["id"]
+
+
+async def test_teacher_cannot_edit_foreign_subject_task(client, admin_headers, teacher_headers):
+    """Учитель без предмета задания не может править его по прямому id (изоляция)."""
+    _, task_id = await _variant_with_task(client, admin_headers, subject="history")
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "31"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 403
+
+
+async def test_teacher_cannot_edit_foreign_variant_task(
+    client, teacher_headers, teacher2_headers
+):
+    """Учитель того же предмета не правит задание из чужого личного варианта."""
+    _, task_id = await _variant_with_task(
+        client, teacher2_headers, subject="informatics", title="Вариант teacher2"
+    )
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "77"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 403
+
+
+async def test_teacher_can_edit_own_task(client, teacher_headers):
+    """Своё задание своего предмета править можно."""
+    _, task_id = await _variant_with_task(
+        client, teacher_headers, subject="informatics", title="Свой вариант"
+    )
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "99"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["key"] == "99"
+
+
+async def test_admin_can_edit_any_task(client, admin_headers, teacher_headers):
+    """Администратор правит задание любого учителя."""
+    _, task_id = await _variant_with_task(
+        client, teacher_headers, subject="informatics", title="Вариант учителя"
+    )
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"key": "55"},
+        headers=admin_headers,
+    )
+    assert patch.status_code == 200, patch.text
+    assert patch.json()["key"] == "55"
+
+
+async def test_patch_unknown_task_not_found(client, teacher_headers):
+    import uuid as _uuid
+
+    patch = await client.patch(
+        f"/api/v1/tasks/{_uuid.uuid4()}",
+        json={"key": "1"},
+        headers=teacher_headers,
+    )
+    assert patch.status_code == 404
+
+
+# --------------------------------------------------------------- профиль предмета
+
+
+async def test_subject_profile_for_teacher_own(client, teacher_headers):
+    resp = await client.get("/api/v1/subjects/informatics/profile", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["code"] == "informatics"
+    assert body["name"] == "Информатика"
+    by_number = {t["exam_number"]: t for t in body["tasks"]}
+    assert set(by_number) == set(range(1, 28))
+    assert by_number[26]["max_score"] == 2
+    assert by_number[1]["answer_types"] == ["text", "table"]
+    assert "matching" in body["answer_types"]
+    assert "positional" in body["strategies"]
+
+
+async def test_subject_profile_forbidden_for_foreign_subject(client, teacher_headers):
+    resp = await client.get("/api/v1/subjects/history/profile", headers=teacher_headers)
+    assert resp.status_code == 403
+
+
+async def test_subject_profile_admin_history(client, admin_headers):
+    resp = await client.get("/api/v1/subjects/history/profile", headers=admin_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    by_number = {t["exam_number"]: t for t in body["tasks"]}
+    assert by_number[1]["answer_types"] == ["matching"]
+    assert by_number[1]["max_score"] == 2
+    assert by_number[4]["answer_types"] == ["gap_table"]
+    assert body["part2_max"] == 23
+
+
+async def test_subject_profile_unknown_profile(client, admin_headers):
+    resp = await client.get("/api/v1/subjects/chemistry/profile", headers=admin_headers)
+    assert resp.status_code == 404
+
+
+# ------------------------------------- составной FK предмета (ТЗ, раздел 4.2.2)
+
+
+async def test_database_rejects_task_from_foreign_subject():
+    """Предмет задания сверяется с предметом варианта уже в самой БД.
+
+    API и так отдаёт 422, но ТЗ требует составной внешний ключ как второй
+    уровень защиты — напрямую вставить чужеземное задание нельзя.
+    """
+    async with AsyncSessionLocal() as session:
+        variant = VariantModel(
+            title="Вариант информатики", subject="informatics", kind="exam", source="manual"
+        )
+        session.add(variant)
+        await session.flush()
+
+        foreign_task = Task(number=1, text="<p>История</p>", key="42", subject="history")
+        session.add(foreign_task)
+        await session.flush()
+
+        # Предмет ссылки взят из варианта — поэтому валидны оба варианта FK
+        # в зависимости от предмета задания. Ошибиться в чужую сторону нельзя.
+        link = VariantTaskLink(
+            test_template_id=variant.id,
+            task_id=foreign_task.id,
+            order=1,
+            subject="informatics",
+        )
+        session.add(link)
+        try:
+            with pytest.raises(IntegrityError):
+                await session.commit()
+        finally:
+            await session.rollback()
+
+
+async def test_database_rejects_variant_subject_mismatch():
+    """Составной FK на вариант: предмет ссылки должен совпадать с предметом варианта."""
+    async with AsyncSessionLocal() as session:
+        variant = VariantModel(
+            title="Вариант истории", subject="history", kind="exam", source="manual"
+        )
+        session.add(variant)
+        await session.flush()
+
+        task = Task(number=1, text="<p>История</p>", key="42", subject="history")
+        session.add(task)
+        await session.flush()
+
+        # Задание подходит по предмету, но связь помечена предметом информатики.
+        link = VariantTaskLink(
+            test_template_id=variant.id,
+            task_id=task.id,
+            order=1,
+            subject="informatics",
+        )
+        session.add(link)
+        try:
+            with pytest.raises(IntegrityError):
+                await session.commit()
+        finally:
+            await session.rollback()
+
+
+async def test_database_accepts_matching_subject_link():
+    """Корректная связь с совпадающим предметом сохраняется."""
+    async with AsyncSessionLocal() as session:
+        variant = VariantModel(
+            title="Вариант истории", subject="history", kind="exam", source="manual"
+        )
+        session.add(variant)
+        await session.flush()
+
+        task = Task(number=1, text="<p>История</p>", key="42", subject="history")
+        session.add(task)
+        await session.flush()
+
+        session.add(
+            VariantTaskLink(
+                test_template_id=variant.id,
+                task_id=task.id,
+                order=1,
+                subject="history",
+            )
+        )
+        await session.commit()
+        link = (
+            await session.execute(
+                select(VariantTaskLink).where(
+                    VariantTaskLink.test_template_id == variant.id
+                )
+            )
+        ).scalar_one()
+        assert link.subject == "history"

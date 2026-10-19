@@ -15,8 +15,12 @@ from app.api.analytics import router as analytics_router
 from app.api.tasks import router as tasks_router
 from app.api.constructor import router as constructor_router
 from app.api.subjects import router as subjects_router
+from app.api.knowledge import router as knowledge_router
 from app.api.stimuli import router as stimuli_router
 from app.api.media import router as media_router
+from app.api.rubrics import router as rubrics_router
+from app.api.reviews import router as reviews_router
+from app.api.score_scales import router as score_scales_router
 
 
 def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
@@ -55,8 +59,12 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
     app.include_router(tasks_router)
     app.include_router(constructor_router)
     app.include_router(subjects_router)
+    app.include_router(knowledge_router)
     app.include_router(stimuli_router)
     app.include_router(media_router)
+    app.include_router(rubrics_router)
+    app.include_router(reviews_router)
+    app.include_router(score_scales_router)
 
     @app.get("/")
     async def root():

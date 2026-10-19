@@ -1,18 +1,28 @@
 from datetime import datetime
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.core.database import get_db
-from app.api.access import can_access_student, is_admin
+from app.api.access import (
+    can_access_student,
+    has_subject,
+    is_admin,
+    teacher_subject_codes,
+)
 from app.api.deps import get_current_user, require_role
+from app.api.score_scales import convert_primary_score
 from app.core.grading import task_max_points_for
 from app.models.models import (
     Assignment,
     Group,
+    Review,
+    ReviewAnnotation,
+    ReviewCriterionScore,
     StudentAnswer,
     Task,
     TestAttempt,
@@ -146,6 +156,27 @@ async def _usernames_for(
     return {uid: name for uid, name in rows}
 
 
+async def _test_score_cached(
+    session: AsyncSession,
+    cache: Dict[tuple, Optional[int]],
+    subject: Optional[str],
+    year: Optional[int],
+    score: Optional[float],
+) -> Optional[int]:
+    """Тестовый балл попытки по шкале перевода (ТЗ, разделы 12, 18.5).
+
+    Результат кэшируется в пределах одного запроса: срез считает балл для
+    множества строк, а шкала задаётся парой (предмет, год).
+    """
+    if subject is None or year is None or score is None:
+        return None
+    primary = int(round(score))
+    key = (subject, year, primary)
+    if key not in cache:
+        cache[key] = await convert_primary_score(session, subject, year, primary)
+    return cache[key]
+
+
 def _submission(
     attempt: Optional[TestAttempt],
     *,
@@ -158,6 +189,7 @@ def _submission(
     attempts_count: int,
     answer_map: Dict[uuid.UUID, StudentAnswer],
     orders_by_task: Dict[uuid.UUID, list[int]],
+    test_score: Optional[int] = None,
 ) -> dict:
     """Строка матрицы: ученик и его последняя попытка (или её отсутствие)."""
     execution_time_minutes = None
@@ -174,6 +206,7 @@ def _submission(
         "username": username,
         "mode": mode,
         "score": attempt.score if attempt is not None else None,
+        "test_score": test_score,
         "started_at": attempt.started_at if attempt is not None else None,
         "finished_at": attempt.finished_at if attempt is not None else None,
         "is_finished": bool(attempt is not None and attempt.finished_at is not None),
@@ -181,6 +214,324 @@ def _submission(
         "attempts_count": attempts_count,
         "execution_time_minutes": execution_time_minutes,
         "statuses": _statuses_for(answer_map, orders_by_task),
+    }
+
+
+async def _scoped_assignment_ids(
+    session: AsyncSession,
+    current_user: User,
+    subject: str,
+    *,
+    assignment_id: Optional[int] = None,
+    test_template_id: Optional[int] = None,
+    group_id: Optional[int] = None,
+) -> Optional[List[int]]:
+    """Набор id назначений для срезов по критериям.
+
+    ``None`` — конкретный срез не выбран: берём все доступные назначения
+    предмета. Если срез выбран, но доступа нет, возвращается 403 (ТЗ, раздел
+    4.2.5: аналитика считается в рамках одного предмета и своих учеников).
+    """
+    scoped = assignment_id is not None or test_template_id is not None or group_id is not None
+    stmt = (
+        select(Assignment.id)
+        .join(TestTemplate, TestTemplate.id == Assignment.test_template_id)
+        .where(TestTemplate.subject == subject)
+    )
+    if assignment_id is not None:
+        stmt = stmt.where(Assignment.id == assignment_id)
+    if test_template_id is not None:
+        stmt = stmt.where(Assignment.test_template_id == test_template_id)
+    if group_id is not None:
+        stmt = stmt.where(Assignment.group_id == group_id)
+    if not is_admin(current_user):
+        own_groups = select(Group.id).where(Group.teacher_id == current_user.id)
+        stmt = stmt.where(
+            or_(Assignment.assigned_by == current_user.id, Assignment.group_id.in_(own_groups))
+        )
+    ids = list((await session.execute(stmt)).scalars().all())
+    if scoped and not ids:
+        raise HTTPException(status_code=403, detail="Нет доступа к выбранному срезу")
+    return ids if scoped else None
+
+
+async def _criteria_scope_filters(
+    session: AsyncSession,
+    current_user: User,
+    subject: str,
+    *,
+    assignment_id: Optional[int] = None,
+    test_template_id: Optional[int] = None,
+    group_id: Optional[int] = None,
+) -> tuple[list, Optional[list[int]]]:
+    """Общие фильтры срезов по критериям: предмет и доступные назначения."""
+    if not await has_subject(session, current_user, subject):
+        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
+    assignment_ids = await _scoped_assignment_ids(
+        session,
+        current_user,
+        subject,
+        assignment_id=assignment_id,
+        test_template_id=test_template_id,
+        group_id=group_id,
+    )
+    filters = [Task.subject == subject]
+    if assignment_ids is not None:
+        filters.append(TestAttempt.assignment_id.in_(assignment_ids))
+    return filters, assignment_ids
+
+
+@router.get("/criteria")
+async def get_criteria_analytics(
+    subject: str = Query(..., description="Предмет среза (ТЗ, раздел 4.2.5)"),
+    assignment_id: Optional[int] = Query(None, description="Ограничить назначением"),
+    test_template_id: Optional[int] = Query(None, description="Ограничить вариантом"),
+    group_id: Optional[int] = Query(None, description="Ограничить группой"),
+    review_status: Optional[str] = Query(
+        None, description="done / draft; пусто — и черновики, и завершённые"
+    ),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Статистика по критериям Части 2: где группа теряет баллы чаще всего (ТЗ §12).
+
+    Для каждого критерия (по номеру задания) суммируются максимум, выставленные
+    баллы и потери по всем проверкам выбранного среза. ``loss_share_percent``
+    показывает долю критерия в общей потере баллов группы.
+    """
+    filters, _ = await _criteria_scope_filters(
+        session,
+        current_user,
+        subject,
+        assignment_id=assignment_id,
+        test_template_id=test_template_id,
+        group_id=group_id,
+    )
+    if review_status is not None:
+        if review_status not in ("draft", "done"):
+            raise HTTPException(status_code=422, detail="review_status: ожидается done или draft")
+        filters = [*filters, Review.status == review_status]
+
+    rows = (
+        await session.execute(
+            select(
+                Task.number,
+                ReviewCriterionScore.criterion_code,
+                ReviewCriterionScore.criterion_title,
+                func.sum(ReviewCriterionScore.max_points),
+                func.sum(ReviewCriterionScore.points),
+                func.count(ReviewCriterionScore.id),
+            )
+            .join(Review, Review.id == ReviewCriterionScore.review_id)
+            .join(StudentAnswer, StudentAnswer.id == Review.student_answer_id)
+            .join(Task, Task.id == StudentAnswer.task_id)
+            .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
+            .where(*filters)
+            .group_by(
+                Task.number,
+                ReviewCriterionScore.criterion_code,
+                ReviewCriterionScore.criterion_title,
+            )
+            .order_by(Task.number, ReviewCriterionScore.criterion_code)
+        )
+    ).all()
+
+    total_loss = 0.0
+    criteria: List[dict] = []
+    for number, code, title, max_total, points_total, count in rows:
+        max_total = float(max_total or 0)
+        points_total = float(points_total or 0)
+        loss = max(max_total - points_total, 0.0)
+        total_loss += loss
+        criteria.append(
+            {
+                "task_number": number,
+                "criterion_code": code,
+                "criterion_title": title,
+                "max_points": round(max_total, 2),
+                "points": round(points_total, 2),
+                "loss": round(loss, 2),
+                "loss_share_percent": 0.0,
+                "reviews_count": int(count),
+            }
+        )
+
+    for item in criteria:
+        item["loss_share_percent"] = (
+            round(item["loss"] / total_loss * 100, 1) if total_loss > 0 else 0.0
+        )
+    criteria.sort(key=lambda item: (-item["loss"], item["task_number"], item["criterion_code"] or ""))
+
+    reviews_count = (
+        await session.execute(
+            select(func.count(func.distinct(Review.id)))
+            .select_from(Review)
+            .join(StudentAnswer, StudentAnswer.id == Review.student_answer_id)
+            .join(Task, Task.id == StudentAnswer.task_id)
+            .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
+            .where(*filters)
+        )
+    ).scalar_one()
+
+    return {
+        "subject": subject,
+        "assignment_id": assignment_id,
+        "test_template_id": test_template_id,
+        "group_id": group_id,
+        "reviews_count": int(reviews_count),
+        "total_loss": round(total_loss, 2),
+        "criteria": criteria,
+    }
+
+
+@router.get("/criteria/reasons")
+async def get_criteria_reasons(
+    subject: str = Query(..., description="Предмет среза"),
+    assignment_id: Optional[int] = Query(None),
+    test_template_id: Optional[int] = Query(None),
+    group_id: Optional[int] = Query(None),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Срез по типовым причинам снятия баллов (журнал замечаний, ТЗ, раздел 12)."""
+    filters, _ = await _criteria_scope_filters(
+        session,
+        current_user,
+        subject,
+        assignment_id=assignment_id,
+        test_template_id=test_template_id,
+        group_id=group_id,
+    )
+    rows = (
+        await session.execute(
+            select(
+                ReviewAnnotation.reason,
+                func.count(ReviewAnnotation.id),
+                func.coalesce(func.sum(ReviewAnnotation.points_delta), 0.0),
+            )
+            .join(Review, Review.id == ReviewAnnotation.review_id)
+            .join(StudentAnswer, StudentAnswer.id == Review.student_answer_id)
+            .join(Task, Task.id == StudentAnswer.task_id)
+            .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
+            .where(*filters, ReviewAnnotation.reason.isnot(None))
+            .group_by(ReviewAnnotation.reason)
+            .order_by(func.count(ReviewAnnotation.id).desc())
+        )
+    ).all()
+
+    total = sum(int(count) for _, count, _ in rows)
+    reasons = [
+        {
+            "reason": reason,
+            "count": int(count),
+            "points_delta": round(float(points or 0), 2),
+            "share_percent": round(count / total * 100, 1) if total else 0.0,
+        }
+        for reason, count, points in rows
+    ]
+    return {
+        "subject": subject,
+        "assignment_id": assignment_id,
+        "test_template_id": test_template_id,
+        "group_id": group_id,
+        "total_annotations": total,
+        "reasons": reasons,
+    }
+
+
+@router.get("/students/{student_id}/criteria")
+async def get_student_criteria_analytics(
+    student_id: uuid.UUID,
+    subject: Optional[str] = Query(None, description="Предмет; пусто — все доступные"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Динамика ученика по критериям: балл по каждому критерию в каждой проверке."""
+    if not await can_access_student(session, current_user, student_id):
+        raise HTTPException(status_code=403, detail="Доступ запрещен")
+    if subject is not None and not await has_subject(session, current_user, subject):
+        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
+
+    student = (
+        await session.execute(select(User).where(User.id == student_id))
+    ).scalar_one_or_none()
+    if student is None:
+        raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    attempt_ids = list(
+        (
+            await session.execute(
+                select(TestAttempt.id).where(TestAttempt.student_id == student_id)
+            )
+        ).scalars().all()
+    )
+    points: List[dict] = []
+    if attempt_ids:
+        stmt = (
+            select(
+                StudentAnswer.attempt_id,
+                ReviewCriterionScore.criterion_code,
+                ReviewCriterionScore.criterion_title,
+                ReviewCriterionScore.max_points,
+                ReviewCriterionScore.points,
+            )
+            .join(Review, Review.id == ReviewCriterionScore.review_id)
+            .join(StudentAnswer, StudentAnswer.id == Review.student_answer_id)
+            .join(Task, Task.id == StudentAnswer.task_id)
+            .where(StudentAnswer.attempt_id.in_(attempt_ids))
+        )
+        if subject is not None:
+            stmt = stmt.where(Task.subject == subject)
+        rows = (await session.execute(stmt)).all()
+
+        grouped: Dict[uuid.UUID, List[dict]] = {}
+        for attempt_id, code, title, max_points, earned in rows:
+            grouped.setdefault(attempt_id, []).append(
+                {
+                    "criterion_code": code,
+                    "criterion_title": title,
+                    "max_points": float(max_points or 0),
+                    "points": float(earned or 0),
+                }
+            )
+
+        if grouped:
+            attempt_rows = (
+                await session.execute(
+                    select(TestAttempt, TestTemplate)
+                    .join(TestTemplate, TestTemplate.id == TestAttempt.test_template_id)
+                    .where(TestAttempt.id.in_(list(grouped.keys())))
+                    .order_by(TestAttempt.started_at.asc())
+                )
+            ).all()
+            for attempt, template in attempt_rows:
+                test_score = None
+                attempt_subject = template.subject
+                if attempt.score is not None and template.year is not None:
+                    test_score = await convert_primary_score(
+                        session, attempt_subject, template.year, int(round(attempt.score))
+                    )
+                points.append(
+                    {
+                        "attempt_id": attempt.id,
+                        "test_template_id": attempt.test_template_id,
+                        "variant_title": template.title,
+                        "subject": attempt_subject,
+                        "finished_at": attempt.finished_at,
+                        "score": attempt.score,
+                        "test_score": test_score,
+                        "criteria": sorted(
+                            grouped[attempt.id],
+                            key=lambda item: (item["criterion_code"] or "", item["criterion_title"] or ""),
+                        ),
+                    }
+                )
+
+    return {
+        "student_id": student_id,
+        "username": student.username,
+        "subject": subject,
+        "points": points,
     }
 
 
@@ -240,8 +591,14 @@ async def get_assignment_analytics(
     )
 
     results = []
+    test_cache: Dict[tuple, Optional[int]] = {}
     for student_id in student_ids:
         attempt = last.get((assignment_id, student_id))
+        test_score = None
+        if attempt is not None and template is not None:
+            test_score = await _test_score_cached(
+                session, test_cache, template.subject, template.year, attempt.score
+            )
         results.append(
             _submission(
                 attempt,
@@ -254,6 +611,7 @@ async def get_assignment_analytics(
                 attempts_count=counts.get((assignment_id, student_id), 0),
                 answer_map=answers_by_attempt.get(attempt.id, {}) if attempt else {},
                 orders_by_task=orders_by_task,
+                test_score=test_score,
             )
         )
     results.sort(key=lambda item: item["username"].lower())
@@ -341,6 +699,7 @@ async def get_variant_analytics(
     )
 
     results = []
+    test_cache: Dict[tuple, Optional[int]] = {}
     for item in assignments:
         if item.group_id is not None:
             group = groups_by_id.get(item.group_id)
@@ -352,6 +711,11 @@ async def get_variant_analytics(
 
         for student_id in members:
             attempt = last.get((item.id, student_id))
+            test_score = None
+            if attempt is not None:
+                test_score = await _test_score_cached(
+                    session, test_cache, template.subject, template.year, attempt.score
+                )
             results.append(
                 _submission(
                     attempt,
@@ -364,6 +728,7 @@ async def get_variant_analytics(
                     attempts_count=counts.get((item.id, student_id), 0),
                     answer_map=answers_by_attempt.get(attempt.id, {}) if attempt else {},
                     orders_by_task=orders_by_task,
+                    test_score=test_score,
                 )
             )
 
@@ -376,6 +741,7 @@ async def get_variant_analytics(
     return {
         "test_template_id": test_template_id,
         "variant_title": template.title,
+        "subject": template.subject,
         "group_id": group_id,
         "mode": modes.pop() if len(modes) == 1 else None,
         "max_score": max_score,
@@ -416,6 +782,15 @@ async def get_student_analytics(
     res = await session.execute(attempts_stmt)
     attempts = res.scalars().all()
 
+    # Предмет и год варианта нужны для шкалы перевода баллов (ТЗ, раздел 12).
+    template_ids = {att.test_template_id for att in attempts}
+    templates: Dict[int, TestTemplate] = {}
+    if template_ids:
+        template_rows = (
+            await session.execute(select(TestTemplate).where(TestTemplate.id.in_(template_ids)))
+        ).scalars().all()
+        templates = {template.id: template for template in template_rows}
+
     attempts_data = []
     total_score = 0
     finished_count = 0
@@ -425,10 +800,21 @@ async def get_student_analytics(
             total_score += att.score
             finished_count += 1
 
+        template = templates.get(att.test_template_id)
+        attempt_subject = template.subject if template is not None else None
+        test_score = None
+        if att.score is not None and template is not None and template.year is not None:
+            test_score = await convert_primary_score(
+                session, attempt_subject, template.year, int(round(att.score))
+            )
+
         attempts_data.append({
             "attempt_id": att.id,
             "test_template_id": att.test_template_id,
+            "variant_title": template.title if template is not None else None,
+            "subject": attempt_subject,
             "score": att.score,
+            "test_score": test_score,
             "started_at": att.started_at,
             "finished_at": att.finished_at
         })
@@ -448,6 +834,7 @@ async def get_student_analytics(
 @router.get("/groups/{group_id}/tasks-stats")
 async def get_group_tasks_statistics(
     group_id: int,
+    subject: Optional[str] = Query(None, description="Ограничить предметом (ТЗ, раздел 4.2.5)"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher"))
 ):
@@ -462,48 +849,56 @@ async def get_group_tasks_statistics(
     if not group or (group.teacher_id != current_user.id and not is_admin(current_user)):
         raise HTTPException(status_code=403, detail="Группа не найдена или нет доступа")
 
-    # 2. Собираем все ответы студентов этой группы по всем попыткам
-    # Связываем StudentAnswer -> TestAttempt -> Assignment -> Group (или через student_id в группе)
-    from app.models.models import group_students
-    
-    # Запрос на получение всех ответов студентов, состоящих в этой группе
+    # 2. Собираем ответы студентов группы. Срез — по паре (предмет, номер
+    # задания): номера разных предметов не объединяются (ТЗ, разделы 4.2.5, 12).
     stmt = (
-        select(StudentAnswer, Task.number)
+        select(StudentAnswer, Task.number, Task.subject, Task.max_score)
         .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
         .join(Task, Task.id == StudentAnswer.task_id)
         .join(group_students, group_students.c.student_id == TestAttempt.student_id)
         .where(group_students.c.group_id == group_id)
     )
-    res = await session.execute(stmt)
-    rows = res.all()
+    if subject is not None:
+        stmt = stmt.where(Task.subject == subject)
+    rows = (await session.execute(stmt)).all()
 
-    # Агрегируем статистику по номерам задач ЕГЭ (1-27)
-    stats = {}  # { task_number: {"total": X, "correct": Y} }
-    
-    for answer, task_number in rows:
-        if task_number not in stats:
-            stats[task_number] = {"total": 0, "correct": 0}
-        
-        stats[task_number]["total"] += 1
-        if answer.is_correct:
-            stats[task_number]["correct"] += 1
+    # Агрегируем по (предмет, номер): успех, набранные и максимальные баллы.
+    stats: Dict[tuple, dict] = {}
+    for answer, task_number, task_subject, task_max_score in rows:
+        entry = stats.setdefault(
+            (task_subject, task_number),
+            {"total": 0, "correct": 0, "points_earned": 0.0, "points_max": 0.0},
+        )
+        entry["total"] += 1
+        entry["correct"] += 1 if answer.is_correct else 0
+        entry["points_earned"] += float(answer.points or 0)
+        entry["points_max"] += float(task_max_score or 1)
 
-    # Вычисляем процент успеха для каждого номера
+    # Доля верных ответов и доля набранного балла от максимума (ТЗ, раздел 12).
     formatted_stats = []
-    for task_num in sorted(stats.keys()):
-        total = stats[task_num]["total"]
-        correct = stats[task_num]["correct"]
+    for (task_subject, task_num) in sorted(stats.keys(), key=lambda item: (item[0], item[1])):
+        entry = stats[(task_subject, task_num)]
+        total = entry["total"]
+        correct = entry["correct"]
+        earned = entry["points_earned"]
+        max_points_total = entry["points_max"]
         success_rate = round((correct / total) * 100, 1) if total > 0 else 0.0
+        score_ratio = round((earned / max_points_total) * 100, 1) if max_points_total > 0 else 0.0
         formatted_stats.append({
+            "subject": task_subject,
             "task_number": task_num,
             "total_answers": total,
             "correct_answers": correct,
-            "success_rate_percent": success_rate
+            "success_rate_percent": success_rate,
+            "points_earned": round(earned, 2),
+            "points_max": round(max_points_total, 2),
+            "score_ratio_percent": score_ratio
         })
 
     return {
         "group_id": group_id,
         "group_name": group.name,
+        "subject": subject,
         "tasks_statistics": formatted_stats
     }
 

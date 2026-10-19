@@ -2,6 +2,40 @@
 
 export type RoleName = 'student' | 'teacher' | 'admin'
 
+/** Предмет в справочнике (Этап 1). */
+export interface Subject {
+  code: string
+  name: string
+  is_active: boolean
+}
+
+/** Набор предметов учителя (Этап 1). */
+export interface UserSubjectsResponse {
+  user_id: string
+  subjects: string[]
+}
+
+/** Описание одного номера экзамена в профиле предмета (Этап 2, конструктор). */
+export interface SubjectTaskSpec {
+  exam_number: number
+  part: number
+  max_score: number | null
+  answer_types: string[]
+}
+
+/** Профиль предмета из GET /api/v1/subjects/{code}/profile. */
+export interface SubjectProfile {
+  code: string
+  name: string
+  part1_max: number
+  part2_max: number
+  manual_review: boolean
+  default_source: string
+  answer_types: string[]
+  strategies: string[]
+  tasks: SubjectTaskSpec[]
+}
+
 export interface Role {
   id: number
   name: string
@@ -18,6 +52,8 @@ export interface UserResponse {
   is_active: boolean
   created_at: string
   roles: Role[]
+  /** Предметы учителя (Этап 1). */
+  subjects?: string[]
 }
 
 export interface UserListResponse {
@@ -101,6 +137,17 @@ export interface TaskCreate {
   task_id?: string | null
 }
 
+/** Загруженный медиафайл (Этап 2, собственное хранилище, ТЗ раздел 7). */
+export interface MediaResponse {
+  id: string
+  filename: string
+  content_type: string
+  size: number
+  subject: string | null
+  variant_id: number | null
+  url: string
+}
+
 export interface ImportVariantJsonResponse {
   test_template_id: number
   title: string
@@ -174,6 +221,74 @@ export interface VariantDetailResponse {
   source?: string
 }
 
+/** Краткое представление общего условия внутри задания базы знаний. */
+export interface StimulusRef {
+  id: string
+  kind: string
+  title: string | null
+  content: string
+}
+
+/**
+ * Задание базы знаний (ТЗ, раздел 8): хранится независимо от варианта.
+ * Дублирование `id`/`task_id` позволяет переиспользовать форму задания.
+ */
+export interface KnowledgeTask {
+  id: string
+  task_id: string
+  subject: string
+  number: number
+  exam_number: number | null
+  part: number
+  max_score: number | null
+  answer_type: string
+  text: string
+  key: string
+  comment: string | null
+  solve_text: string | null
+  is_hidden: boolean
+  answer_spec: Record<string, unknown> | null
+  scoring_config: Record<string, unknown> | null
+  stimulus_id: string | null
+  stimulus: StimulusRef | null
+  author_id: string | null
+  author_username: string | null
+  external_task_id: number | null
+  uses_count: number
+  created_at: string | null
+}
+
+/** Создание задания в базе знаний (без варианта). */
+export interface KnowledgeTaskCreate {
+  subject: string
+  exam_number: number
+  part?: number | null
+  max_score?: number | null
+  answer_type?: string
+  text?: string
+  key?: string
+  comment?: string | null
+  solve_text?: string | null
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
+}
+
+/** Сборка варианта из выбранных заданий базы знаний. */
+export interface VariantFromTasksCreate {
+  subject: string
+  title: string
+  kind?: 'exam' | 'topic'
+  year?: number | null
+  is_public?: boolean
+  task_ids: string[]
+}
+
+export interface KnowledgeBulkAddResponse {
+  added: number
+  tasks_count: number
+}
+
 export interface ImportVariantResponse {
   test_template_id: number
   external_kim: number | null
@@ -188,17 +303,71 @@ export interface TaskUpdate {
   comment?: string
   solve_text?: string
   is_hidden?: boolean
+  /** Предметные поля конструктора (Этап 2). */
+  exam_number?: number
+  part?: number
+  max_score?: number
+  answer_type?: string
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
+}
+
+export interface RubricElement {
+  label: string
+  accepted?: string[]
+}
+
+export interface RubricCriterion {
+  /** ID критерия в БД (нужен экрану проверки Части 2). */
+  id?: string | null
+  code?: string | null
+  title: string
+  max_points: number
+  mode: 'checklist' | 'deduction'
+  elements?: RubricElement[]
+  scale?: Record<string, number>
+  cancel_on_wrong?: boolean
+  penalty?: Record<string, unknown> | null
+  notes?: string | null
+}
+
+export interface RubricPayload {
+  reference_answer?: string | null
+  guidance?: string | null
+  typical_reasons?: string[]
+  criteria: RubricCriterion[]
+}
+
+export interface RubricResponse {
+  task_id?: string | null
+  subject?: string | null
+  max_score?: number | null
+  exists: boolean
+  reference_answer?: string | null
+  guidance?: string | null
+  typical_reasons?: string[]
+  criteria: RubricCriterion[]
 }
 
 export interface TaskResponse {
   id: string
-  external_task_id: number
+  external_task_id: number | null
   number: number
   text: string
   key: string
   comment: string | null
   solve_text: string | null
   is_hidden: boolean
+  /** Предметная модель (Этап 2). */
+  subject?: string
+  exam_number?: number | null
+  part?: number
+  max_score?: number | null
+  answer_type?: string
+  answer_spec?: Record<string, unknown> | null
+  scoring_config?: Record<string, unknown> | null
+  stimulus_id?: string | null
 }
 
 export interface DeleteVariantResponse {
@@ -220,6 +389,10 @@ export interface AssignmentResponse {
   deadline: string | null
   max_attempts: number | null
   show_answers: boolean
+  /** Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, 10.4). */
+  show_review: boolean
+  /** Разрешить менять ответы Части 2 после сдачи (ТЗ, 11). */
+  allow_resubmit_part2: boolean
   mode: AssignmentMode
   created_at: string | null
 }
@@ -235,6 +408,8 @@ export interface AssignmentCreate {
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
+  show_review?: boolean
+  allow_resubmit_part2?: boolean
   mode?: AssignmentMode
 }
 
@@ -243,6 +418,8 @@ export interface AssignmentUpdate {
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
+  show_review?: boolean
+  allow_resubmit_part2?: boolean
   mode?: AssignmentMode
 }
 
@@ -269,6 +446,8 @@ export interface AttemptTask {
   answer_spec?: Record<string, unknown> | null
   /** Общее условие группы заданий (текст источника и т.п.). */
   stimulus?: StimulusPreview | null
+  /** Структурированный ответ Части 2 (подполя, план). */
+  payload?: Record<string, unknown> | null
 }
 
 export interface StartedAttempt {
@@ -285,6 +464,7 @@ export interface StartedAttempt {
 export interface AttemptSubmitItem {
   task_id: string
   user_answer: string
+  payload?: Record<string, unknown> | null
 }
 
 export interface AttemptResult {
@@ -295,6 +475,8 @@ export interface AttemptResult {
   total_tasks: number
   score: number | null
   max_score?: number
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score?: number | null
   finished_at: string
 }
 
@@ -310,6 +492,51 @@ export interface CheckAnswerResult {
 }
 
 export type AnswerStatus = 'correct' | 'partial' | 'incorrect' | 'pending_review'
+
+/** Статус ручной проверки попытки (ТЗ, раздел 11). */
+export type AttemptReviewStatus = 'awaiting_review' | 'reviewed'
+
+/** Баллы по одному критерию рубрики (результат проверки). */
+export interface ReviewCriterionScore {
+  id: string
+  criterion_id: string | null
+  criterion_code?: string | null
+  criterion_title?: string | null
+  max_points: number
+  points: number
+  /** Отмеченные элементы эталона (checklist): индексы в `elements`. */
+  checked_elements?: number[]
+}
+
+/** Замечание журнала снятых баллов (ТЗ, 10.3). */
+export interface ReviewAnnotation {
+  id: string
+  criterion_id: string | null
+  criterion_title?: string | null
+  element_index?: number | null
+  element_label?: string | null
+  /** Сколько баллов снято замечанием (положительное число). */
+  points_delta: number
+  reason?: string | null
+  /** Подпись подполя ответа, к которому относится фрагмент. */
+  field?: string | null
+  start?: number | null
+  end?: number | null
+  quote?: string | null
+}
+
+/** Проверка ответа (черновик или завершённая). */
+export interface ReviewResult {
+  id: string
+  status: 'draft' | 'done'
+  total_score: number | null
+  comment?: string | null
+  reviewer_id?: string | null
+  completed_at?: string | null
+  reopen_count?: number
+  criterion_scores: ReviewCriterionScore[]
+  annotations: ReviewAnnotation[]
+}
 
 export interface AttemptTaskDetail {
   task_id: string
@@ -327,6 +554,12 @@ export interface AttemptTaskDetail {
   answer_type?: string
   answer_spec?: Record<string, unknown> | null
   stimulus?: StimulusPreview | null
+  /** Структурированный ответ Части 2 (подполя, план). */
+  payload?: Record<string, unknown> | null
+  /** Результат ручной проверки Части 2 (ТЗ, 10.4). */
+  review?: ReviewResult | null
+  /** Эталонный ответ рубрики (показывается при `show_answers`). */
+  reference_answer?: string | null
 }
 
 export interface AttemptDetail {
@@ -335,11 +568,15 @@ export interface AttemptDetail {
   test_template_id: number
   is_finished: boolean
   score: number | null
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score?: number | null
   correct_answers: number
   partial_answers?: number
   total_tasks: number
   max_score?: number
   answers_revealed: boolean
+  review_revealed?: boolean
+  review_status?: AttemptReviewStatus | null
   started_at: string
   finished_at: string | null
   tasks: AttemptTaskDetail[]
@@ -354,8 +591,109 @@ export interface AttemptSummary {
   is_finished: boolean
   score: number | null
   max_score: number | null
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score?: number | null
+  /** Разрешено дописывать/переписывать ответы Части 2 после сдачи (ТЗ, 11). */
+  allow_resubmit_part2?: boolean
+  review_status?: AttemptReviewStatus | null
   started_at: string
   finished_at: string | null
+}
+
+/** Строка очереди проверки Части 2 (ТЗ, раздел 10.1). */
+export interface ReviewQueueItem {
+  answer_id: string
+  attempt_id: string
+  assignment_id: number | null
+  test_template_id: number
+  variant_title: string | null
+  student_id: string
+  student_username: string | null
+  group_id: number | null
+  group_name: string | null
+  task_id: string
+  task_number: number
+  order: number
+  part: number
+  subject: string | null
+  max_score: number
+  answered_at: string | null
+  submitted_at: string | null
+  review_status: 'none' | 'draft' | 'done'
+}
+
+export interface ReviewQueueResponse {
+  total: number
+  pending: number
+  reviewed: number
+  items: ReviewQueueItem[]
+}
+
+/** Условие задания на экране проверки. */
+export interface ReviewTaskInfo {
+  task_id: string
+  order: number
+  number: number
+  part: number
+  exam_number?: number | null
+  answer_type: string
+  answer_spec?: Record<string, unknown> | null
+  text: string
+  stimulus?: StimulusPreview | null
+  files: AttemptFile[]
+  max_score: number
+}
+
+/** Ответ ученика на экране проверки. */
+export interface ReviewAnswerInfo {
+  payload?: Record<string, unknown> | null
+  user_answer?: string | null
+  answered_at?: string | null
+}
+
+/** Полное состояние экрана проверки (ТЗ, раздел 10.2). */
+export interface ReviewDetail {
+  answer_id: string
+  attempt_id: string
+  assignment_id: number | null
+  test_template_id: number
+  variant_title: string | null
+  student_id: string
+  student_username: string | null
+  show_review: boolean
+  task: ReviewTaskInfo
+  answer: ReviewAnswerInfo
+  rubric: RubricResponse
+  review: ReviewResult | null
+}
+
+export interface ReviewCriterionScorePayload {
+  criterion_id?: string | null
+  criterion_code?: string | null
+  criterion_title?: string | null
+  max_points: number
+  points: number
+  /** Отмеченные элементы эталона (checklist): индексы в `elements`. */
+  checked_elements?: number[]
+}
+
+export interface ReviewAnnotationPayload {
+  criterion_id?: string | null
+  criterion_title?: string | null
+  element_index?: number | null
+  element_label?: string | null
+  points_delta: number
+  reason?: string | null
+  field?: string | null
+  start?: number | null
+  end?: number | null
+  quote?: string | null
+}
+
+export interface ReviewSavePayload {
+  comment?: string | null
+  criterion_scores: ReviewCriterionScorePayload[]
+  annotations: ReviewAnnotationPayload[]
 }
 
 export interface AnalyticsTaskMeta {
@@ -373,6 +711,8 @@ export interface AnalyticsSubmission {
   username: string
   mode: AssignmentMode
   score: number | null
+  /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
+  test_score: number | null
   started_at: string | null
   finished_at: string | null
   is_finished: boolean
@@ -406,10 +746,118 @@ export interface VariantAnalytics {
   /** Режим, если он одинаков у всех назначений, иначе null. */
   mode: 'trainer' | 'exam' | null
   max_score: number
+  subject: string
   tasks: AnalyticsTaskMeta[]
   assigned_count: number
   submissions_count: number
   submissions: AnalyticsSubmission[]
+}
+
+/** Статистика по одному критерию Части 2 (ТЗ, раздел 12). */
+export interface CriteriaStat {
+  task_number: number
+  criterion_code: string | null
+  criterion_title: string | null
+  max_points: number
+  points: number
+  loss: number
+  loss_share_percent: number
+  reviews_count: number
+}
+
+export interface CriteriaAnalytics {
+  subject: string
+  assignment_id: number | null
+  test_template_id: number | null
+  group_id: number | null
+  reviews_count: number
+  total_loss: number
+  criteria: CriteriaStat[]
+}
+
+/** Срез по типовым причинам снятия баллов. */
+export interface CriteriaReason {
+  reason: string
+  count: number
+  points_delta: number
+  share_percent: number
+}
+
+export interface CriteriaReasons {
+  subject: string
+  assignment_id: number | null
+  test_template_id: number | null
+  group_id: number | null
+  total_annotations: number
+  reasons: CriteriaReason[]
+}
+
+/** Баллы по критерию в одной проверке (динамика ученика). */
+export interface StudentCriteriaPoint {
+  criterion_code: string | null
+  criterion_title: string | null
+  max_points: number
+  points: number
+}
+
+export interface StudentCriteriaEntry {
+  attempt_id: string
+  test_template_id: number
+  variant_title: string | null
+  subject: string
+  finished_at: string | null
+  score: number | null
+  test_score: number | null
+  criteria: StudentCriteriaPoint[]
+}
+
+export interface StudentCriteriaAnalytics {
+  student_id: string
+  username: string
+  subject: string | null
+  points: StudentCriteriaEntry[]
+}
+
+/** Одна попытка в карточке успеваемости ученика (ТЗ, раздел 12). */
+export interface StudentAnalyticsAttempt {
+  attempt_id: string
+  test_template_id: number
+  variant_title: string | null
+  subject: string | null
+  score: number | null
+  test_score: number | null
+  started_at: string
+  finished_at: string | null
+}
+
+/** Успеваемость ученика: все его попытки и средний первичный балл. */
+export interface StudentAnalytics {
+  student_id: string
+  username: string
+  total_attempts: number
+  finished_attempts: number
+  average_score: number
+  attempts: StudentAnalyticsAttempt[]
+}
+
+/** Строка шкалы перевода: первичный балл → тестовый балл. */
+export interface ScoreScaleRow {
+  primary_score: number
+  test_score: number
+}
+
+export interface ScoreScale {
+  subject: string
+  year: number
+  max_primary_score: number | null
+  rows: ScoreScaleRow[]
+}
+
+export interface ScoreScaleConvert {
+  subject: string
+  year: number
+  primary_score: number
+  test_score: number | null
 }
 
 export interface StudentCredentials {
@@ -450,6 +898,8 @@ export interface UserCreate {
   role: RoleName
   generate_password: boolean
   password_policy?: PasswordPolicy
+  /** Предметы учителя (только для роли teacher): список кодов (Этап 1). */
+  subjects?: string[] | null
 }
 
 export interface BulkStudent {

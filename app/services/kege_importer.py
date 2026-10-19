@@ -284,7 +284,8 @@ async def import_kim_to_db(
         template_task = TestTemplateTask(
             test_template_id=new_template.id,
             task_id=task.id,
-            order=order_index
+            order=order_index,
+            subject=new_template.subject,
         )
         session.add(template_task)
 

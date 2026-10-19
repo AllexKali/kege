@@ -18,10 +18,14 @@ export function useVariantsApi() {
     /**
      * Список доступных вариантов с числом заданий.
      * `scope` — 'shared' (общие) или 'personal' (личные); без него — все доступные.
+     * `subject` — фильтр по коду предмета (Этап 1).
      */
-    list: (scope?: VariantScope) =>
+    list: (scope?: VariantScope, subject?: string) =>
       request<VariantResponse[]>('/api/v1/tasks/variants', {
-        query: scope ? { scope } : undefined
+        query: {
+          ...(scope ? { scope } : {}),
+          ...(subject ? { subject } : {})
+        }
       }),
 
     /** Полный предпросмотр варианта: задачи, ответы, решения, файлы. */

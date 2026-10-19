@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import type { AnswerStatus, AttemptDetail } from '~/types/api'
+import { computed, ref } from 'vue'
+import type { AnswerStatus, AttemptDetail, ReviewResult } from '~/types/api'
+import { isImageFile, fileDownloadUrl } from '~/utils/files'
+import { formatAnswerLines } from '~/utils/answers'
+import { answerFields } from '~/utils/review'
 
 const props = defineProps<{ detail: AttemptDetail }>()
 
@@ -9,10 +13,38 @@ const palette = computed(() => props.detail.tasks.map((task, index) => ({
   index,
   label: task.order,
   status: task.status,
-  answered: (task.user_answer ?? '').trim() !== ''
+  answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
 })))
 
 const activeTask = computed(() => props.detail.tasks[activeIndex.value] ?? null)
+
+const activeReview = computed<ReviewResult | null>(() => activeTask.value?.review ?? null)
+
+/**
+ * Табличная форма ответа для заданий 25, 26, 27 (легаси-информатика): и ответ
+ * ученика, и ключ показываем таблицей — так же, как их вводит ученик.
+ */
+const answerTable = computed(() => {
+  const task = activeTask.value
+  if (!task) {
+    return null
+  }
+  const type = task.answer_type ?? 'text'
+  if (type !== 'text' && type !== 'table') {
+    return null
+  }
+  return answerTableConfig(task.number)
+})
+
+// Подполя ответа для подсветки фрагментов, отмеченных замечаниями.
+const reviewFields = computed(() => answerFields(
+  activeTask.value?.answer_spec ?? null,
+  activeTask.value?.payload ?? null
+))
+
+const reviewMax = computed(() =>
+  (activeReview.value?.criterion_scores ?? []).reduce((sum, score) => sum + score.max_points, 0)
+)
 
 interface StatusMeta {
   label: string
@@ -20,20 +52,20 @@ interface StatusMeta {
   icon: string
 }
 
-function statusMeta(status: AnswerStatus | null): StatusMeta {
+function statusMeta(status: AnswerStatus | null | undefined): StatusMeta {
   if (status === 'correct') {
     return { label: 'Верно', color: 'success', icon: 'i-lucide-check' }
   }
   if (status === 'partial') {
     return { label: 'Частично верно', color: 'warning', icon: 'i-lucide-minus' }
   }
-  if (status === 'incorrect') {
-    return { label: 'Неверно', color: 'error', icon: 'i-lucide-x' }
+  if (status === 'pending_review') {
+    return { label: 'На проверке', color: 'warning', icon: 'i-lucide-clock' }
   }
   return { label: 'Нет ответа', color: 'neutral', icon: 'i-lucide-circle' }
 }
 
-function paletteColor(status: AnswerStatus | null, answered: boolean): 'primary' | 'success' | 'warning' | 'error' | 'neutral' {
+function paletteColor(status: AnswerStatus | null | undefined, answered: boolean): 'primary' | 'success' | 'warning' | 'error' | 'neutral' {
   if (status === 'correct') {
     return 'success'
   }
@@ -42,6 +74,9 @@ function paletteColor(status: AnswerStatus | null, answered: boolean): 'primary'
   }
   if (status === 'incorrect') {
     return 'error'
+  }
+  if (status === 'pending_review') {
+    return 'warning'
   }
   return answered ? 'primary' : 'neutral'
 }
@@ -62,40 +97,36 @@ function paletteColor(status: AnswerStatus | null, answered: boolean): 'primary'
       />
     </div>
 
-    <div
-      v-if="activeTask"
-      class="space-y-4 border-t border-default pt-4"
-    >
-      <div class="flex flex-wrap items-center gap-2">
-        <UBadge
-          :label="`Задание ${activeTask.order}`"
-          color="primary"
-          variant="subtle"
-        />
-        <UBadge
-          :label="statusMeta(activeTask.status).label"
-          :color="statusMeta(activeTask.status).color"
-          :icon="statusMeta(activeTask.status).icon"
-          variant="subtle"
-        />
-        <UBadge
-          v-if="activeTask.max_points > 1"
-          :label="`${activeTask.points ?? 0} из ${activeTask.max_points} баллов`"
-          color="neutral"
-          variant="subtle"
-        />
-      </div>
+    <UCard v-if="activeTask">
+      <template #header>
+        <div class="flex flex-wrap items-center gap-2">
+          <UBadge
+            :label="`Задание ${activeTask.order}`"
+            color="primary"
+            variant="subtle"
+          />
+          <UBadge
+            :label="statusMeta(activeTask.status).label"
+            :color="statusMeta(activeTask.status).color"
+            :icon="statusMeta(activeTask.status).icon"
+            variant="subtle"
+          />
+          <UBadge
+            v-if="activeTask.max_points > 1"
+            :label="`${activeTask.points ?? 0} из ${activeTask.max_points} баллов`"
+            color="neutral"
+            variant="subtle"
+          />
+        </div>
+      </template>
 
-      <!-- eslint-disable vue/no-v-html -->
-      <div
-        class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-        v-html="renderTaskHtml(activeTask.text)"
-      />
-      <!-- eslint-enable vue/no-v-html -->
+      <div class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1">
+        <TaskHtml :html="activeTask.text" />
+      </div>
 
       <div
         v-if="activeTask.files.length"
-        class="flex flex-wrap gap-2"
+        class="mt-4 flex flex-wrap gap-2"
       >
         <a
           v-for="file in activeTask.files"
@@ -113,19 +144,134 @@ function paletteColor(status: AnswerStatus | null, answered: boolean): 'primary'
         </a>
       </div>
 
-      <div class="grid gap-2 text-sm sm:grid-cols-2">
-        <p class="text-muted">
-          Ваш ответ:
-          <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeTask.user_answer) || '—' }}</span>
-        </p>
-        <p
+      <div
+        v-if="activeTask.answer_type === 'extended'"
+        class="mt-4 rounded-xl border border-default p-3"
+      >
+        <ReviewAnswerView
+          v-if="activeReview"
+          :fields="reviewFields"
+          :annotations="activeReview.annotations"
+          disabled
+        />
+        <AnswerExtended
+          v-else
+          :spec="activeTask.answer_spec"
+          :model-value="activeTask.payload ?? {}"
+          readonly
+        />
+      </div>
+
+      <div
+        v-else
+        class="mt-4 grid gap-2 text-sm sm:grid-cols-2"
+      >
+        <div class="text-muted">
+          <p>Ваш ответ:</p>
+          <AnswerTable
+            v-if="answerTable"
+            :model-value="activeTask.user_answer ?? ''"
+            :rows="answerTable.rows"
+            :cols="answerTable.cols"
+            readonly
+            class="mt-1"
+          />
+          <span
+            v-else
+            class="font-mono whitespace-pre-line text-highlighted"
+          >{{ formatAnswerLines(activeTask.user_answer) || '—' }}</span>
+        </div>
+        <div
           v-if="activeTask.key != null"
           class="text-muted"
         >
-          Правильный:
-          <span class="font-mono whitespace-pre-line text-success">{{ formatAnswerLines(activeTask.key) }}</span>
-        </p>
+          <p>Правильный:</p>
+          <AnswerTable
+            v-if="answerTable"
+            :model-value="activeTask.key"
+            :rows="answerTable.rows"
+            :cols="answerTable.cols"
+            readonly
+            class="mt-1"
+          />
+          <span
+            v-else
+            class="font-mono whitespace-pre-line text-success"
+          >{{ formatAnswerLines(activeTask.key) }}</span>
+        </div>
       </div>
-    </div>
+
+      <!-- Результат ручной проверки Части 2 (ТЗ, раздел 10.4) -->
+      <div
+        v-if="activeReview"
+        class="mt-4 space-y-3 rounded-xl border border-default p-3"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="text-sm font-medium text-highlighted">Проверка преподавателя</span>
+          <UBadge
+            :label="`${activeReview.total_score ?? 0} / ${reviewMax}`"
+            color="success"
+            variant="subtle"
+          />
+        </div>
+
+        <ul class="space-y-1 text-sm">
+          <li
+            v-for="score in activeReview.criterion_scores"
+            :key="score.id"
+            class="flex items-center justify-between gap-2"
+          >
+            <span class="text-toned">
+              <span
+                v-if="score.criterion_code"
+                class="mr-1 font-mono text-xs text-muted"
+              >{{ score.criterion_code }}</span>{{ score.criterion_title || 'Критерий' }}
+            </span>
+            <span class="font-mono text-highlighted">{{ score.points }} / {{ score.max_points }}</span>
+          </li>
+        </ul>
+
+        <div v-if="activeReview.annotations.length">
+          <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+            Замечания
+          </p>
+          <ul class="space-y-1 text-sm">
+            <li
+              v-for="annotation in activeReview.annotations"
+              :key="annotation.id"
+              class="text-toned"
+            >
+              <span
+                v-if="annotation.points_delta"
+                class="text-warning"
+              >−{{ annotation.points_delta }} </span>
+              <span
+                v-if="annotation.quote"
+                class="italic"
+              >«{{ annotation.quote }}» — </span>
+              {{ annotation.reason || 'замечание' }}
+            </li>
+          </ul>
+        </div>
+
+        <div v-if="activeReview.comment">
+          <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+            Комментарий
+          </p>
+          <div class="text-sm text-toned">
+            <TaskHtml :html="activeReview.comment" />
+          </div>
+        </div>
+
+        <div v-if="activeTask.reference_answer">
+          <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+            Эталонный ответ
+          </p>
+          <div class="text-sm text-toned">
+            <TaskHtml :html="activeTask.reference_answer" />
+          </div>
+        </div>
+      </div>
+    </UCard>
   </div>
 </template>

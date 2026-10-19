@@ -139,21 +139,28 @@ Backend пишет их с машиночитаемым полем `event` (`app
 | Tasks | `PATCH /api/v1/tasks/variants/{id}` | автор/admin | Переименовать и/или сменить доступ варианта (`is_public`) |
 | Tasks | `DELETE /api/v1/tasks/variants/{id}` | автор/admin | Удалить вариант (`?force=true` — вместе с историей) |
 | Tasks | `PATCH /api/v1/tasks/{id}` | teacher/admin | Правка задачи: ключ, текст, решение, скрытие |
-| Assignments | `POST /api/v1/assignments/` | teacher/admin | Назначить вариант группе (`group_id`) **или** ученику (`student_id`); опции: `mode` (`trainer`/`exam`), `start_time`, `deadline`, `max_attempts`, `show_answers` |
+| Assignments | `POST /api/v1/assignments/` | teacher/admin | Назначить вариант группе (`group_id`) **или** ученику (`student_id`); опции: `mode` (`trainer`/`exam`), `start_time`, `deadline`, `max_attempts`, `show_answers`, `allow_resubmit_part2` |
 | Assignments | `GET /api/v1/assignments/` | авторизованные | Свои назначения (ученик — групповые и персональные) |
 | Assignments | `GET /api/v1/assignments/{id}` | участники | Карточка назначения |
-| Assignments | `PATCH /api/v1/assignments/{id}` | автор/admin | Изменить `mode`, `start_time`, `deadline`, `max_attempts`, `show_answers` |
+| Assignments | `PATCH /api/v1/assignments/{id}` | автор/admin | Изменить `mode`, `start_time`, `deadline`, `max_attempts`, `show_answers`, `allow_resubmit_part2` |
 | Assignments | `DELETE /api/v1/assignments/{id}` | автор/admin | Отменить назначение (история попыток сохраняется) |
 | Attempts | `POST /api/v1/attempts/start` | авторизованные | Начать прохождение (проверяются время открытия, дедлайн, лимит попыток, членство); в ответе — `mode` |
-| Attempts | `POST /api/v1/attempts/{id}/submit` | авторизованные | Отправить ответы (upsert); возвращает балл, число верных и частичных ответов, `max_score` |
+| Attempts | `POST /api/v1/attempts/{id}/submit` | авторизованные | Отправить ответы (upsert); возвращает балл, число верных и частичных ответов, `max_score` и `test_score` (тестовый балл по шкале перевода; `null`, если шкала не задана) |
+| Attempts | `PUT /api/v1/attempts/{id}/answers` | авторизованные | Черновик без проверки. Для завершённой попытки при `allow_resubmit_part2` — дописать/переписать **только Часть 2**: прежняя проверка снимается, ответ снова уходит на проверку (`resubmitted: true`) |
 | Attempts | `POST /api/v1/attempts/{id}/check` | авторизованные | Проверить **одно** задание (только `mode: trainer`) и сразу сохранить ответ в статистику; поддержан частичный балл (задания 26/27) |
-| Attempts | `GET /api/v1/attempts/` | авторизованные | История своих попыток (название варианта, режим, балл и максимум) |
-| Attempts | `GET /api/v1/attempts/{id}` | владелец (после сдачи) / teacher/admin | Разбор попытки со статусами по заданиям; `answers_revealed` зависит от `show_answers` назначения |
+| Attempts | `GET /api/v1/attempts/` | авторизованные | История своих попыток (название варианта, режим, балл, максимум, тестовый балл) |
+| Attempts | `GET /api/v1/attempts/{id}` | владелец (после сдачи) / teacher/admin | Разбор попытки со статусами по заданиям и тестовым баллом; `answers_revealed` зависит от `show_answers` назначения |
 | Analytics | `GET /api/v1/analytics/assignments/{id}` | teacher/admin | Сводка по назначению: матрица «ученики × задания» со статусами, включая незавершённые тренировки |
 | Analytics | `GET /api/v1/analytics/variants/{id}` | teacher/admin | Аналитика по варианту: последняя попытка каждого ученика, `?group_id=` — фильтр по группе |
 | Analytics | `GET /api/v1/analytics/students/{id}` | teacher/admin; ученик — себе | Успеваемость ученика |
 | Analytics | `GET /api/v1/analytics/groups/{id}/tasks-stats` | teacher/admin | Срез по номерам заданий |
 | Analytics | `GET /api/v1/analytics/attempts/{id}/details` | teacher/admin | Разбор попытки |
+| Analytics | `GET /api/v1/analytics/criteria` | teacher/admin | Статистика по критериям рубрик; `?subject=` (обязат.), `?test_template_id=`, `?group_id=` |
+| Analytics | `GET /api/v1/analytics/criteria/reasons` | teacher/admin | Типовые причины снятия баллов; `?subject=` (обязат.), `?test_template_id=`, `?group_id=` |
+| Analytics | `GET /api/v1/analytics/students/{id}/criteria` | teacher/admin; ученик — себе | Динамика ученика по критериям; `?subject=` — фильтр по предмету |
+| ScoreScale | `GET /api/v1/score-scales` | teacher/admin | Шкалы перевода первичного балла; `?subject=`, `?year=` — фильтры |
+| ScoreScale | `PUT /api/v1/score-scales` | teacher/admin | Создать/заменить шкалу перевода (первичный → тестовый балл) |
+| ScoreScale | `GET /api/v1/score-scales/convert` | teacher/admin | Перевести первичный балл в тестовый; `?subject=`, `?year=` (обязат.), `?primary_score=` |
 | Files | `GET /api/v1/files/{file_id}` | по UUID файла | Скачать файл задачи (каждый раз тянется с kompege.ru) |
 | Files | `GET /api/v1/files/variant/{id}/archive` | по доступу к варианту | Скачать все файлы варианта одним ZIP-архивом |
 
@@ -186,6 +193,37 @@ Backend пишет их с машиночитаемым полем `event` (`app
 приводит любые разделители — пробелы, реальные переводы строк и буквенные `\n`
 (так записаны таблицы в ключах КИМ для задания 25) — к одному пробелу, поэтому
 ответ ученика совпадает с ключом независимо от способа ввода.
+
+---
+
+## Шкала перевода и аналитика по критериям
+
+**Шкала перевода** (`score_scales`) сопоставляет первичный балл (максимум зависит
+от предмета, для информатики — 29) тестовому баллу ЕГЭ (0–100). Шкала задаётся
+отдельно для каждого предмета и года экзамена; строки должны покрывать все
+первичные баллы от 0 до максимума, тестовые баллы — не убывать.
+
+- `GET /api/v1/score-scales` — список шкал (фильтры `?subject=`, `?year=`);
+- `PUT /api/v1/score-scales` — создать/заменить шкалу целиком (все строки сразу);
+- `GET /api/v1/score-scales/convert?subject=…&year=…&primary_score=…` — перевести
+  конкретный первичный балл в тестовый (если шкала не задана — `null`).
+
+Изменение шкалы пишет бизнес-событие `score_scale_updated` (видно в Grafana).
+
+Тестовый балл возвращается в результатах попытки (`POST /attempts/{id}/submit`,
+`GET /attempts/`, `GET /attempts/{id}`) и в строках матрицы аналитики
+(`GET /analytics/assignments/{id}`, `GET /analytics/variants/{id}`) полем
+`test_score`. Если год варианта или шкала не заданы, поле равно `null`.
+
+**Аналитика по критериям** (ТЗ, раздел 4.2.5) позволяет учителю видеть, какие
+критерии рубрик Части 2 ученики снимают чаще всего:
+
+- `GET /api/v1/analytics/criteria?subject=…` — доля выполнения и средний балл по
+  каждому критерию (опционально `?test_template_id=`, `?group_id=`);
+- `GET /api/v1/analytics/criteria/reasons?subject=…` — типовые причины снятия
+  баллов по критериям (из журнала замечаний проверяющих);
+- `GET /api/v1/analytics/students/{id}/criteria` — динамика одного ученика по
+  критериям во времени (ученику доступен только его собственный срез).
 
 ---
 

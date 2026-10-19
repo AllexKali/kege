@@ -54,8 +54,9 @@ services:
       - log_timezone=UTC
 
   # ---------------------------------------------------------------------------
-  # Резервное копирование БД: раз в BACKUP_INTERVAL_SECONDS снимает pg_dump
-  # в ./backups и удаляет дампы старше BACKUP_RETENTION_DAYS дней.
+  # Резервное копирование БД и медиа: раз в BACKUP_INTERVAL_SECONDS снимает
+  # pg_dump в ./backups и (при BACKUP_MEDIA=true) архивирует том kege_media;
+  # удаляет копии старше BACKUP_RETENTION_DAYS дней (ТЗ, раздел 7.3).
   # Дампы лежат на хосте (bind-mount), поэтому переживают удаление контейнеров
   # и томов. Восстановление — см. scripts/backup_db.sh и DEPLOY.md.
   # ---------------------------------------------------------------------------
@@ -72,9 +73,14 @@ services:
       BACKUP_DIR: /backups
       BACKUP_RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
       BACKUP_INTERVAL_SECONDS: ${BACKUP_INTERVAL_SECONDS:-86400}
+      # Архивация собственного хранилища медиа (том kege_media).
+      BACKUP_MEDIA: ${BACKUP_MEDIA:-true}
+      MEDIA_ROOT: /app/media
     volumes:
       - ./scripts/backup_db.sh:/usr/local/bin/backup_db.sh:ro
       - ./backups:/backups
+      # Медиа монтируем только на чтение: бэкап не должен менять хранилище.
+      - kege_media:/app/media:ro
     depends_on:
       db:
         condition: service_healthy
@@ -101,10 +107,14 @@ services:
       # Интерактивная документация API (/docs, /redoc, /openapi.json).
       # В продакшене по умолчанию выключена.
       DOCS_ENABLED: ${DOCS_ENABLED:-false}
+      # Собственное хранилище медиа (Этап 2): том, переживающий пересборку.
+      MEDIA_ROOT: /app/media
     # Backend не публикуется наружу: доступ к нему идёт только через nginx.
     # Порт открыт на localhost — для healthcheck деплоя и отладки с самого сервера.
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    volumes:
+      - kege_media:/app/media
     depends_on:
       db:
         condition: service_healthy
@@ -210,3 +220,4 @@ volumes:
   kege_loki_data:
   kege_grafana_data:
   kege_alloy_data:
+  kege_media:

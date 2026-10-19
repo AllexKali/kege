@@ -5,7 +5,7 @@ from enum import Enum as PyEnum
 
 from sqlalchemy import (
     String, Text, Integer, Boolean, DateTime, ForeignKey, Enum, Float, Table, Column,
-    UniqueConstraint,
+    ForeignKeyConstraint, UniqueConstraint,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -143,8 +143,10 @@ class Task(Base):
     # от номера НЕ уникален — уникальна пара (taskId, номер КЕГЭ).
     # Для заданий, созданных вручную (конструктор), external_task_id пуст —
     # NULL-значения в уникальном ограничении Postgres не конфликтуют.
+    # (id, subject) нужен как цель для составного FK из test_template_tasks.
     __table_args__ = (
         UniqueConstraint("external_task_id", "number", name="uq_tasks_external_task_id_number"),
+        UniqueConstraint("id", "subject", name="uq_tasks_id_subject"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
@@ -186,6 +188,13 @@ class Task(Base):
     # Общее условие группы заданий (текст источника, схема, таблица, фрагменты).
     stimulus_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("stimuli.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+
+    # Автор задания в базе знаний: учитель, создавший задание вручную.
+    # NULL — импортированное/легаси задание, видимое (на чтение) всем учителям
+    # предмета (база знаний общая по предмету, ТЗ раздел 8).
+    author_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
     )
 
     files: Mapped[List["TaskFile"]] = relationship("TaskFile", back_populates="task", cascade="all, delete-orphan")
@@ -253,6 +262,90 @@ class MediaAsset(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
 
+class Rubric(Base):
+    """Рубрика задания с развёрнутым ответом (Часть 2, ТЗ разделы 9.2, 13).
+
+    Одна рубрика на задание ``extended``. Критерии (``RubricCriterion``)
+    описывают, как эксперт выставляет баллы: набор элементов эталона со шкалой
+    (``checklist``) либо снятие баллов с максимума за замечания (``deduction``).
+    Сумма ``max_points`` критериев равна ``max_score`` задания.
+    """
+
+    __tablename__ = "rubrics"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Одно задание — одна рубрика (уникальность защищает от дублей).
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="RESTRICT"),
+        default="informatics", server_default="informatics", nullable=False, index=True,
+    )
+    author_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # Эталонный ответ (Markdown). Показывается эксперту и, при `show_answers`, ученику.
+    reference_answer: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Указания по оцениванию для эксперта.
+    guidance: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Типовые причины снятия баллов (список строк-заготовок для журнала замечаний).
+    typical_reasons: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    criteria: Mapped[List["RubricCriterion"]] = relationship(
+        "RubricCriterion", back_populates="rubric",
+        cascade="all, delete-orphan", order_by="RubricCriterion.order",
+    )
+
+
+class RubricCriterion(Base):
+    """Критерий рубрики (ТЗ, раздел 9.2).
+
+    ``mode='checklist'`` — эксперт отмечает элементы эталона, баллы берутся из
+    ``scale`` по числу верных элементов. ``mode='deduction'`` — старт с
+    ``max_points``, баллы снимаются замечаниями (журнал замечаний, ТЗ раздел 10.3).
+    """
+
+    __tablename__ = "rubric_criteria"
+    __table_args__ = (
+        UniqueConstraint("rubric_id", "order", name="uq_rubric_criteria_rubric_order"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    rubric_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rubrics.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    # Порядок критерия в рубрике (24.1, 24.2, …).
+    order: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    # Код критерия из демоварианта (24.1, 25.2 и т.п.), необязательный.
+    code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    max_points: Mapped[float] = mapped_column(Float, default=1.0, server_default="1", nullable=False)
+    # checklist | deduction.
+    mode: Mapped[str] = mapped_column(
+        String(16), default="checklist", server_default="checklist", nullable=False
+    )
+    # Элементы эталона (checklist): [{"label": "...", "accepted": ["..."]}, ...].
+    elements: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+    # Шкала «число верных элементов → баллы»: {"3": 2, "2": 1, "0": 0}.
+    scale: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Правило «элемент не засчитывается при неверной позиции рядом с верной».
+    cancel_on_wrong: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # Штрафные правила: {"wrong_extra": -1, "wrong_extra_max": 0, "threshold": 2}.
+    penalty: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Пояснение для эксперта по этому критерию.
+    notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    rubric: Mapped["Rubric"] = relationship("Rubric", back_populates="criteria")
+
 
 class TaskFile(Base):
     __tablename__ = "task_files"
@@ -271,15 +364,44 @@ class TaskFile(Base):
 # ----------------------------------------------------------------------
 
 class TestTemplateTask(Base):
-    """Таблица связи Вариант <-> Задача с сохранением порядка"""
+    """Таблица связи Вариант <-> Задача с сохранением порядка
+
+    ``subject`` копируется из варианта при добавлении задания и защищён
+    составными внешними ключами (ТЗ, раздел 4.2.2): ссылка существует, только
+    если предмет задания совпадает и с предметом варианта. Это дублирует
+    проверку на уровне API и не даёт смешать предметы даже напрямую в БД.
+    """
     __tablename__ = "test_template_tasks"
 
     test_template_id: Mapped[int] = mapped_column(Integer, ForeignKey("test_templates.id", ondelete="CASCADE"), primary_key=True)
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True)
     order: Mapped[int] = mapped_column(Integer, primary_key=True)  # Порядковый номер в варианте (1..27) включен в составной PK
+    subject: Mapped[str] = mapped_column(
+        String(50), default="informatics", server_default="informatics", nullable=False
+    )
+
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["test_template_id", "subject"],
+            ["test_templates.id", "test_templates.subject"],
+            name="fk_test_template_tasks_variant_subject",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["task_id", "subject"],
+            ["tasks.id", "tasks.subject"],
+            name="fk_test_template_tasks_task_subject",
+            ondelete="CASCADE",
+        ),
+    )
 
 class TestTemplate(Base):
     __tablename__ = "test_templates"
+
+    # (id, subject) нужен как цель для составного FK из test_template_tasks.
+    __table_args__ = (
+        UniqueConstraint("id", "subject", name="uq_test_templates_id_subject"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     external_kim: Mapped[Optional[int]] = mapped_column(Integer, unique=True, index=True, nullable=True) # Номер КИМ
@@ -327,6 +449,12 @@ class Assignment(Base):
     max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Показывать ли ученику правильные ответы после сдачи
     show_answers: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, раздел 10.4)
+    show_review: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # Разрешить ученику менять ответы Части 2 после сдачи (ТЗ, раздел 11, опционально)
+    allow_resubmit_part2: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     # Режим прохождения: "trainer" (проверка после каждого задания) или "exam" (ответы в конце)
     mode: Mapped[str] = mapped_column(String(16), default="exam", server_default="exam", nullable=False)
 
@@ -364,3 +492,150 @@ class StudentAnswer(Base):
     answered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     attempt: Mapped[TestAttempt] = relationship(TestAttempt, back_populates="answers")
+
+
+class Review(Base):
+    """Проверка развёрнутого ответа преподавателем (ТЗ, разделы 10, 13).
+
+    Одна проверка на ответ ``StudentAnswer`` Части 2. Черновик (``draft``)
+    можно свободно править, завершённая проверка (``done``) фиксирует журнал
+    замечаний и итоговый балл. Повторное открытие (``reopen``) увеличивает
+    ``reopen_count`` и пишется в историю (ТЗ, раздел 10.3).
+    """
+
+    __tablename__ = "reviews"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Один ответ — одна проверка (уникальность защищает от дублей).
+    student_answer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("student_answers.id", ondelete="CASCADE"),
+        nullable=False, unique=True, index=True,
+    )
+    reviewer_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    # draft — черновик, done — проверка завершена.
+    status: Mapped[str] = mapped_column(
+        String(16), default="draft", server_default="draft", nullable=False
+    )
+    # Итоговый балл по заданию (сумма баллов по критериям).
+    total_score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Сколько раз проверку открывали заново после завершения (история, раздел 10.3).
+    reopen_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    last_reopened_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    criterion_scores: Mapped[List["ReviewCriterionScore"]] = relationship(
+        "ReviewCriterionScore", back_populates="review", cascade="all, delete-orphan"
+    )
+    annotations: Mapped[List["ReviewAnnotation"]] = relationship(
+        "ReviewAnnotation", back_populates="review", cascade="all, delete-orphan"
+    )
+
+
+class ReviewCriterionScore(Base):
+    """Баллы проверки по одному критерию рубрики (ТЗ, раздел 13).
+
+    Хранит снимок кода/названия/максимума критерия: рубрику можно переписать
+    (``PUT /tasks/{id}/rubric`` заменяет критерии), а выставленные баллы должны
+    пережить это. ``criterion_id`` — ссылка на исходный критерий (обнуляется,
+    если критерий удалён).
+    """
+
+    __tablename__ = "review_criterion_scores"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    review_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("reviews.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    criterion_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rubric_criteria.id", ondelete="SET NULL"), nullable=True
+    )
+    criterion_code: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    criterion_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    max_points: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    points: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    # Отмеченные элементы эталона (checklist): индексы в `elements` критерия.
+    checked_elements: Mapped[Optional[list]] = mapped_column(JSONB, nullable=True)
+
+    review: Mapped["Review"] = relationship("Review", back_populates="criterion_scores")
+
+
+class ReviewAnnotation(Base):
+    """Замечание журнала снятых баллов (ТЗ, раздел 10.3).
+
+    Преподаватель выделяет фрагмент ответа (``field`` + ``start``/``end`` +
+    ``quote``) либо добавляет замечание без фрагмента. Указывает критерий,
+    необязательный элемент эталона, сколько баллов снято (``points_delta``) и
+    причину из заготовок или свободным текстом.
+    """
+
+    __tablename__ = "review_annotations"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    review_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("reviews.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    criterion_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("rubric_criteria.id", ondelete="SET NULL"), nullable=True
+    )
+    # Снимок названия критерия и элемента на момент замечания.
+    criterion_title: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    element_index: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    element_label: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    # Сколько баллов снято замечанием (положительное число — снято).
+    points_delta: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    # Причина из типовых заготовок или свободный текст.
+    reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Фрагмент ответа: поле (подпись подполя), позиции [start, end) и цитата.
+    field: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    end: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    quote: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    review: Mapped["Review"] = relationship("Review", back_populates="annotations")
+
+
+# ----------------------------------------------------------------------
+# ШКАЛА ПЕРЕВОДА БАЛЛОВ (ТЗ, разделы 4.2, 13, 18.5)
+#
+# Для предмета и года хранится таблица «первичный балл → тестовый балл». Она
+# позволяет аналитике и разбору попытки показать итог в тестовых баллах
+# (например, 100-балльная шкала информатики). Шкала настраивается через API
+# (``GET/PUT /api/v1/score-scales``); профили предметов живут в коде.
+# ----------------------------------------------------------------------
+
+class ScoreScale(Base):
+    """Строка шкалы перевода первичного балла в тестовый (ТЗ, раздел 13)."""
+
+    __tablename__ = "score_scales"
+    __table_args__ = (
+        UniqueConstraint(
+            "subject", "year", "primary_score",
+            name="uq_score_scales_subject_year_primary",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    # Год экзамена, к которому относится шкала (например, 2027).
+    year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    # Первичный балл (0..max) и соответствующий ему тестовый балл (0..100).
+    primary_score: Mapped[int] = mapped_column(Integer, nullable=False)
+    test_score: Mapped[int] = mapped_column(Integer, nullable=False)

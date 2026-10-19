@@ -19,7 +19,7 @@
 |------|------------|
 | `.github/workflows/ci.yml` | на каждый push/PR: тесты backend (pytest + PostgreSQL) и проверки frontend (lint, типы, сборка) |
 | `.github/workflows/deploy.yml` | по тегу `v*` или вручную: сборка и перезапуск на интернет-сервере |
-| `docker-compose.prod.yml` | продакшн-стек: PostgreSQL + backend + frontend + nginx (HTTPS) + мониторинг (Loki/Grafana/Alloy) + бэкапы БД |
+| `docker-compose.prod.yml` | продакшн-стек: PostgreSQL + backend + frontend + nginx (HTTPS) + мониторинг (Loki/Grafana/Alloy) + бэкапы БД и медиа |
 | `.env.prod.example` | образец файла с секретами и адресами |
 | `frontend/Dockerfile` | сборка фронтенда в отдельный образ |
 
@@ -212,17 +212,20 @@ docker compose -f docker-compose.prod.yml up -d --build
 
 ---
 
-## 10. Резервные копии БД
+## 10. Резервные копии БД и медиа
 
 В продакшн-стеке есть сервис `db_backup`: он раз в сутки снимает `pg_dump` и
 кладёт дамп в каталог `./backups` на хосте, рядом с `docker-compose.prod.yml`.
-Дампы лежат не в томе Docker, а на диске, поэтому переживают `down` и даже `down -v`.
+Там же он архивирует собственное хранилище медиа (том `kege_media`) в
+`kege_media_<метка>.tar.gz` — файлы заданий (ТЗ, раздел 7.3). Дампы лежат не в
+томе Docker, а на диске, поэтому переживают `down` и даже `down -v`.
 
 Настройки в `.env` (необязательные — есть значения по умолчанию):
 
 ```ini
 BACKUP_INTERVAL_SECONDS=86400   # период между дампами (24 часа)
 BACKUP_RETENTION_DAYS=14        # сколько дней хранить дампы
+BACKUP_MEDIA=true               # архивировать ли том медиа kege_media
 ```
 
 Перед первым запуском создайте каталог сами (иначе Docker создаст его от root):
@@ -246,6 +249,15 @@ docker compose -f docker-compose.prod.yml exec -T db \
   pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists \
   < backups/kege_20260101T030000Z.dump
 docker compose -f docker-compose.prod.yml start web
+```
+
+Восстановление медиа — распакуйте архив в том `kege_media`. Проще всего так:
+скопируйте содержимое архива в работающий контейнер backend (он держит том):
+
+```bash
+docker compose -f docker-compose.prod.yml cp backups/kege_media_20260101T030000Z.tar.gz web:/tmp/media.tar.gz
+docker compose -f docker-compose.prod.yml exec -T web \
+  sh -c "tar -xzf /tmp/media.tar.gz -C /app/media && rm /tmp/media.tar.gz"
 ```
 
 > **Важно.** Дампы на том же диске не спасут при отказе диска. Периодически

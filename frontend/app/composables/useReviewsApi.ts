@@ -1,0 +1,80 @@
+import type {
+  ReviewAnnotation,
+  ReviewAnnotationPayload,
+  ReviewDetail,
+  ReviewQueueResponse,
+  ReviewResult,
+  ReviewSavePayload
+} from '~/types/api'
+
+/**
+ * Проверка Части 2 преподавателем (ТЗ, разделы 10, 14).
+ *
+ * Очередь и экран проверки, сохранение черновика, завершение/переоткрытие и
+ * журнал замечаний. Доступ — только преподаватель/администратор.
+ */
+export interface ReviewQueueParams {
+  group_id?: number
+  assignment_id?: number
+  student_id?: string
+  task_number?: number
+  subject?: string
+  only_pending?: boolean
+}
+
+export function useReviewsApi() {
+  const { request } = useApi()
+
+  function queueQuery(params: ReviewQueueParams = {}): string {
+    const query = new URLSearchParams()
+    if (params.group_id != null) query.set('group_id', String(params.group_id))
+    if (params.assignment_id != null) query.set('assignment_id', String(params.assignment_id))
+    if (params.student_id) query.set('student_id', params.student_id)
+    if (params.task_number != null) query.set('task_number', String(params.task_number))
+    if (params.subject) query.set('subject', params.subject)
+    if (params.only_pending != null) query.set('only_pending', String(params.only_pending))
+    const qs = query.toString()
+    return qs ? `?${qs}` : ''
+  }
+
+  return {
+    /** Очередь сдач с непроверенной Частью 2. */
+    queue: (params: ReviewQueueParams = {}) =>
+      request<ReviewQueueResponse>(`/api/v1/reviews/queue${queueQuery(params)}`),
+
+    /** Состояние экрана проверки: условие, ответ ученика, рубрика, черновик. */
+    get: (answerId: string) => request<ReviewDetail>(`/api/v1/reviews/${answerId}`),
+
+    /** Сохранить черновик проверки (баллы по критериям и журнал замечаний целиком). */
+    saveDraft: (answerId: string, body: ReviewSavePayload) =>
+      request<ReviewResult>(`/api/v1/reviews/${answerId}`, { method: 'PUT', body }),
+
+    /** Завершить проверку и зафиксировать баллы в ответе ученика. */
+    complete: (answerId: string, body: ReviewSavePayload) =>
+      request<ReviewResult>(`/api/v1/reviews/${answerId}/complete`, { method: 'POST', body }),
+
+    /** Открыть завершённую проверку заново. */
+    reopen: (answerId: string) =>
+      request<ReviewResult>(`/api/v1/reviews/${answerId}/reopen`, { method: 'POST' }),
+
+    /** Добавить замечание в журнал. */
+    addAnnotation: (answerId: string, body: ReviewAnnotationPayload) =>
+      request<ReviewAnnotation>(`/api/v1/reviews/${answerId}/annotations`, {
+        method: 'POST',
+        body
+      }),
+
+    /** Изменить замечание до завершения проверки. */
+    updateAnnotation: (answerId: string, annotationId: string, body: ReviewAnnotationPayload) =>
+      request<ReviewAnnotation>(`/api/v1/reviews/${answerId}/annotations/${annotationId}`, {
+        method: 'PATCH',
+        body
+      }),
+
+    /** Удалить замечание до завершения проверки. */
+    deleteAnnotation: (answerId: string, annotationId: string) =>
+      request<{ deleted: boolean }>(`/api/v1/reviews/${answerId}/annotations/${annotationId}`, {
+        method: 'DELETE'
+      })
+  }
+}

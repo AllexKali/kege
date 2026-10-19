@@ -41,9 +41,14 @@ export function useAttemptsApi() {
     /** Подробный разбор попытки (правильные ответы — если разрешено). */
     detail: (attemptId: string) => request<AttemptDetail>(`/api/v1/attempts/${attemptId}`),
 
-    /** Черновик: сохранить ответы без проверки (режим «Проверочная»). */
+    /**
+     * Черновик: сохранить ответы без проверки (режим «Проверочная»).
+     *
+     * Для завершённой попытки с `allow_resubmit_part2` тот же вызов дописывает
+     * ответы Части 2 и возвращает `resubmitted: true` (ТЗ, раздел 11).
+     */
     saveDraft: (attemptId: string, answers: AttemptSubmitItem[]) =>
-      request<{ saved: number }>(`/api/v1/attempts/${attemptId}/answers`, {
+      request<{ saved: number, resubmitted?: boolean }>(`/api/v1/attempts/${attemptId}/answers`, {
         method: 'PUT',
         body: { answers }
       })

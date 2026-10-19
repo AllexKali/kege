@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { VariantResponse, VariantScope } from '~/types/api'
+import type { Subject, VariantResponse, VariantScope } from '~/types/api'
 import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Варианты (КИМ)', roles: ['teacher', 'admin'] })
 
 const api = useVariantsApi()
+const constructorApi = useConstructorApi()
+const subjectsApi = useSubjectsApi()
 const router = useRouter()
 const toast = useToast()
 const { user, isAdmin } = useAuth()
@@ -16,13 +18,17 @@ const activeScope = ref<VariantScope>('shared')
 const loading = ref(false)
 const errorMessage = ref('')
 const search = ref('')
+const subjects = ref<Subject[]>([])
+const subjectFilter = ref<string>('all')
 
 const importOpen = ref(false)
 const jsonImportOpen = ref(false)
+const createOpen = ref(false)
 const confirmOpen = ref(false)
 const forceMode = ref(false)
 const conflictMessage = ref('')
 const deleting = ref(false)
+const duplicating = ref(false)
 const selected = ref<VariantResponse | null>(null)
 
 const renameOpen = ref(false)
@@ -36,6 +42,7 @@ const assignVariantId = ref<number | null>(null)
 const columns: TableColumn<VariantResponse>[] = [
   { accessorKey: 'external_kim', header: sortableHeader('КИМ'), enableSorting: true },
   { accessorKey: 'title', header: sortableHeader('Название'), enableSorting: true },
+  { id: 'subject', header: 'Предмет' },
   { id: 'tasks', header: sortableHeader('Заданий'), enableSorting: true, accessorFn: row => row.tasks_count },
   { id: 'author', header: sortableHeader('Автор'), enableSorting: true, accessorFn: row => row.author_username ?? '—' },
   { accessorKey: 'created_at', header: sortableHeader('Импортирован'), enableSorting: true },
@@ -54,6 +61,11 @@ const tabItems = computed(() => [
 const items = computed(() =>
   activeScope.value === 'shared' ? sharedItems.value : personalItems.value
 )
+
+const subjectOptions = computed(() => [
+  { label: 'Все предметы', value: 'all' },
+  ...subjects.value.map(subject => ({ label: subject.name, value: subject.code }))
+])
 
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -101,9 +113,10 @@ async function load() {
   loading.value = true
   errorMessage.value = ''
   try {
+    const subject = subjectFilter.value === 'all' ? undefined : subjectFilter.value
     const [shared, personal] = await Promise.all([
-      api.list('shared'),
-      api.list('personal')
+      api.list('shared', subject),
+      api.list('personal', subject)
     ])
     sharedItems.value = shared
     personalItems.value = personal
@@ -114,7 +127,21 @@ async function load() {
   }
 }
 
-onMounted(load)
+/** Справочник предметов для фильтра (не критичен для страницы). */
+async function loadSubjects() {
+  try {
+    subjects.value = await subjectsApi.list()
+  } catch {
+    subjects.value = []
+  }
+}
+
+onMounted(() => {
+  load()
+  loadSubjects()
+})
+
+watch(subjectFilter, load)
 
 function onImported() {
   load()
@@ -122,6 +149,11 @@ function onImported() {
 
 function openVariant(variant: VariantResponse) {
   router.push(`/dashboard/variants/${variant.id}`)
+}
+
+/** После создания пустого варианта сразу переходим к наполнению заданиями. */
+function onVariantCreated(variantId: number) {
+  router.push(`/dashboard/variants/${variantId}`)
 }
 
 function askDelete(variant: VariantResponse) {
@@ -140,6 +172,28 @@ function openRename(variant: VariantResponse) {
 function openAssign(variant: VariantResponse) {
   assignVariantId.value = variant.id
   assignOpen.value = true
+}
+
+/** Дублировать вариант вместе с заданиями (ТЗ, раздел 8). */
+async function duplicateVariant(variant: VariantResponse) {
+  duplicating.value = true
+  try {
+    const copy = await constructorApi.duplicateVariant(variant.id)
+    toast.add({
+      title: 'Вариант продублирован',
+      description: copy.title,
+      color: 'success'
+    })
+    await load()
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось продублировать вариант',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    duplicating.value = false
+  }
 }
 
 async function confirmRename() {
@@ -234,6 +288,12 @@ function menuItems(variant: VariantResponse): DropdownMenuItem[][] {
       label: 'Назначить',
       icon: 'i-lucide-send',
       onSelect: () => openAssign(variant)
+    },
+    {
+      label: 'Дублировать',
+      icon: 'i-lucide-copy',
+      disabled: duplicating.value,
+      onSelect: () => duplicateVariant(variant)
     }
   ]
 
@@ -282,11 +342,17 @@ function formatDate(value?: string | null): string {
           Варианты (КИМ)
         </h1>
         <p class="text-sm text-muted">
-          Импортируйте варианты с kompege.ru по номеру и назначайте их группам и ученикам.
+          Импортируйте варианты с kompege.ru, создавайте их в конструкторе и назначайте группам и ученикам.
         </p>
       </div>
 
       <div class="flex items-center gap-2">
+        <UButton
+          label="Создать вариант"
+          icon="i-lucide-plus"
+          color="primary"
+          @click="createOpen = true"
+        />
         <UButton
           label="Импорт из JSON"
           icon="i-lucide-file-json"
@@ -297,7 +363,8 @@ function formatDate(value?: string | null): string {
         <UButton
           label="Импортировать вариант"
           icon="i-lucide-download"
-          color="primary"
+          color="neutral"
+          variant="ghost"
           @click="importOpen = true"
         />
       </div>
@@ -329,13 +396,22 @@ function formatDate(value?: string | null): string {
             color="neutral"
             variant="subtle"
           />
-          <UInput
-            v-model="search"
-            placeholder="Поиск по названию или номеру КИМ"
-            icon="i-lucide-search"
-            aria-label="Поиск по названию или номеру КИМ"
-            class="w-full sm:w-72"
-          />
+          <div class="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <USelect
+              v-model="subjectFilter"
+              :items="subjectOptions"
+              icon="i-lucide-book-marked"
+              aria-label="Фильтр по предмету"
+              class="w-full sm:w-52"
+            />
+            <UInput
+              v-model="search"
+              placeholder="Поиск по названию или номеру КИМ"
+              icon="i-lucide-search"
+              aria-label="Поиск по названию или номеру КИМ"
+              class="w-full sm:w-72"
+            />
+          </div>
         </div>
       </template>
 
@@ -393,6 +469,19 @@ function formatDate(value?: string | null): string {
           >
             {{ row.original.title }}
           </button>
+        </template>
+
+        <template #subject-cell="{ row }">
+          <UBadge
+            v-if="row.original.subject"
+            :label="subjectName(row.original.subject, subjects)"
+            color="neutral"
+            variant="subtle"
+          />
+          <span
+            v-else
+            class="text-sm text-muted"
+          >—</span>
         </template>
 
         <template #tasks-cell="{ row }">
@@ -453,6 +542,11 @@ function formatDate(value?: string | null): string {
     <VariantJsonImportModal
       v-model:open="jsonImportOpen"
       @imported="onImported"
+    />
+
+    <VariantCreateModal
+      v-model:open="createOpen"
+      @created="onVariantCreated"
     />
 
     <AssignmentModal

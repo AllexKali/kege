@@ -1,0 +1,751 @@
+"""Ручная проверка Части 2: очередь, экран проверки и журнал замечаний.
+
+ТЗ, разделы 10 и 14:
+
+* ``GET  /api/v1/reviews/queue`` — очередь сдач с непроверенной Частью 2
+  (фильтры по группе, назначению, ученику, номеру задания, предмету);
+* ``GET  /api/v1/reviews/{answer_id}`` — состояние экрана проверки
+  (условие, ответ ученика, рубрика, текущий черновик);
+* ``PUT  /api/v1/reviews/{answer_id}`` — сохранить черновик;
+* ``POST /api/v1/reviews/{answer_id}/complete`` — завершить проверку;
+* ``POST /api/v1/reviews/{answer_id}/reopen`` — открыть завершённую проверку заново;
+* ``POST/PATCH/DELETE /api/v1/reviews/{answer_id}/annotations`` — журнал замечаний.
+
+Доступ: администратор — любая работа; учитель — ответы своих учеников по
+предметам, к которым у него есть доступ (``can_access_student`` + ``has_subject``).
+Ученик проверять не может (результаты видит через разбор попытки).
+"""
+import uuid
+from datetime import datetime
+from typing import Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import delete, func, or_
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.future import select
+from sqlalchemy.orm import selectinload
+
+from app.api.access import can_access_student, has_subject, is_admin, teacher_subject_codes
+from app.api.attempts import _stimulus_view, _task_max_points
+from app.api.deps import require_role
+from app.api.rubrics import _load_rubric, _rubric_response
+from app.core.business_log import log_event
+from app.core.database import get_db
+from app.core.grading import STATUS_CORRECT, STATUS_INCORRECT, STATUS_PARTIAL, STATUS_PENDING_REVIEW
+from app.models.models import (
+    Assignment,
+    Group,
+    Review,
+    ReviewAnnotation,
+    ReviewCriterionScore,
+    StudentAnswer,
+    Task,
+    TestAttempt,
+    TestTemplate,
+    TestTemplateTask,
+    User,
+    group_students,
+)
+from app.schemas.review import (
+    AnnotationIn,
+    AnnotationOut,
+    CriterionScoreOut,
+    ReviewAnswerInfo,
+    ReviewDetailResponse,
+    ReviewOut,
+    ReviewQueueItem,
+    ReviewQueueResponse,
+    ReviewSaveIn,
+    ReviewTaskInfo,
+)
+
+router = APIRouter(prefix="/api/v1/reviews", tags=["Reviews"])
+
+_STATUS_DRAFT = "draft"
+_STATUS_DONE = "done"
+
+
+# --- доступ и загрузка -------------------------------------------------------
+
+def _is_staff(user: User) -> bool:
+    names = {role.name for role in user.roles}
+    return "teacher" in names or "admin" in names
+
+
+async def _load_answer(session: AsyncSession, answer_id: uuid.UUID) -> StudentAnswer:
+    answer = (
+        await session.execute(select(StudentAnswer).where(StudentAnswer.id == answer_id))
+    ).scalar_one_or_none()
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Ответ не найден")
+    return answer
+
+
+async def _assert_reviewer(session: AsyncSession, user: User, answer: StudentAnswer) -> None:
+    """Проверяет право преподавателя проверять этот ответ (ТЗ, раздел 14)."""
+    if not _is_staff(user):
+        raise HTTPException(status_code=403, detail="Проверять может только преподаватель")
+    if is_admin(user):
+        return
+
+    task = (await session.execute(select(Task).where(Task.id == answer.task_id))).scalar_one_or_none()
+    attempt = (
+        await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
+    ).scalar_one_or_none()
+    if task is None or attempt is None:
+        raise HTTPException(status_code=404, detail="Ответ не найден")
+
+    if not await has_subject(session, user, task.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету задания")
+    if not await can_access_student(session, user, attempt.student_id):
+        raise HTTPException(status_code=403, detail="Нет доступа к этому ученику")
+
+
+# --- сериализация ------------------------------------------------------------
+
+async def _review_for_answer(session: AsyncSession, answer_id: uuid.UUID) -> Optional[Review]:
+    """Проверка ответа вместе с баллами и журналом (перечитывает из БД)."""
+    return (
+        await session.execute(
+            select(Review)
+            .options(
+                selectinload(Review.criterion_scores),
+                selectinload(Review.annotations),
+            )
+            .where(Review.student_answer_id == answer_id)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+
+
+def _review_out(review: Optional[Review]) -> Optional[ReviewOut]:
+    if review is None:
+        return None
+    scores = sorted(
+        review.criterion_scores,
+        key=lambda s: ((s.criterion_code or ""), (s.criterion_title or "")),
+    )
+    annotations = sorted(review.annotations, key=lambda a: (a.created_at, str(a.id)))
+    return ReviewOut(
+        id=review.id,
+        status=review.status,
+        total_score=review.total_score,
+        comment=review.comment,
+        reviewer_id=review.reviewer_id,
+        completed_at=review.completed_at,
+        reopen_count=review.reopen_count,
+        criterion_scores=[
+            CriterionScoreOut(
+                id=s.id,
+                criterion_id=s.criterion_id,
+                criterion_code=s.criterion_code,
+                criterion_title=s.criterion_title,
+                max_points=s.max_points,
+                points=s.points,
+                checked_elements=[int(x) for x in (s.checked_elements or [])],
+            )
+            for s in scores
+        ],
+        annotations=[AnnotationOut.model_validate(a) for a in annotations],
+    )
+
+
+def _validate_annotation(item: AnnotationIn) -> None:
+    if item.criterion_id is None:
+        raise HTTPException(status_code=422, detail="У замечания должен быть указан критерий")
+    if item.start is not None and item.end is not None and item.end < item.start:
+        raise HTTPException(status_code=422, detail="Конец фрагмента раньше начала")
+
+
+async def _apply_review_state(
+    session: AsyncSession, review: Review, data: ReviewSaveIn
+) -> float:
+    """Баллы критериев и журнал замечаний: полная замена переданными значениями.
+
+    Возвращает итоговый балл (сумму баллов по критериям). Сумму считаем по
+    переданным значениям/свежему запросу, а не по загруженной коллекции
+    ``review.criterion_scores``: после массового ``delete()`` она устаревает.
+    """
+    if data.criterion_scores:
+        await session.execute(
+            delete(ReviewCriterionScore).where(ReviewCriterionScore.review_id == review.id)
+        )
+        await session.flush()
+        for score in data.criterion_scores:
+            if score.max_points and score.points > score.max_points + 1e-9:
+                raise HTTPException(
+                    status_code=422,
+                    detail=(
+                        f"Баллы критерия «{score.criterion_title or score.criterion_code or ''}» "
+                        f"({score.points:g}) превышают максимум {score.max_points:g}"
+                    ),
+                )
+            session.add(
+                ReviewCriterionScore(
+                    review_id=review.id,
+                    criterion_id=score.criterion_id,
+                    criterion_code=score.criterion_code,
+                    criterion_title=score.criterion_title,
+                    max_points=score.max_points,
+                    points=score.points,
+                    checked_elements=[int(x) for x in score.checked_elements] or None,
+                )
+            )
+        await session.flush()
+        total = float(sum(score.points for score in data.criterion_scores))
+    else:
+        # Пустой список баллов не трогает уже выставленное (важно для complete).
+        total = float(
+            (
+                await session.execute(
+                    select(func.coalesce(func.sum(ReviewCriterionScore.points), 0.0)).where(
+                        ReviewCriterionScore.review_id == review.id
+                    )
+                )
+            ).scalar_one()
+        )
+
+    review.comment = data.comment
+    await session.flush()
+
+    if data.annotations is not None:
+        await session.execute(
+            delete(ReviewAnnotation).where(ReviewAnnotation.review_id == review.id)
+        )
+        await session.flush()
+        for item in data.annotations:
+            _validate_annotation(item)
+            session.add(
+                ReviewAnnotation(
+                    review_id=review.id,
+                    criterion_id=item.criterion_id,
+                    criterion_title=item.criterion_title,
+                    element_index=item.element_index,
+                    element_label=item.element_label,
+                    points_delta=item.points_delta,
+                    reason=item.reason,
+                    field=item.field,
+                    start=item.start,
+                    end=item.end,
+                    quote=item.quote,
+                )
+            )
+        await session.flush()
+
+    return total
+
+
+async def _touch_attempt_score(session: AsyncSession, attempt_id: uuid.UUID) -> None:
+    await session.flush()
+    attempt = (
+        await session.execute(select(TestAttempt).where(TestAttempt.id == attempt_id))
+    ).scalar_one()
+    total = (
+        await session.execute(
+            select(func.coalesce(func.sum(StudentAnswer.points), 0.0)).where(
+                StudentAnswer.attempt_id == attempt_id
+            )
+        )
+    ).scalar_one()
+    attempt.score = float(total)
+
+
+def _apply_review_result(answer: StudentAnswer, task: Task, total: float) -> None:
+    """Переносит итог проверки в строку ответа: статус, баллы, верность."""
+    max_points = _task_max_points(task)
+    answer.points = total
+    if total <= 1e-9:
+        answer.status = STATUS_INCORRECT
+        answer.is_correct = False
+    elif total >= max_points - 1e-9:
+        answer.status = STATUS_CORRECT
+        answer.is_correct = True
+    else:
+        answer.status = STATUS_PARTIAL
+        answer.is_correct = False
+    answer.answered_at = datetime.utcnow()
+
+
+# ------------------------------------------------------------------ очередь ---
+
+def _accessible_students_subquery(user: User):
+    """Подзапрос: id учеников, доступных учителю (созданные или из его групп)."""
+    created = select(User.id).where(User.created_by_id == user.id)
+    in_groups = (
+        select(group_students.c.student_id)
+        .join(Group, Group.id == group_students.c.group_id)
+        .where(Group.teacher_id == user.id)
+    )
+    return created.union(in_groups)
+
+
+@router.get("/queue", response_model=ReviewQueueResponse)
+async def review_queue(
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+    group_id: Optional[int] = Query(None, description="Фильтр по группе"),
+    assignment_id: Optional[int] = Query(None, description="Фильтр по назначению"),
+    student_id: Optional[uuid.UUID] = Query(None, description="Фильтр по ученику"),
+    task_number: Optional[int] = Query(None, description="Фильтр по номеру задания"),
+    subject: Optional[str] = Query(None, description="Фильтр по предмету"),
+    only_pending: bool = Query(True, description="Только непроверенные работы"),
+    limit: int = Query(500, ge=1, le=2000),
+):
+    """Очередь сдач с непроверенной Частью 2 (ТЗ, раздел 10.1)."""
+    if not _is_staff(current_user):
+        raise HTTPException(status_code=403, detail="Очередь проверки доступна преподавателю")
+
+    stmt = (
+        select(
+            StudentAnswer,
+            TestAttempt,
+            Task,
+            Assignment,
+            User.username,
+            Group.name,
+            TestTemplateTask.order,
+        )
+        .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
+        .join(Task, Task.id == StudentAnswer.task_id)
+        .join(
+            TestTemplateTask,
+            (TestTemplateTask.test_template_id == TestAttempt.test_template_id)
+            & (TestTemplateTask.task_id == Task.id),
+        )
+        .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
+        .outerjoin(Group, Group.id == Assignment.group_id)
+        .join(User, User.id == TestAttempt.student_id)
+        .where(TestAttempt.finished_at.isnot(None))
+        .where(or_(Task.part == 2, Task.answer_type == "extended"))
+        .order_by(TestAttempt.finished_at.asc(), TestTemplateTask.order.asc())
+    )
+
+    if not is_admin(current_user):
+        codes = await teacher_subject_codes(session, current_user)
+        if not codes:
+            return ReviewQueueResponse(total=0, pending=0, reviewed=0, items=[])
+        stmt = stmt.where(
+            TestAttempt.student_id.in_(_accessible_students_subquery(current_user)),
+            Task.subject.in_(codes),
+        )
+
+    if group_id is not None:
+        stmt = stmt.where(Assignment.group_id == group_id)
+    if assignment_id is not None:
+        stmt = stmt.where(TestAttempt.assignment_id == assignment_id)
+    if student_id is not None:
+        stmt = stmt.where(TestAttempt.student_id == student_id)
+    if task_number is not None:
+        stmt = stmt.where(Task.number == task_number)
+    if subject is not None:
+        stmt = stmt.where(Task.subject == subject)
+
+    rows = (await session.execute(stmt.limit(limit))).all()
+    answer_ids = [answer.id for answer, *_ in rows]
+
+    review_map: dict[uuid.UUID, str] = {}
+    if answer_ids:
+        review_rows = await session.execute(
+            select(Review.student_answer_id, Review.status).where(
+                Review.student_answer_id.in_(answer_ids)
+            )
+        )
+        review_map = {aid: st for aid, st in review_rows.all()}
+
+    template_ids = {attempt.test_template_id for _, attempt, *_ in rows}
+    titles: dict[int, str] = {}
+    if template_ids:
+        title_rows = await session.execute(
+            select(TestTemplate.id, TestTemplate.title).where(TestTemplate.id.in_(template_ids))
+        )
+        titles = {tid: title for tid, title in title_rows.all()}
+
+    items: list[ReviewQueueItem] = []
+    pending = 0
+    for answer, attempt, task, assignment, username, group_name, order in rows:
+        is_pending = answer.status == STATUS_PENDING_REVIEW
+        if is_pending:
+            pending += 1
+        if only_pending and not is_pending:
+            continue
+
+        items.append(
+            ReviewQueueItem(
+                answer_id=answer.id,
+                attempt_id=attempt.id,
+                assignment_id=attempt.assignment_id,
+                test_template_id=attempt.test_template_id,
+                variant_title=titles.get(attempt.test_template_id),
+                student_id=attempt.student_id,
+                student_username=username,
+                group_id=assignment.group_id if assignment else None,
+                group_name=group_name,
+                task_id=task.id,
+                task_number=task.number,
+                order=order,
+                part=task.part,
+                subject=task.subject,
+                max_score=_task_max_points(task),
+                answered_at=answer.answered_at,
+                submitted_at=attempt.finished_at,
+                review_status=review_map.get(answer.id, "none"),
+            )
+        )
+
+    total = len(rows)
+    return ReviewQueueResponse(total=total, pending=pending, reviewed=total - pending, items=items)
+
+
+# ------------------------------------------------------------- экран проверки ---
+
+@router.get("/{answer_id}", response_model=ReviewDetailResponse)
+async def get_review_screen(
+    answer_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Состояние экрана проверки ответа (ТЗ, раздел 10.2)."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+
+    attempt = (
+        await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
+    ).scalar_one()
+    task = (await session.execute(select(Task).where(Task.id == answer.task_id))).scalar_one()
+
+    order = (
+        await session.execute(
+            select(TestTemplateTask.order).where(
+                TestTemplateTask.test_template_id == attempt.test_template_id,
+                TestTemplateTask.task_id == task.id,
+            )
+        )
+    ).scalar_one_or_none() or 0
+
+    await session.refresh(task, ["files", "stimulus"])
+    task_files = [
+        {"id": str(f.id), "name": f.name, "relative_url": f.relative_url} for f in task.files
+    ]
+
+    template = (
+        await session.execute(
+            select(TestTemplate).where(TestTemplate.id == attempt.test_template_id)
+        )
+    ).scalar_one_or_none()
+    student = (
+        await session.execute(select(User).where(User.id == attempt.student_id))
+    ).scalar_one_or_none()
+    assignment = None
+    if attempt.assignment_id is not None:
+        assignment = (
+            await session.execute(select(Assignment).where(Assignment.id == attempt.assignment_id))
+        ).scalar_one_or_none()
+
+    rubric = await _load_rubric(session, task.id)
+    review = await _review_for_answer(session, answer.id)
+
+    return ReviewDetailResponse(
+        answer_id=answer.id,
+        attempt_id=attempt.id,
+        assignment_id=attempt.assignment_id,
+        test_template_id=attempt.test_template_id,
+        variant_title=template.title if template else None,
+        student_id=attempt.student_id,
+        student_username=student.username if student else None,
+        show_review=assignment.show_review if assignment else True,
+        task=ReviewTaskInfo(
+            task_id=task.id,
+            order=order,
+            number=task.number,
+            part=task.part,
+            exam_number=task.exam_number,
+            answer_type=task.answer_type,
+            answer_spec=task.answer_spec,
+            text=task.text,
+            stimulus=_stimulus_view(task),
+            files=task_files,
+            max_score=_task_max_points(task),
+        ),
+        answer=ReviewAnswerInfo(
+            payload=answer.payload,
+            user_answer=answer.user_answer,
+            answered_at=answer.answered_at,
+        ),
+        rubric=_rubric_response(rubric, task),
+        review=_review_out(review),
+    )
+
+
+# ----------------------------------------------------------- сохранение/итог ---
+
+async def _get_or_create_draft(session: AsyncSession, answer: StudentAnswer, user: User) -> tuple[Review, bool]:
+    """Возвращает черновик проверки, создавая его при необходимости."""
+    review = await _review_for_answer(session, answer.id)
+    if review is None:
+        review = Review(
+            student_answer_id=answer.id, reviewer_id=user.id, status=_STATUS_DRAFT
+        )
+        session.add(review)
+        await session.flush()
+        return review, True
+    if review.status == _STATUS_DONE:
+        raise HTTPException(
+            status_code=409,
+            detail="Проверка уже завершена — откройте её заново, чтобы изменить",
+        )
+    return review, False
+
+
+@router.put("/{answer_id}", response_model=ReviewOut)
+async def save_review_draft(
+    answer_id: uuid.UUID,
+    data: ReviewSaveIn,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Сохранить черновик проверки: баллы по критериям и журнал замечаний целиком."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+
+    review, created = await _get_or_create_draft(session, answer, current_user)
+    review.total_score = await _apply_review_state(session, review, data)
+    await session.commit()
+    review = await _review_for_answer(session, answer.id)
+
+    if created:
+        log_event(
+            "review_started",
+            "проверка ответа начата",
+            answer_id=str(answer.id),
+            attempt_id=str(answer.attempt_id),
+            user_id=str(current_user.id),
+        )
+    return _review_out(review)
+
+
+@router.post("/{answer_id}/complete", response_model=ReviewOut)
+async def complete_review(
+    answer_id: uuid.UUID,
+    data: ReviewSaveIn,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Завершить проверку: зафиксировать журнал и выставить итог ответу (ТЗ, 10.2)."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+
+    attempt = (
+        await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
+    ).scalar_one()
+    task = (await session.execute(select(Task).where(Task.id == answer.task_id))).scalar_one()
+
+    review, _ = await _get_or_create_draft(session, answer, current_user)
+    total = await _apply_review_state(session, review, data)
+
+    review.total_score = total
+    review.status = _STATUS_DONE
+    review.completed_at = datetime.utcnow()
+    review.reviewer_id = current_user.id
+
+    _apply_review_result(answer, task, total)
+    await _touch_attempt_score(session, attempt.id)
+    await session.commit()
+    review = await _review_for_answer(session, answer.id)
+
+    log_event(
+        "review_completed",
+        "проверка ответа завершена",
+        answer_id=str(answer.id),
+        attempt_id=str(attempt.id),
+        student_id=str(attempt.student_id),
+        subject=task.subject,
+        exam_number=task.exam_number,
+        score=total,
+        max_score=_task_max_points(task),
+        annotations=len(data.annotations),
+        user_id=str(current_user.id),
+    )
+    return _review_out(review)
+
+
+@router.post("/{answer_id}/reopen", response_model=ReviewOut)
+async def reopen_review(
+    answer_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Открыть завершённую проверку заново (ТЗ, раздел 10.3)."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+
+    review = await _review_for_answer(session, answer.id)
+    if review is None or review.status != _STATUS_DONE:
+        raise HTTPException(status_code=400, detail="Эта проверка не завершена")
+
+    attempt = (
+        await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
+    ).scalar_one()
+
+    review.status = _STATUS_DRAFT
+    review.completed_at = None
+    review.reopen_count += 1
+    review.last_reopened_at = datetime.utcnow()
+
+    # Ответ снова ждёт ручной проверки — баллы снимаются до повторного завершения.
+    answer.status = STATUS_PENDING_REVIEW
+    answer.is_correct = False
+    answer.points = 0.0
+    await _touch_attempt_score(session, attempt.id)
+    await session.commit()
+    review = await _review_for_answer(session, answer.id)
+
+    log_event(
+        "review_reopened",
+        "проверка ответа открыта заново",
+        answer_id=str(answer.id),
+        attempt_id=str(attempt.id),
+        student_id=str(attempt.student_id),
+        reopen_count=review.reopen_count,
+        user_id=str(current_user.id),
+    )
+    return _review_out(review)
+
+
+# --------------------------------------------------------------- замечания ---
+
+async def _draft_review_for_annotation(session: AsyncSession, answer: StudentAnswer, user: User) -> Review:
+    review = await _review_for_answer(session, answer.id)
+    if review is None:
+        review = Review(student_answer_id=answer.id, reviewer_id=user.id, status=_STATUS_DRAFT)
+        session.add(review)
+        await session.flush()
+        return review
+    if review.status == _STATUS_DONE:
+        raise HTTPException(
+            status_code=409, detail="Журнал завершённой проверки изменить нельзя"
+        )
+    return review
+
+
+def _annotation_from(data: AnnotationIn, review_id: uuid.UUID) -> ReviewAnnotation:
+    return ReviewAnnotation(
+        review_id=review_id,
+        criterion_id=data.criterion_id,
+        criterion_title=data.criterion_title,
+        element_index=data.element_index,
+        element_label=data.element_label,
+        points_delta=data.points_delta,
+        reason=data.reason,
+        field=data.field,
+        start=data.start,
+        end=data.end,
+        quote=data.quote,
+    )
+
+
+@router.post(
+    "/{answer_id}/annotations",
+    response_model=AnnotationOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_annotation(
+    answer_id: uuid.UUID,
+    data: AnnotationIn,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Добавить замечание в журнал (кнопка «Снять балл»)."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+
+    review = await _draft_review_for_annotation(session, answer, current_user)
+    _validate_annotation(data)
+    annotation = _annotation_from(data, review.id)
+    session.add(annotation)
+    await session.commit()
+    await session.refresh(annotation)
+
+    log_event(
+        "annotation_added",
+        "добавлено замечание к ответу",
+        answer_id=str(answer.id),
+        criterion_id=str(data.criterion_id) if data.criterion_id else None,
+        points_delta=data.points_delta,
+        field=data.field,
+        user_id=str(current_user.id),
+    )
+    return AnnotationOut.model_validate(annotation)
+
+
+@router.patch("/{answer_id}/annotations/{annotation_id}", response_model=AnnotationOut)
+async def update_annotation(
+    answer_id: uuid.UUID,
+    annotation_id: uuid.UUID,
+    data: AnnotationIn,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Изменить замечание до завершения проверки."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+
+    review = await _review_for_answer(session, answer.id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="Замечание не найдено")
+    if review.status == _STATUS_DONE:
+        raise HTTPException(status_code=409, detail="Журнал завершённой проверки изменить нельзя")
+
+    annotation = (
+        await session.execute(
+            select(ReviewAnnotation).where(
+                ReviewAnnotation.id == annotation_id,
+                ReviewAnnotation.review_id == review.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if annotation is None:
+        raise HTTPException(status_code=404, detail="Замечание не найдено")
+
+    _validate_annotation(data)
+    annotation.criterion_id = data.criterion_id
+    annotation.criterion_title = data.criterion_title
+    annotation.element_index = data.element_index
+    annotation.element_label = data.element_label
+    annotation.points_delta = data.points_delta
+    annotation.reason = data.reason
+    annotation.field = data.field
+    annotation.start = data.start
+    annotation.end = data.end
+    annotation.quote = data.quote
+    await session.commit()
+    await session.refresh(annotation)
+    return AnnotationOut.model_validate(annotation)
+
+
+@router.delete("/{answer_id}/annotations/{annotation_id}")
+async def delete_annotation(
+    answer_id: uuid.UUID,
+    annotation_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Удалить замечание до завершения проверки."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+
+    review = await _review_for_answer(session, answer.id)
+    if review is None:
+        raise HTTPException(status_code=404, detail="Замечание не найдено")
+    if review.status == _STATUS_DONE:
+        raise HTTPException(status_code=409, detail="Журнал завершённой проверки изменить нельзя")
+
+    result = await session.execute(
+        delete(ReviewAnnotation).where(
+            ReviewAnnotation.id == annotation_id,
+            ReviewAnnotation.review_id == review.id,
+        )
+    )
+    if result.rowcount == 0:
+        raise HTTPException(status_code=404, detail="Замечание не найдено")
+    await session.commit()
+    return {"message": "Замечание удалено", "deleted": True, "annotation_id": str(annotation_id)}

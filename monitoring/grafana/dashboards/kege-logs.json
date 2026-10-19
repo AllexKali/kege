@@ -246,7 +246,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"login_success|attempt_started|attempt_resumed|answer_checked|attempt_submitted\" [$__auto]))",
+          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"login_success|attempt_started|attempt_resumed|answer_checked|attempt_submitted|rubric_saved\" [$__auto]))",
           "legendFormat": "{{event}}",
           "queryType": "range",
           "refId": "A"
@@ -393,7 +393,7 @@
         "type": "loki",
         "uid": "loki"
       },
-      "description": "Конструктор вариантов и предметы (Этапы 1–2): создание вариантов и заданий, JSON-импорт, общие условия, смена предметов учителя.",
+      "description": "Конструктор вариантов и предметы (Этапы 1–2, 5): создание вариантов и заданий, JSON-импорт, общие условия, смена предметов учителя, обновление шкалы перевода.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -436,7 +436,7 @@
             "uid": "loki"
           },
           "editorMode": "code",
-          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"variant_created|task_created|variant_imported_json|variant_import_failed|stimulus_created|stimulus_deleted|teacher_subjects_changed\" [$__auto]))",
+          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"variant_created|task_created|variant_imported_json|variant_import_failed|variant_duplicated|task_duplicated|stimulus_created|stimulus_deleted|teacher_subjects_changed|rubric_saved|score_scale_updated\" [$__auto]))",
           "legendFormat": "{{event}}",
           "queryType": "range",
           "refId": "A"
@@ -481,6 +481,129 @@
         }
       ],
       "title": "Медиа и условия",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 24,
+        "x": 0,
+        "y": 78
+      },
+      "id": 11,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "{service=\"backend\"} | json | event=\"rubric_saved\"",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Рубрики Части 2",
+      "type": "logs"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "description": "Ручная проверка Части 2: старт, завершение, повторное открытие и добавление замечаний. У `review_completed` есть `score` и `max_score`.",
+      "gridPos": {
+        "h": 9,
+        "w": 12,
+        "x": 0,
+        "y": 88
+      },
+      "id": 12,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "sum by (event) (count_over_time({service=\"backend\"} | json | event=~\"review_started|review_completed|review_reopened|annotation_added\" [$__auto]))",
+          "legendFormat": "{{event}}",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Проверка Части 2",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "loki",
+        "uid": "loki"
+      },
+      "fieldConfig": {
+        "defaults": {},
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 10,
+        "w": 12,
+        "x": 12,
+        "y": 88
+      },
+      "id": 13,
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": false,
+        "showCommonLabels": false,
+        "showLabels": true,
+        "showTime": true,
+        "sortOrder": "Descending",
+        "wrapLogMessage": true
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "loki",
+            "uid": "loki"
+          },
+          "editorMode": "code",
+          "expr": "{service=\"backend\"} | json | event=~\"review_started|review_completed|review_reopened|annotation_added\"",
+          "queryType": "range",
+          "refId": "A"
+        }
+      ],
+      "title": "Журнал проверок Части 2",
       "type": "logs"
     }
   ],

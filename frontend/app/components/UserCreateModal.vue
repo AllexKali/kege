@@ -13,6 +13,7 @@ const role = ref<RoleName>('teacher')
 const mode = ref<'generate' | 'manual'>('generate')
 const password = ref('')
 const confirm = ref('')
+const subjects = ref<string[]>(['informatics'])
 const policy = ref<PasswordPolicy>({ length: 10, digits: true, lowercase: true, uppercase: true, symbols: false })
 
 const loading = ref(false)
@@ -36,6 +37,7 @@ watch(open, (value) => {
     mode.value = 'generate'
     password.value = ''
     confirm.value = ''
+    subjects.value = ['informatics']
     errorMessage.value = ''
   }
 })
@@ -65,7 +67,8 @@ async function save() {
       role: role.value,
       generate_password: mode.value === 'generate',
       password: mode.value === 'manual' ? password.value : undefined,
-      password_policy: mode.value === 'generate' ? { ...policy.value } : undefined
+      password_policy: mode.value === 'generate' ? { ...policy.value } : undefined,
+      subjects: role.value === 'teacher' ? subjects.value : undefined
     })
     emit('created', [{ username: created.username, password: created.password }])
     open.value = false
@@ -122,6 +125,14 @@ async function save() {
             icon="i-lucide-shield"
             class="w-full"
           />
+        </UFormField>
+
+        <UFormField
+          v-if="role === 'teacher'"
+          label="Предметы"
+          name="subjects"
+        >
+          <SubjectPicker v-model="subjects" />
         </UFormField>
 
         <div>

@@ -4,10 +4,12 @@ import type {
   AssignmentResponse,
   AttemptDetail,
   AttemptResult,
+  AttemptSubmitItem,
   AttemptSummary,
   AttemptTask,
   StartedAttempt
 } from '~/types/api'
+import type { ExtendedAnswer } from '~/utils/answerWidgets'
 
 definePageMeta({ title: 'Прохождение задания' })
 
@@ -28,6 +30,8 @@ const errorMessage = ref('')
 
 const attempt = ref<StartedAttempt | null>(null)
 const answers = ref<Record<string, string>>({})
+// Структурированные ответы Части 2 (подполя, план) — уходят в `payload`.
+const payloads = ref<Record<string, ExtendedAnswer>>({})
 const statuses = ref<Record<string, AnswerStatus>>({})
 const correctKeys = ref<Record<string, string>>({})
 const activeIndex = ref(0)
@@ -88,8 +92,32 @@ const activeWidgetType = computed(() => {
   const type = activeTask.value?.answer_type
   return type && WIDGET_TYPES.has(type) ? type : null
 })
+/** Развёрнутый ответ Части 2 (подполя, план) — рисуется отдельным виджетом. */
+const activeIsExtended = computed(() => activeTask.value?.answer_type === 'extended')
+
+/** Табличная форма ответа/ключа (информатика 25–27) в режиме просмотра. */
+const activeReviewTable = computed(() => {
+  const task = activeReview.value
+  if (!task) {
+    return null
+  }
+  const type = task.answer_type ?? 'text'
+  if (type !== 'text' && type !== 'table') {
+    return null
+  }
+  return answerTableConfig(task.number)
+})
+
+/** Есть ли по заданию содержательный ответ (текст или структура Части 2). */
+function hasAnswer(taskId: string): boolean {
+  if ((answers.value[taskId] ?? '').trim() !== '') {
+    return true
+  }
+  return !isExtendedAnswerEmpty(payloads.value[taskId])
+}
+
 const answeredCount = computed(
-  () => tasks.value.filter(task => (answers.value[task.task_id] ?? '').trim() !== '').length
+  () => tasks.value.filter(task => hasAnswer(task.task_id)).length
 )
 
 interface PaletteItem {
@@ -118,6 +146,7 @@ const palette = computed<PaletteItem[]>(() => {
         label: task.order,
         status: task.status,
         answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
+          || !isExtendedAnswerEmpty(task.payload)
       }))
     ]
   }
@@ -128,7 +157,7 @@ const palette = computed<PaletteItem[]>(() => {
       taskId: task.task_id,
       label: task.order,
       status: statuses.value[task.task_id] ?? null,
-      answered: (answers.value[task.task_id] ?? '').trim() !== ''
+      answered: hasAnswer(task.task_id)
     }))
   ]
 })
@@ -147,6 +176,8 @@ function statusMeta(status: AnswerStatus | null | undefined): StatusMeta {
       return { label: 'Частично верно', color: 'warning', icon: 'i-lucide-minus' }
     case 'incorrect':
       return { label: 'Неверно', color: 'error', icon: 'i-lucide-x' }
+    case 'pending_review':
+      return { label: 'На проверке', color: 'warning', icon: 'i-lucide-clock' }
     default:
       return { label: 'Нет ответа', color: 'neutral', icon: 'i-lucide-circle' }
   }
@@ -190,6 +221,7 @@ async function load() {
 function resetRun() {
   attempt.value = null
   answers.value = {}
+  payloads.value = {}
   statuses.value = {}
   correctKeys.value = {}
   activeIndex.value = 0
@@ -270,8 +302,25 @@ function setAnswer(taskId: string, value: string | number): void {
   answers.value[taskId] = String(value ?? '')
 }
 
+/** Обновляет структурированный ответ Части 2 и его текстовый предпросмотр. */
+function setExtended(taskId: string, value: ExtendedAnswer): void {
+  payloads.value[taskId] = value
+  answers.value[taskId] = extendedAnswerPreview(value)
+}
+
 function answerOf(taskId: string): string {
   return answers.value[taskId] ?? ''
+}
+
+/** Ответы к отправке/черновику: текст + структура Части 2 (если есть). */
+function attemptAnswerItems(): AttemptSubmitItem[] {
+  return tasks.value
+    .filter(task => hasAnswer(task.task_id))
+    .map(task => ({
+      task_id: task.task_id,
+      user_answer: answerOf(task.task_id),
+      payload: payloads.value[task.task_id] ?? undefined
+    }))
 }
 
 function selectTask(index: number): void {
@@ -325,15 +374,20 @@ async function start() {
     attempt.value = started
     const initial: Record<string, string> = {}
     const restored: Record<string, AnswerStatus> = {}
+    const restoredPayloads: Record<string, ExtendedAnswer> = {}
     for (const task of started.tasks) {
       // Возобновление: подставляем ранее сохранённые ответы.
       initial[task.task_id] = task.user_answer ?? ''
+      if (task.payload && typeof task.payload === 'object') {
+        restoredPayloads[task.task_id] = task.payload as ExtendedAnswer
+      }
       // Статусы проверки осмысленны только в тренажёре (там проверка по заданиям).
       if (isTrainer.value && task.status) {
         restored[task.task_id] = task.status
       }
     }
     answers.value = initial
+    payloads.value = restoredPayloads
     statuses.value = restored
     if (started.resumed) {
       toast.add({
@@ -361,9 +415,7 @@ async function saveDraft(): Promise<void> {
   if (!current || isTrainer.value || !isStudent.value || draftSaving) {
     return
   }
-  const payload = current.tasks
-    .filter(task => answerOf(task.task_id).trim() !== '')
-    .map(task => ({ task_id: task.task_id, user_answer: answerOf(task.task_id) }))
+  const payload = attemptAnswerItems()
   if (!payload.length) {
     return
   }
@@ -428,9 +480,7 @@ async function submit() {
   confirmSubmitOpen.value = false
   submitting.value = true
   try {
-    const payload = attempt.value.tasks
-      .filter(task => answerOf(task.task_id).trim() !== '')
-      .map(task => ({ task_id: task.task_id, user_answer: answerOf(task.task_id) }))
+    const payload = attemptAnswerItems()
     const res = await attemptsApi.submit(attempt.value.attempt_id, payload)
     result.value = res
     attempt.value = null
@@ -588,20 +638,18 @@ async function submit() {
             >
               {{ activeTask.stimulus.title }}
             </p>
-            <!-- eslint-disable vue/no-v-html -->
             <div
               class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg"
-              v-html="renderTaskHtml(activeTask.stimulus.content)"
-            />
-            <!-- eslint-enable vue/no-v-html -->
+            >
+              <TaskHtml :html="activeTask.stimulus.content" />
+            </div>
           </div>
 
-          <!-- eslint-disable vue/no-v-html -->
           <div
             class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-            v-html="renderTaskHtml(activeTask.text)"
-          />
-          <!-- eslint-enable vue/no-v-html -->
+          >
+            <TaskHtml :html="activeTask.text" />
+          </div>
 
           <div
             v-if="activeTask.files.length"
@@ -624,8 +672,16 @@ async function submit() {
           </div>
 
           <div class="flex flex-wrap items-end gap-3">
+            <AnswerExtended
+              v-if="activeIsExtended"
+              :key="activeTask.task_id"
+              class="w-full"
+              :spec="activeTask.answer_spec"
+              :model-value="payloads[activeTask.task_id] ?? null"
+              @update:model-value="setExtended(activeTask.task_id, $event)"
+            />
             <AnswerTable
-              v-if="activeAnswerTable"
+              v-else-if="activeAnswerTable"
               :key="activeTask.task_id"
               :model-value="answerOf(activeTask.task_id)"
               :rows="activeAnswerTable.rows"
@@ -651,7 +707,7 @@ async function submit() {
               @update:model-value="setAnswer(activeTask.task_id, $event)"
             />
             <UButton
-              v-if="isTrainer"
+              v-if="isTrainer && !activeIsExtended"
               label="Ответить"
               icon="i-lucide-check-check"
               color="primary"
@@ -661,14 +717,21 @@ async function submit() {
           </div>
 
           <p
-            v-if="activeAnswerTable"
+            v-if="activeIsExtended"
+            class="text-xs text-muted"
+          >
+            Развёрнутый ответ проверяет преподаватель по критериям. Черновик сохраняется автоматически.
+          </p>
+
+          <p
+            v-else-if="activeAnswerTable"
             class="text-xs text-muted"
           >
             Заполните таблицу. Ответ можно скопировать и вставить — значения разложатся по ячейкам.
           </p>
 
           <UAlert
-            v-if="isTrainer && statuses[activeTask.task_id]"
+            v-if="isTrainer && !activeIsExtended && statuses[activeTask.task_id]"
             :color="statusMeta(statuses[activeTask.task_id]).color"
             variant="subtle"
             :icon="statusMeta(statuses[activeTask.task_id]).icon"
@@ -733,6 +796,14 @@ async function submit() {
               </p>
               <p class="text-sm text-muted">
                 баллов
+              </p>
+            </div>
+            <div v-if="result.test_score != null">
+              <p class="text-3xl font-semibold text-primary">
+                {{ result.test_score }}
+              </p>
+              <p class="text-sm text-muted">
+                тестовый балл
               </p>
             </div>
             <div>
@@ -821,12 +892,12 @@ async function submit() {
               />
             </div>
 
-            <!-- eslint-disable vue/no-v-html -->
+            <!-- Содержимое санитайзится внутри TaskHtml -->
             <div
               class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
-              v-html="renderTaskHtml(activeReview.text)"
-            />
-            <!-- eslint-enable vue/no-v-html -->
+            >
+              <TaskHtml :html="activeReview.text" />
+            </div>
 
             <div
               v-if="activeReview.files.length"
@@ -848,18 +919,54 @@ async function submit() {
               </a>
             </div>
 
-            <div class="grid gap-2 text-sm sm:grid-cols-2">
-              <p class="text-muted">
-                Ваш ответ:
-                <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeReview.user_answer) || '—' }}</span>
-              </p>
-              <p
+            <div
+              v-if="activeReview.answer_type === 'extended'"
+              class="rounded-xl border border-default p-3"
+            >
+              <AnswerExtended
+                :spec="activeReview.answer_spec"
+                :model-value="activeReview.payload ?? null"
+                readonly
+              />
+            </div>
+
+            <div
+              v-if="activeReview.answer_type !== 'extended'"
+              class="grid gap-2 text-sm sm:grid-cols-2"
+            >
+              <div class="text-muted">
+                <p>Ваш ответ:</p>
+                <AnswerTable
+                  v-if="activeReviewTable"
+                  :model-value="activeReview.user_answer ?? ''"
+                  :rows="activeReviewTable.rows"
+                  :cols="activeReviewTable.cols"
+                  readonly
+                  class="mt-1"
+                />
+                <span
+                  v-else
+                  class="font-mono whitespace-pre-line text-highlighted"
+                >{{ formatAnswerLines(activeReview.user_answer) || '—' }}</span>
+              </div>
+              <div
                 v-if="activeReview.key != null"
                 class="text-muted"
               >
-                Правильный:
-                <span class="font-mono whitespace-pre-line text-highlighted">{{ formatAnswerLines(activeReview.key) }}</span>
-              </p>
+                <p>Правильный:</p>
+                <AnswerTable
+                  v-if="activeReviewTable"
+                  :model-value="activeReview.key"
+                  :rows="activeReviewTable.rows"
+                  :cols="activeReviewTable.cols"
+                  readonly
+                  class="mt-1"
+                />
+                <span
+                  v-else
+                  class="font-mono whitespace-pre-line text-highlighted"
+                >{{ formatAnswerLines(activeReview.key) }}</span>
+              </div>
             </div>
           </div>
         </UCard>

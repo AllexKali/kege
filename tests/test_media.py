@@ -207,3 +207,31 @@ async def test_delete_media_forbidden_for_stranger(
     )
     resp = await client.delete(f"/api/v1/media/{up.json()['id']}", headers=teacher2_headers)
     assert resp.status_code == 403
+
+
+async def test_download_png_is_inline_with_nosniff(client, admin_headers, media_root):
+    up = await client.post(
+        "/api/v1/media",
+        files={"file": ("scheme.png", PNG, "image/png")},
+        headers=admin_headers,
+    )
+    dl = await client.get(f"/api/v1/media/{up.json()['id']}", headers=admin_headers)
+    assert dl.status_code == 200
+    assert dl.headers["x-content-type-options"] == "nosniff"
+    assert dl.headers["content-disposition"].startswith("inline;")
+
+
+async def test_download_svg_is_forced_as_attachment(client, admin_headers, media_root):
+    """SVG может содержать скрипты — отдаём его только на скачивание."""
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
+    up = await client.post(
+        "/api/v1/media",
+        files={"file": ("scheme.svg", svg, "image/svg+xml")},
+        headers=admin_headers,
+    )
+    assert up.status_code == 201, up.text
+    dl = await client.get(f"/api/v1/media/{up.json()['id']}", headers=admin_headers)
+    assert dl.status_code == 200
+    assert dl.headers["x-content-type-options"] == "nosniff"
+    assert dl.headers["content-disposition"].startswith("attachment;")
+    assert dl.content == svg

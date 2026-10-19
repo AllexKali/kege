@@ -27,6 +27,12 @@ class AssignmentCreate(BaseModel):
     deadline: Optional[datetime] = Field(None, description="Срок выполнения (дедлайн)")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
+    show_review: bool = Field(
+        True, description="Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, 10.4)"
+    )
+    allow_resubmit_part2: bool = Field(
+        False, description="Разрешить менять ответы Части 2 после сдачи (ТЗ, 11)"
+    )
     mode: Literal["trainer", "exam"] = Field(
         "exam",
         description="Режим прохождения: trainer — проверка после каждого задания, exam — сдача ответов в конце",
@@ -48,6 +54,8 @@ class AssignmentUpdate(BaseModel):
     deadline: Optional[datetime] = Field(None, description="Срок выполнения")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено")
     show_answers: Optional[bool] = Field(None, description="Показывать ли правильные ответы")
+    show_review: Optional[bool] = Field(None, description="Показывать ли результаты проверки Части 2")
+    allow_resubmit_part2: Optional[bool] = Field(None, description="Разрешить менять ответы Части 2")
     mode: Optional[Literal["trainer", "exam"]] = Field(None, description="Режим прохождения")
 
 
@@ -64,6 +72,8 @@ class AssignmentResponse(BaseModel):
     deadline: Optional[datetime]
     max_attempts: Optional[int]
     show_answers: bool
+    show_review: bool = True
+    allow_resubmit_part2: bool = False
     mode: str
     created_at: Optional[datetime] = None
 
@@ -116,6 +126,8 @@ async def _serialize_assignments(
             deadline=a.deadline,
             max_attempts=a.max_attempts,
             show_answers=a.show_answers,
+            show_review=a.show_review,
+            allow_resubmit_part2=a.allow_resubmit_part2,
             mode=a.mode,
             created_at=getattr(a, "created_at", None),
         )
@@ -206,6 +218,8 @@ async def create_assignment(
         deadline=assignment_in.deadline,
         max_attempts=assignment_in.max_attempts,
         show_answers=assignment_in.show_answers,
+        show_review=assignment_in.show_review,
+        allow_resubmit_part2=assignment_in.allow_resubmit_part2,
         mode=assignment_in.mode,
     )
 
@@ -323,6 +337,10 @@ async def update_assignment(
         assignment.max_attempts = data.max_attempts
     if "show_answers" in data.model_fields_set and data.show_answers is not None:
         assignment.show_answers = data.show_answers
+    if "show_review" in data.model_fields_set and data.show_review is not None:
+        assignment.show_review = data.show_review
+    if "allow_resubmit_part2" in data.model_fields_set and data.allow_resubmit_part2 is not None:
+        assignment.allow_resubmit_part2 = data.allow_resubmit_part2
     if "mode" in fields and data.mode is not None:
         assignment.mode = data.mode
 

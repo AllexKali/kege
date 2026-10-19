@@ -100,10 +100,18 @@ error …) — общие панели фильтруются по ним. Ни�
 | `task_created` | info | задание добавлено в вариант |
 | `variant_imported_json` | info | вариант импортирован из JSON (`kege-variant/1`) |
 | `variant_import_failed` | warning | импорт варианта из JSON не удался |
+| `variant_duplicated` | info | вариант продублирован вместе с заданиями |
+| `task_duplicated` | info | задание продублировано внутри варианта |
 | `stimulus_created` | info | создано общее условие (stimulus) |
 | `stimulus_deleted` | info | удалено общее условие |
 | `media_uploaded` | info | медиафайл загружен в собственное хранилище |
 | `media_rejected` | warning | файл медиа отклонён (тип/размер) |
+| `rubric_saved` | info | рубрика задания Части 2 сохранена (есть `criteria_count`, `total_points`) |
+| `score_scale_updated` | info | шкала перевода первичного балла обновлена (есть `subject`, `rows`) |
+| `review_started` | info | преподаватель начал проверку развёрнутого ответа |
+| `review_completed` | info | проверка завершена (есть `score`, `max_score`, `annotations`) |
+| `review_reopened` | info | завершённая проверка открыта заново (есть `reopen_count`) |
+| `annotation_added` | info | добавлено замечание в журнал снятых баллов |
 
 Полезные запросы LogQL (Explore → datasource **Loki**):
 
@@ -124,8 +132,17 @@ error …) — общие панели фильтруются по ним. Ни�
 {service="backend"} | json | event=~"kim_imported|kim_import_failed"
 
 # конструктор и медиа (Этапы 1–2)
-{service="backend"} | json | event=~"variant_created|task_created|variant_imported_json|variant_import_failed"
+{service="backend"} | json | event=~"variant_created|task_created|variant_imported_json|variant_import_failed|variant_duplicated|task_duplicated"
 {service="backend"} | json | event=~"media_uploaded|media_rejected"
+
+# рубрики Части 2 (Этап 3)
+{service="backend"} | json | event="rubric_saved"
+
+# шкала перевода (Этап 5)
+{service="backend"} | json | event="score_scale_updated"
+
+# проверка Части 2 (Этап 4)
+{service="backend"} | json | event=~"review_started|review_completed|review_reopened|annotation_added"
 
 # сколько было сдач попыток (график по времени)
 sum(count_over_time({service="backend"} | json | event="attempt_submitted" [$__auto]))

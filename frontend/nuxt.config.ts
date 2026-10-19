@@ -40,6 +40,23 @@ export default defineNuxtConfig({
 
   compatibilityDate: '2026-06-30',
 
+  // katex импортируется лениво из app/utils/sanitize.ts; без pre-bundle
+  // Vite находит его только во время выполнения в dev-режиме и заставляет
+  // перезагружать страницу. Пакеты prosemirror добавлены для богатого
+  // редактора UEditor (иначе «Adding different instances of a keyed plugin»).
+  vite: {
+    optimizeDeps: {
+      include: [
+        'katex',
+        '@nuxt/ui > prosemirror-state',
+        '@nuxt/ui > prosemirror-transform',
+        '@nuxt/ui > prosemirror-model',
+        '@nuxt/ui > prosemirror-view',
+        '@nuxt/ui > prosemirror-gapcursor'
+      ]
+    }
+  },
+
   eslint: {
     config: {
       stylistic: {

@@ -18,6 +18,7 @@ const columns: TableColumn<AttemptSummary>[] = [
   { id: 'mode', header: sortableHeader('Режим'), enableSorting: true, accessorFn: row => modeLabel(row.mode) },
   { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => (row.is_finished ? 1 : 0) },
   { id: 'score', accessorKey: 'score', header: sortableHeader('Балл'), enableSorting: true },
+  { id: 'test', header: sortableHeader('Тестовый'), enableSorting: true, accessorFn: row => row.test_score ?? -1 },
   { id: 'started', accessorKey: 'started_at', header: sortableHeader('Начата'), enableSorting: true },
   { id: 'finished', accessorKey: 'finished_at', header: sortableHeader('Завершена'), enableSorting: true },
   { id: 'actions', header: '' }
@@ -106,6 +107,37 @@ function scoreLabel(attempt: AttemptSummary): string {
     return `${score} / ${attempt.max_score}`
   }
   return String(score)
+}
+
+/** Тестовый балл (шкала перевода) — прочерк, если шкала не настроена. */
+function testScoreLabel(attempt: AttemptSummary): string {
+  return attempt.test_score == null ? '—' : String(attempt.test_score)
+}
+
+/** Дописать/переписать ответы Части 2 после сдачи (ТЗ, раздел 11). */
+const resubmitOpen = ref(false)
+const resubmitTarget = ref<AttemptSummary | null>(null)
+
+function openResubmit(attempt: AttemptSummary) {
+  resubmitTarget.value = attempt
+  resubmitOpen.value = true
+}
+
+async function onResubmitted() {
+  await load()
+  // Обновляем разбор, если он открыт поверх таблицы.
+  if (reviewOpen.value && reviewTarget.value) {
+    try {
+      review.value = await attemptsApi.detail(reviewTarget.value.attempt_id)
+    } catch {
+      // разбор не критичен
+    }
+  }
+}
+
+/** Можно ли ученику дописать Часть 2 по этой попытке. */
+function canResubmit(attempt: AttemptSummary): boolean {
+  return Boolean(attempt.is_finished && attempt.allow_resubmit_part2 && attempt.assignment_id != null)
 }
 </script>
 
@@ -251,15 +283,40 @@ function scoreLabel(attempt: AttemptSummary): string {
           </template>
 
           <template #status-cell="{ row }">
-            <UBadge
-              :label="row.original.is_finished ? 'Сдано' : 'В процессе'"
-              :color="row.original.is_finished ? 'success' : 'warning'"
-              variant="subtle"
-            />
+            <div class="flex flex-wrap items-center gap-1">
+              <UBadge
+                :label="row.original.is_finished ? 'Сдано' : 'В процессе'"
+                :color="row.original.is_finished ? 'success' : 'warning'"
+                variant="subtle"
+              />
+              <UBadge
+                v-if="row.original.review_status === 'awaiting_review'"
+                label="На проверке"
+                color="warning"
+                icon="i-lucide-clock"
+                variant="subtle"
+              />
+              <UBadge
+                v-else-if="row.original.review_status === 'reviewed'"
+                label="Проверено"
+                color="success"
+                icon="i-lucide-clipboard-check"
+                variant="subtle"
+              />
+            </div>
           </template>
 
           <template #score-cell="{ row }">
             <span class="font-mono text-toned">{{ scoreLabel(row.original) }}</span>
+          </template>
+
+          <template #test-cell="{ row }">
+            <span
+              class="font-mono"
+              :class="row.original.test_score == null ? 'text-muted' : 'text-toned'"
+            >
+              {{ testScoreLabel(row.original) }}
+            </span>
           </template>
 
           <template #started-cell="{ row }">
@@ -279,6 +336,15 @@ function scoreLabel(attempt: AttemptSummary): string {
                 variant="ghost"
                 size="sm"
                 @click="openReview(row.original)"
+              />
+              <UButton
+                v-if="canResubmit(row.original)"
+                label="Изменить Часть 2"
+                icon="i-lucide-pencil-line"
+                color="primary"
+                variant="ghost"
+                size="sm"
+                @click="openResubmit(row.original)"
               />
               <UButton
                 v-if="!row.original.is_finished && row.original.assignment_id != null"
@@ -343,6 +409,14 @@ function scoreLabel(attempt: AttemptSummary): string {
                 частично
               </p>
             </div>
+            <div v-if="review.test_score != null">
+              <p class="text-2xl font-semibold text-primary">
+                {{ review.test_score }}
+              </p>
+              <p class="text-xs text-muted">
+                тестовый
+              </p>
+            </div>
           </div>
 
           <p
@@ -356,5 +430,11 @@ function scoreLabel(attempt: AttemptSummary): string {
         </div>
       </template>
     </UModal>
+
+    <ResubmitPart2Modal
+      v-model:open="resubmitOpen"
+      :attempt="resubmitTarget"
+      @saved="onResubmitted"
+    />
   </div>
 </template>

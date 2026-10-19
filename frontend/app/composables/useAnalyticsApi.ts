@@ -1,4 +1,11 @@
-import type { AssignmentAnalytics, VariantAnalytics } from '~/types/api'
+import type {
+  AssignmentAnalytics,
+  CriteriaAnalytics,
+  CriteriaReasons,
+  StudentAnalytics,
+  StudentCriteriaAnalytics,
+  VariantAnalytics
+} from '~/types/api'
 
 /**
  * Сводная аналитика по назначениям (backend: /api/v1/analytics).
@@ -18,6 +25,58 @@ export function useAnalyticsApi() {
     variant: (testTemplateId: number, groupId?: number) =>
       request<VariantAnalytics>(`/api/v1/analytics/variants/${testTemplateId}`, {
         query: groupId != null ? { group_id: groupId } : undefined
+      }),
+
+    /**
+     * Успеваемость ученика: все попытки, средний и тестовый балл.
+     *
+     * Доступен учителю (по своим ученикам) и самому ученику. Карточка не привязана
+     * к выбранному варианту — в отличие от срезов по назначению/варианту.
+     */
+    student: (studentId: string) =>
+      request<StudentAnalytics>(`/api/v1/analytics/students/${studentId}`),
+
+    /**
+     * Срез по критериям Части 2 (ТЗ, раздел 12): где теряются баллы чаще всего.
+     * `subject` обязателен — номера заданий разных предметов не объединяются.
+     */
+    criteria: (subject: string, scope: AnalyticsScope = {}) =>
+      request<CriteriaAnalytics>('/api/v1/analytics/criteria', {
+        query: scopeQuery(subject, scope)
+      }),
+
+    /** Срез по типовым причинам снятия баллов (журнал замечаний). */
+    criteriaReasons: (subject: string, scope: AnalyticsScope = {}) =>
+      request<CriteriaReasons>('/api/v1/analytics/criteria/reasons', {
+        query: scopeQuery(subject, scope)
+      }),
+
+    /** Динамика ученика по критериям Части 2 (ТЗ, раздел 12). */
+    studentCriteria: (studentId: string, subject?: string) =>
+      request<StudentCriteriaAnalytics>(`/api/v1/analytics/students/${studentId}/criteria`, {
+        query: subject ? { subject } : undefined
       })
   }
+}
+
+/** Ограничение среза аналитики: назначение, вариант и/или группа. */
+interface AnalyticsScope {
+  assignmentId?: number
+  testTemplateId?: number
+  groupId?: number
+}
+
+/** Убирает пустые параметры: backend не должен получать `undefined`. */
+function scopeQuery(subject: string, scope: AnalyticsScope) {
+  const query: Record<string, string | number> = { subject }
+  if (scope.assignmentId != null) {
+    query.assignment_id = scope.assignmentId
+  }
+  if (scope.testTemplateId != null) {
+    query.test_template_id = scope.testTemplateId
+  }
+  if (scope.groupId != null) {
+    query.group_id = scope.groupId
+  }
+  return query
 }

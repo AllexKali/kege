@@ -1,0 +1,520 @@
+"""База знаний заданий (ТЗ, раздел 8): задания по предметам без привязки к варианту.
+
+Задания уже хранятся глобально в таблице ``tasks`` и связываются с вариантами
+через ``test_template_tasks``. Этот модуль даёт учителю отдельный вход в ту же
+таблицу: список, создание, чтение и удаление заданий по предмету, а также
+сборку варианта из выбранных заданий.
+
+База знаний «общая по предмету»: учитель видит задания своего предмета
+(включая импортированные и чужие общие), править и удалять может свои, задания
+без автора и администратор. Общее условие (``Stimulus``) группирует связанные
+задания (например, информатика 19–21, история 9–12).
+"""
+import logging
+import uuid
+from datetime import datetime
+from typing import Dict, List, Optional
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.api.access import (
+    can_manage_task,
+    has_subject,
+    is_admin,
+    teacher_subject_codes,
+)
+from app.api.constructor import (
+    _load_variant,
+    _next_order,
+    _require_manage,
+    _require_profile,
+    _resolve_fields,
+    _variant_response,
+)
+from app.api.deps import require_role
+from app.api.tasks import VariantResponse
+from app.core.business_log import log_event
+from app.core.database import get_db
+from app.models.models import (
+    Stimulus,
+    StudentAnswer,
+    Task,
+    TestTemplate,
+    TestTemplateTask,
+    User,
+)
+
+router = APIRouter(prefix="/api/v1/knowledge", tags=["Knowledge Base"])
+
+
+# --------------------------------------------------------------------- схемы
+
+
+class StimulusRef(BaseModel):
+    id: uuid.UUID
+    kind: str
+    title: Optional[str] = None
+    content: str = ""
+
+    class Config:
+        from_attributes = True
+
+
+class KnowledgeTaskCreate(BaseModel):
+    """Создание задания в базе знаний — без привязки к варианту."""
+
+    subject: str = Field(..., description="Код предмета")
+    exam_number: int = Field(..., ge=1, description="Номер задания профиля")
+    part: Optional[int] = Field(None, ge=1, le=2)
+    max_score: Optional[float] = Field(None, gt=0)
+    answer_type: str = "text"
+    text: str = ""
+    key: str = ""
+    comment: Optional[str] = Field(None, max_length=255)
+    solve_text: Optional[str] = None
+    answer_spec: Optional[dict] = None
+    scoring_config: Optional[dict] = None
+    stimulus_id: Optional[uuid.UUID] = Field(None, description="Общее условие (Stimulus)")
+
+
+class KnowledgeTaskResponse(BaseModel):
+    id: uuid.UUID
+    # Дублируем id как task_id, чтобы форму задания можно было переиспользовать
+    # и для задания из варианта, и для задания базы знаний.
+    task_id: uuid.UUID
+    subject: str
+    number: int
+    exam_number: Optional[int] = None
+    part: int = 1
+    max_score: Optional[float] = None
+    answer_type: str = "text"
+    text: str = ""
+    key: str = ""
+    comment: Optional[str] = None
+    solve_text: Optional[str] = None
+    is_hidden: bool = False
+    answer_spec: Optional[dict] = None
+    scoring_config: Optional[dict] = None
+    stimulus_id: Optional[uuid.UUID] = None
+    stimulus: Optional[StimulusRef] = None
+    author_id: Optional[uuid.UUID] = None
+    author_username: Optional[str] = None
+    external_task_id: Optional[int] = None
+    uses_count: int = 0
+    created_at: Optional[datetime] = None
+
+
+class VariantFromTasksRequest(BaseModel):
+    """Создание варианта из выбранных заданий базы знаний."""
+
+    subject: str = Field(..., description="Код предмета")
+    title: str = Field(..., min_length=1, max_length=255)
+    kind: str = Field("exam", pattern="^(exam|topic)$")
+    year: Optional[int] = Field(None, ge=2000, le=2100)
+    is_public: bool = False
+    task_ids: List[uuid.UUID] = Field(default_factory=list)
+
+
+class TaskIdsRequest(BaseModel):
+    task_ids: List[uuid.UUID] = Field(..., min_length=1)
+
+
+class BulkAddResponse(BaseModel):
+    added: int
+    tasks_count: int
+
+
+# ----------------------------------------------------------- вспомогательное
+
+
+async def _build_responses(
+    session: AsyncSession, tasks: List[Task]
+) -> List[KnowledgeTaskResponse]:
+    """Собирает ответы с числом вариантов и связанным условием (без N+1)."""
+    if not tasks:
+        return []
+
+    ids = [task.id for task in tasks]
+
+    uses_rows = await session.execute(
+        select(TestTemplateTask.task_id, func.count())
+        .where(TestTemplateTask.task_id.in_(ids))
+        .group_by(TestTemplateTask.task_id)
+    )
+    uses: Dict[uuid.UUID, int] = {row[0]: int(row[1]) for row in uses_rows}
+
+    stimulus_ids = {task.stimulus_id for task in tasks if task.stimulus_id}
+    stimuli: Dict[uuid.UUID, Stimulus] = {}
+    if stimulus_ids:
+        rows = (
+            await session.execute(select(Stimulus).where(Stimulus.id.in_(stimulus_ids)))
+        ).scalars().all()
+        stimuli = {stimulus.id: stimulus for stimulus in rows}
+
+    author_ids = {task.author_id for task in tasks if task.author_id}
+    usernames: Dict[uuid.UUID, str] = {}
+    if author_ids:
+        rows = await session.execute(
+            select(User.id, User.username).where(User.id.in_(author_ids))
+        )
+        usernames = {row[0]: row[1] for row in rows}
+
+    responses: List[KnowledgeTaskResponse] = []
+    for task in tasks:
+        stimulus = stimuli.get(task.stimulus_id) if task.stimulus_id else None
+        responses.append(
+            KnowledgeTaskResponse(
+                id=task.id,
+                task_id=task.id,
+                subject=task.subject,
+                number=task.number,
+                exam_number=task.exam_number,
+                part=task.part,
+                max_score=task.max_score,
+                answer_type=task.answer_type,
+                text=task.text or "",
+                key=task.key or "",
+                comment=task.comment,
+                solve_text=task.solve_text,
+                is_hidden=task.is_hidden,
+                answer_spec=task.answer_spec,
+                scoring_config=task.scoring_config,
+                stimulus_id=task.stimulus_id,
+                stimulus=StimulusRef.model_validate(stimulus) if stimulus else None,
+                author_id=task.author_id,
+                author_username=usernames.get(task.author_id) if task.author_id else None,
+                external_task_id=task.external_task_id,
+                uses_count=uses.get(task.id, 0),
+                created_at=task.created_at,
+            )
+        )
+    return responses
+
+
+async def _allowed_subject(
+    session: AsyncSession, user: User, subject: Optional[str]
+) -> List[str]:
+    """Проверяет доступ к предмету и возвращает коды для фильтра списка."""
+    if is_admin(user):
+        return [subject] if subject else []
+    codes = await teacher_subject_codes(session, user)
+    if subject:
+        if subject not in codes:
+            raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+        return [subject]
+    return sorted(codes)
+
+
+async def _load_task(session: AsyncSession, task_id: uuid.UUID) -> Task:
+    task = (
+        await session.execute(select(Task).where(Task.id == task_id))
+    ).scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    return task
+
+
+# ------------------------------------------------------------------ список
+
+
+@router.get("/tasks", response_model=List[KnowledgeTaskResponse])
+async def list_knowledge_tasks(
+    subject: Optional[str] = Query(None, description="Фильтр по предмету"),
+    exam_number: Optional[int] = Query(None, ge=1, description="Фильтр по номеру задания"),
+    stimulus_id: Optional[uuid.UUID] = Query(None, description="Фильтр по общему условию"),
+    search: Optional[str] = Query(None, max_length=255, description="Поиск по тексту/ответу/источнику"),
+    unassigned: bool = Query(False, description="Только задания, не входящие ни в один вариант"),
+    limit: int = Query(100, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Список заданий базы знаний по предметам учителя."""
+    conditions = []
+    codes = await _allowed_subject(session, current_user, subject)
+    if codes:
+        conditions.append(Task.subject.in_(codes))
+    if exam_number is not None:
+        conditions.append(or_(Task.exam_number == exam_number, Task.number == exam_number))
+    if stimulus_id is not None:
+        conditions.append(Task.stimulus_id == stimulus_id)
+    if unassigned:
+        conditions.append(~Task.id.in_(select(TestTemplateTask.task_id)))
+    if search and search.strip():
+        term = f"%{search.strip()}%"
+        conditions.append(
+            or_(Task.text.ilike(term), Task.key.ilike(term), Task.comment.ilike(term))
+        )
+
+    stmt = select(Task)
+    if conditions:
+        stmt = stmt.where(*conditions)
+    stmt = (
+        stmt.order_by(Task.subject, Task.exam_number.asc().nulls_last(), Task.created_at.asc())
+        .limit(limit)
+        .offset(offset)
+    )
+    tasks = list((await session.execute(stmt)).scalars().all())
+    return await _build_responses(session, tasks)
+
+
+# ----------------------------------------------------------------- создание
+
+
+@router.post("/tasks", response_model=KnowledgeTaskResponse, status_code=status.HTTP_201_CREATED)
+async def create_knowledge_task(
+    payload: KnowledgeTaskCreate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Создаёт задание в базе знаний (без варианта)."""
+    if not await has_subject(session, current_user, payload.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+    profile = _require_profile(payload.subject)
+
+    key = payload.key or ""
+    part, max_score = _resolve_fields(
+        profile,
+        exam_number=payload.exam_number,
+        part=payload.part,
+        max_score=payload.max_score,
+        answer_type=payload.answer_type,
+        key=key,
+        answer_spec=payload.answer_spec,
+        scoring_config=payload.scoring_config,
+        kind="exam",
+    )
+
+    task = Task(
+        external_task_id=None,
+        number=payload.exam_number,
+        exam_number=payload.exam_number,
+        part=part,
+        max_score=max_score,
+        answer_type=payload.answer_type,
+        text=payload.text,
+        key=key,
+        comment=payload.comment,
+        solve_text=payload.solve_text,
+        answer_spec=payload.answer_spec,
+        scoring_config=payload.scoring_config,
+        stimulus_id=payload.stimulus_id,
+        subject=payload.subject,
+        author_id=current_user.id,
+    )
+    session.add(task)
+    await session.commit()
+    await session.refresh(task)
+
+    log_event(
+        "knowledge_task_created",
+        "задание создано в базе знаний",
+        username=current_user.username,
+        task_id=str(task.id),
+        subject=task.subject,
+        answer_type=task.answer_type,
+        exam_number=task.exam_number,
+    )
+    return (await _build_responses(session, [task]))[0]
+
+
+# --------------------------------------------------------- чтение и удаление
+
+
+@router.get("/tasks/{task_id}", response_model=KnowledgeTaskResponse)
+async def get_knowledge_task(
+    task_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Карточка задания базы знаний."""
+    task = await _load_task(session, task_id)
+    if not await has_subject(session, current_user, task.subject):
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    return (await _build_responses(session, [task]))[0]
+
+
+@router.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_knowledge_task(
+    task_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Удаляет задание из базы знаний.
+
+    Запрещено, если по заданию уже отвечали ученики — иначе каскадно пропала бы
+    история. Связи с вариантами при удалении снимаются автоматически.
+    """
+    task = await _load_task(session, task_id)
+    if not await can_manage_task(session, current_user, task):
+        raise HTTPException(status_code=403, detail="Нет доступа к заданию")
+
+    answers = (
+        await session.execute(
+            select(func.count()).select_from(StudentAnswer).where(StudentAnswer.task_id == task.id)
+        )
+    ).scalar_one()
+    if answers:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"По заданию уже есть ответы учеников ({answers}). "
+                "Удаление стёрло бы их результаты — сначала удалите связанные варианты."
+            ),
+        )
+
+    subject = task.subject
+    await session.delete(task)
+    await session.commit()
+
+    log_event(
+        "knowledge_task_deleted",
+        "задание удалено из базы знаний",
+        username=current_user.username,
+        task_id=str(task_id),
+        subject=subject,
+    )
+    return None
+
+
+# --------------------------------------------------- сборка варианта из заданий
+
+
+async def _attach_tasks(
+    session: AsyncSession,
+    template: TestTemplate,
+    tasks: List[Task],
+    *,
+    start_order: Optional[int] = None,
+) -> int:
+    """Привязывает задания к варианту, сохраняя порядок; возвращает число связей."""
+    order = start_order if start_order is not None else await _next_order(session, template.id)
+    added = 0
+    for task in tasks:
+        if task.subject != template.subject:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Нельзя добавить в вариант задание другого предмета",
+            )
+        session.add(
+            TestTemplateTask(
+                test_template_id=template.id,
+                task_id=task.id,
+                order=order,
+                subject=template.subject,
+            )
+        )
+        order += 1
+        added += 1
+    return added
+
+
+@router.post(
+    "/variants/from-tasks",
+    response_model=VariantResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_variant_from_tasks(
+    payload: VariantFromTasksRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Создаёт вариант из выбранных заданий базы знаний (сортирует по номеру)."""
+    if not await has_subject(session, current_user, payload.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+    _require_profile(payload.subject)
+
+    tasks: List[Task] = []
+    if payload.task_ids:
+        rows = (
+            await session.execute(select(Task).where(Task.id.in_(payload.task_ids)))
+        ).scalars().all()
+        found = {task.id: task for task in rows}
+        missing = [str(tid) for tid in payload.task_ids if tid not in found]
+        if missing:
+            raise HTTPException(status_code=404, detail="Часть заданий не найдена")
+        tasks = list(found.values())
+        for task in tasks:
+            if task.subject != payload.subject:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Нельзя включить в вариант задание другого предмета",
+                )
+        tasks.sort(key=lambda task: (task.exam_number or task.number, str(task.id)))
+
+    template = TestTemplate(
+        title=payload.title,
+        author_id=current_user.id,
+        is_public=payload.is_public,
+        subject=payload.subject,
+        kind=payload.kind,
+        year=payload.year,
+        source="manual",
+    )
+    session.add(template)
+    await session.flush()
+
+    await _attach_tasks(session, template, tasks, start_order=1)
+    await session.commit()
+    await session.refresh(template)
+
+    log_event(
+        "variant_created_from_kb",
+        "вариант собран из заданий базы знаний",
+        username=current_user.username,
+        template_id=template.id,
+        subject=template.subject,
+        tasks_count=len(tasks),
+    )
+    return await _variant_response(session, template)
+
+
+@router.post(
+    "/variants/{variant_id}/tasks/bulk",
+    response_model=BulkAddResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_tasks_to_variant(
+    variant_id: int,
+    payload: TaskIdsRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Добавляет несколько заданий базы знаний в существующий вариант."""
+    template = await _load_variant(session, variant_id)
+    await _require_manage(session, current_user, template)
+
+    rows = (
+        await session.execute(select(Task).where(Task.id.in_(payload.task_ids)))
+    ).scalars().all()
+    found = {task.id: task for task in rows}
+    missing = [str(tid) for tid in payload.task_ids if tid not in found]
+    if missing:
+        raise HTTPException(status_code=404, detail="Часть заданий не найдена")
+    tasks = sorted(found.values(), key=lambda task: (task.exam_number or task.number, str(task.id)))
+
+    added = await _attach_tasks(session, template, tasks)
+    await session.commit()
+
+    total = int(
+        (
+            await session.execute(
+                select(func.count()).select_from(TestTemplateTask).where(
+                    TestTemplateTask.test_template_id == variant_id
+                )
+            )
+        ).scalar_one()
+    )
+
+    log_event(
+        "variant_tasks_added_from_kb",
+        "в вариант добавлены задания из базы знаний",
+        username=current_user.username,
+        template_id=variant_id,
+        subject=template.subject,
+        tasks_count=added,
+    )
+    return BulkAddResponse(added=added, tasks_count=total)

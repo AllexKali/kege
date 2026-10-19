@@ -1,16 +1,18 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { RoleName, UserResponse } from '~/types/api'
+import type { RoleName, Subject, UserResponse } from '~/types/api'
 import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Пользователи', roles: ['admin'] })
 
 const api = useUsersApi()
+const subjectsApi = useSubjectsApi()
 const auth = useAuth()
 const { copy } = useCopyToClipboard()
 const toast = useToast()
 
 const users = ref<UserResponse[]>([])
+const subjectCatalog = ref<Subject[]>([])
 const total = ref(0)
 const loading = ref(false)
 const errorMessage = ref('')
@@ -29,6 +31,7 @@ const passwordOpen = ref(false)
 const resultOpen = ref(false)
 const blockOpen = ref(false)
 const deleteOpen = ref(false)
+const subjectsOpen = ref(false)
 
 const resultItems = ref<{ username: string, password: string | null }[]>([])
 const selected = ref<UserResponse | null>(null)
@@ -40,6 +43,7 @@ const currentUserId = computed(() => auth.user.value?.id ?? null)
 const columns: TableColumn<UserResponse>[] = [
   { accessorKey: 'username', header: sortableHeader('Логин'), enableSorting: true },
   { id: 'roles', header: 'Роли' },
+  { id: 'subjects', header: 'Предметы' },
   { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => (row.is_active ? 'Активен' : 'Заблокирован') },
   { id: 'created_at', header: sortableHeader('Создан'), enableSorting: true, accessorFn: row => new Date(row.created_at).getTime() },
   { id: 'actions', header: '' }
@@ -58,6 +62,19 @@ function formatDate(value: string) {
 
 function isSelf(user: UserResponse) {
   return user.id === currentUserId.value
+}
+
+function isTeacher(user: UserResponse) {
+  return user.roles.some(role => role.name === 'teacher')
+}
+
+/** Справочник предметов для человекочитаемых названий (не критичен для страницы). */
+async function loadSubjectCatalog() {
+  try {
+    subjectCatalog.value = await subjectsApi.list()
+  } catch {
+    subjectCatalog.value = []
+  }
 }
 
 async function loadUsers(silent = false) {
@@ -87,7 +104,10 @@ async function loadUsers(silent = false) {
   }
 }
 
-onMounted(loadUsers)
+onMounted(() => {
+  loadUsers()
+  loadSubjectCatalog()
+})
 
 let searchTimer: ReturnType<typeof setTimeout> | undefined
 watch([search, roleFilter], () => {
@@ -119,6 +139,11 @@ function openResetPassword(user: UserResponse) {
   passwordOpen.value = true
 }
 
+function openSubjects(user: UserResponse) {
+  selected.value = user
+  subjectsOpen.value = true
+}
+
 function askBlock(user: UserResponse) {
   selected.value = user
   blockOpen.value = true
@@ -132,6 +157,13 @@ function askDelete(user: UserResponse) {
 function menuItems(user: UserResponse): DropdownMenuItem[][] {
   const groups: DropdownMenuItem[][] = [
     [
+      ...(isTeacher(user)
+        ? [{
+            label: 'Предметы',
+            icon: 'i-lucide-book-marked',
+            onSelect: () => openSubjects(user)
+          }]
+        : []),
       {
         label: 'Сменить роль',
         icon: 'i-lucide-shield',
@@ -352,6 +384,25 @@ async function confirmDelete() {
           </div>
         </template>
 
+        <template #subjects-cell="{ row }">
+          <div
+            v-if="isTeacher(row.original) && row.original.subjects?.length"
+            class="flex flex-wrap gap-1"
+          >
+            <UBadge
+              v-for="code in row.original.subjects"
+              :key="code"
+              :label="subjectName(code, subjectCatalog)"
+              color="neutral"
+              variant="subtle"
+            />
+          </div>
+          <span
+            v-else
+            class="text-sm text-muted"
+          >—</span>
+        </template>
+
         <template #status-cell="{ row }">
           <UBadge
             :label="row.original.is_active ? 'Активен' : 'Заблокирован'"
@@ -397,6 +448,12 @@ async function confirmDelete() {
     <UserCreateModal
       v-model:open="createOpen"
       @created="onCreated"
+    />
+
+    <TeacherSubjectsModal
+      v-model:open="subjectsOpen"
+      :user="selected"
+      @saved="loadUsers(true)"
     />
 
     <UserRoleModal

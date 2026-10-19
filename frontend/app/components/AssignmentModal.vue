@@ -47,6 +47,8 @@ const deadline = ref('')
 const limitAttempts = ref(false)
 const maxAttempts = ref(1)
 const showAnswers = ref(true)
+const showReview = ref(true)
+const allowResubmitPart2 = ref(false)
 const mode = ref<AssignmentMode>('exam')
 
 const loading = ref(false)
@@ -102,6 +104,8 @@ watch(open, (value) => {
     limitAttempts.value = a.max_attempts != null
     maxAttempts.value = a.max_attempts ?? 1
     showAnswers.value = a.show_answers
+    showReview.value = a.show_review
+    allowResubmitPart2.value = a.allow_resubmit_part2
     mode.value = a.mode
   } else {
     variantId.value = props.initialVariantId ?? undefined
@@ -113,6 +117,8 @@ watch(open, (value) => {
     limitAttempts.value = false
     maxAttempts.value = 1
     showAnswers.value = true
+    showReview.value = true
+    allowResubmitPart2.value = false
     mode.value = 'exam'
     loadMeta()
   }
@@ -160,6 +166,8 @@ async function save() {
         deadline: deadlineIso,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
+        show_review: showReview.value,
+        allow_resubmit_part2: allowResubmitPart2.value,
         mode: mode.value
       }
       result = await assignmentsApi.update(a.id, body)
@@ -170,6 +178,8 @@ async function save() {
         deadline: deadlineIso,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
+        show_review: showReview.value,
+        allow_resubmit_part2: allowResubmitPart2.value,
         mode: mode.value
       }
       if (targetType.value === 'group') {
@@ -356,6 +366,18 @@ async function save() {
           v-model="showAnswers"
           label="Показывать правильные ответы"
           description="Ученик увидит верные ответы и разбор после сдачи."
+        />
+
+        <USwitch
+          v-model="showReview"
+          label="Показывать проверку Части 2"
+          description="Ученик увидит баллы по критериям и замечания преподавателя после проверки."
+        />
+
+        <USwitch
+          v-model="allowResubmitPart2"
+          label="Разрешить повторную сдачу Части 2"
+          description="Ученик сможет изменить развёрнутые ответы после сдачи — проверка вернётся в очередь."
         />
       </div>
     </template>
