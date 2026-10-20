@@ -15,37 +15,97 @@ import { onScopeDispose, ref, toValue, watch } from 'vue'
 const MEDIA_ID_RE = /\/api\/v1\/media\/([0-9a-fA-F-]{36})/
 const blobCache = new Map<string, Promise<string | null>>()
 
-export function useResolvedHtml(source: MaybeRefOrGetter<string | null | undefined>) {
-  const config = useRuntimeConfig()
-  const token = useState<string | null>('auth_token')
+/** Атрибут-«якорь»: в нём храним исходную ссылку медиа при подмене на blob. */
+export const MEDIA_SRC_ATTR = 'data-kege-media-src'
 
+/** id медиа из ссылки `/api/v1/media/{id}` (или null, если это не наша ссылка). */
+export function mediaIdFromUrl(url: string | null | undefined): string | null {
+  return (url ?? '').match(MEDIA_ID_RE)?.[1] ?? null
+}
+
+/** Авторизованно скачивает медиа и возвращает `blob:`-URL (кэш на сессию). */
+export function mediaBlobUrl(id: string): Promise<string | null> {
+  const cached = blobCache.get(id)
+  if (cached) {
+    return cached
+  }
+  const config = useRuntimeConfig()
+  const token = useState<string | null>('auth_token', () => null)
+  const pending = (async () => {
+    try {
+      const headers = new Headers()
+      if (token.value) {
+        headers.set('Authorization', `Bearer ${token.value}`)
+      }
+      const blob = await $fetch<Blob>(`/api/v1/media/${id}`, {
+        baseURL: config.public.apiBase,
+        responseType: 'blob',
+        headers
+      })
+      return URL.createObjectURL(blob)
+    } catch {
+      // Неудачный запрос не кэшируем: токен мог ещё не восстановиться из
+      // localStorage, поэтому при следующем показе пробуем снова.
+      blobCache.delete(id)
+      return null
+    }
+  })()
+  blobCache.set(id, pending)
+  return pending
+}
+
+/**
+ * Подменяет ссылки на медиа (`<img>`, `<a>`, `<source>`) на `blob:`-URL прямо
+ * в DOM-узле. Исходная ссылка сохраняется в `data-kege-media-src`, чтобы её
+ * можно было вернуть перед сохранением (см. `restoreMediaSrc`).
+ */
+export async function resolveMediaInElement(root: ParentNode): Promise<void> {
+  if (!import.meta.client) {
+    return
+  }
+  const nodes = Array.from(root.querySelectorAll('img[src], a[href], source[src]'))
+  await Promise.all(nodes.map(async (node) => {
+    const attr = node.tagName === 'A' ? 'href' : 'src'
+    const raw = node.getAttribute(attr) ?? ''
+    const mediaId = mediaIdFromUrl(raw)
+    if (!mediaId) {
+      return
+    }
+    const objectUrl = await mediaBlobUrl(mediaId)
+    if (objectUrl) {
+      if (!node.hasAttribute(MEDIA_SRC_ATTR)) {
+        node.setAttribute(MEDIA_SRC_ATTR, raw)
+      }
+      node.setAttribute(attr, objectUrl)
+    }
+  }))
+}
+
+/**
+ * Возвращает исходные ссылки медиа (обратная операция к `resolveMediaInElement`):
+ * `blob:`-URL (и прочие подмены) заменяются на сохранённые в `data-kege-media-src`.
+ * Вызывается перед сохранением HTML, чтобы в БД попадали стабильные ссылки.
+ */
+export function restoreMediaSrc(html: string): string {
+  if (typeof DOMParser === 'undefined' || !html.includes(MEDIA_SRC_ATTR)) {
+    return html
+  }
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, 'text/html')
+  for (const node of Array.from(doc.querySelectorAll(`[${MEDIA_SRC_ATTR}]`))) {
+    const original = node.getAttribute(MEDIA_SRC_ATTR)
+    if (!original) {
+      continue
+    }
+    const attr = node.tagName === 'A' ? 'href' : 'src'
+    node.setAttribute(attr, original)
+    node.removeAttribute(MEDIA_SRC_ATTR)
+  }
+  return doc.body.innerHTML
+}
+
+export function useResolvedHtml(source: MaybeRefOrGetter<string | null | undefined>) {
   const resolved = ref(toValue(source) ?? '')
   let requestId = 0
-
-  function objectUrlFor(id: string): Promise<string | null> {
-    const cached = blobCache.get(id)
-    if (cached) {
-      return cached
-    }
-    const pending = (async () => {
-      try {
-        const headers = new Headers()
-        if (token.value) {
-          headers.set('Authorization', `Bearer ${token.value}`)
-        }
-        const blob = await $fetch<Blob>(`/api/v1/media/${id}`, {
-          baseURL: config.public.apiBase,
-          responseType: 'blob',
-          headers
-        })
-        return URL.createObjectURL(blob)
-      } catch {
-        return null
-      }
-    })()
-    blobCache.set(id, pending)
-    return pending
-  }
 
   async function run() {
     const currentId = ++requestId
@@ -57,23 +117,12 @@ export function useResolvedHtml(source: MaybeRefOrGetter<string | null | undefin
 
     const holder = document.createElement('div')
     holder.innerHTML = html
-    const nodes = Array.from(holder.querySelectorAll('img[src], a[href], source[src]'))
-
-    await Promise.all(nodes.map(async (node) => {
-      const attr = node.tagName === 'A' ? 'href' : 'src'
-      const raw = node.getAttribute(attr) ?? ''
-      const mediaId = raw.match(MEDIA_ID_RE)?.[1]
-      if (!mediaId) {
-        return
-      }
-      const objectUrl = await objectUrlFor(mediaId)
-      if (objectUrl) {
-        node.setAttribute(attr, objectUrl)
-      }
-    }))
+    await resolveMediaInElement(holder)
+    const output = holder.innerHTML
 
     if (currentId === requestId) {
-      resolved.value = holder.innerHTML
+      // Наружу отдаём HTML с исходными ссылками: подмена на blob — только для показа.
+      resolved.value = restoreMediaSrc(output)
     }
   }
 

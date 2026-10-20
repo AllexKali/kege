@@ -21,6 +21,7 @@
  * `NUXT_PUBLIC_TINYMCE_API_KEY`.
  */
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { resolveMediaInElement, restoreMediaSrc } from '~/composables/useResolvedHtml'
 import { richTextCharCount } from '~/utils/richText'
 
 const props = withDefaults(defineProps<{
@@ -209,16 +210,46 @@ function onEditorChange(): void {
   if (!current) {
     return
   }
-  const html = current.getContent()
+  const html = restoreMediaSrc(current.getContent())
   chars.value = richTextCharCount(html)
+  // После вставки/загрузки картинок подменяем ссылки медиа на blob-URL,
+  // чтобы изображения были видны в редакторе сразу.
+  void resolveEditorMedia()
   if (props.maxLength !== undefined && chars.value > props.maxLength) {
     enforceMaxLength()
-    const after = current.getContent()
+    const after = restoreMediaSrc(current.getContent())
     chars.value = richTextCharCount(after)
     emit('update:modelValue', after)
     return
   }
   emit('update:modelValue', html)
+}
+
+/**
+ * Подменяет ссылки медиа в теле редактора на blob-URL, чтобы вставленные
+ * картинки отображались сразу: эндпоинт `/api/v1/media/{id}` требует
+ * `Authorization`, а обычный `<img src>` заголовок не отправляет.
+ *
+ * Перед сохранением исходные ссылки возвращаются (`restoreMediaSrc`), поэтому
+ * в модели остаются стабильные `/api/v1/media/{id}`, а не временные blob-URL.
+ */
+let resolving = false
+async function resolveEditorMedia(): Promise<void> {
+  const current = editor.value
+  if (!current || resolving) {
+    return
+  }
+  const tinymce = (window as unknown as { tinymce?: { get: (id: string) => { getBody: () => HTMLElement | null } | null } }).tinymce
+  const body = tinymce?.get(current.id)?.getBody()
+  if (!body) {
+    return
+  }
+  resolving = true
+  try {
+    await resolveMediaInElement(body)
+  } finally {
+    resolving = false
+  }
 }
 
 async function initEditor(): Promise<void> {
@@ -274,6 +305,7 @@ async function initEditor(): Promise<void> {
       instance.on('init', () => {
         ready.value = true
         chars.value = richTextCharCount(props.modelValue)
+        void resolveEditorMedia()
       })
       instance.on('input', () => onEditorChange())
       instance.on('change', () => onEditorChange())
@@ -296,10 +328,11 @@ watch(() => props.modelValue, (value) => {
   if (!instance) {
     return
   }
-  if (instance.getContent() !== (value ?? '')) {
+  if (restoreMediaSrc(instance.getContent()) !== (value ?? '')) {
     instance.setContent(value ?? '')
   }
   chars.value = richTextCharCount(value)
+  void resolveEditorMedia()
 })
 
 /** Режим «только чтение» переключается без пересоздания редактора. */
