@@ -35,7 +35,7 @@ from app.api.constructor import (
     _variant_response,
 )
 from app.api.deps import require_role
-from app.api.tasks import VariantResponse
+from app.api.tasks import TaskUpdate, VariantResponse, _task_validation_errors
 from app.core.business_log import log_event
 from app.core.database import get_db
 from app.models.models import (
@@ -46,6 +46,7 @@ from app.models.models import (
     TestTemplateTask,
     User,
 )
+from app.services.numbering import next_task_kb_number
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["Knowledge Base"])
 
@@ -59,6 +60,8 @@ class StimulusRef(BaseModel):
     title: Optional[str] = None
     # Подпись номерной группы («19–21»); None — выводится из состава.
     numbers: Optional[str] = None
+    # Порядковый номер группы в базе знаний.
+    kb_number: Optional[int] = None
     content: str = ""
 
     class Config:
@@ -89,6 +92,8 @@ class KnowledgeTaskResponse(BaseModel):
     task_id: uuid.UUID
     subject: str
     number: int
+    # Порядковый номер задания в базе знаний («№17»).
+    kb_number: Optional[int] = None
     exam_number: Optional[int] = None
     part: int = 1
     max_score: Optional[float] = None
@@ -173,6 +178,7 @@ async def _build_responses(
                 task_id=task.id,
                 subject=task.subject,
                 number=task.number,
+                kb_number=task.kb_number,
                 exam_number=task.exam_number,
                 part=task.part,
                 max_score=task.max_score,
@@ -246,10 +252,13 @@ async def list_knowledge_tasks(
     if unassigned:
         conditions.append(~Task.id.in_(select(TestTemplateTask.task_id)))
     if search and search.strip():
-        term = f"%{search.strip()}%"
-        conditions.append(
-            or_(Task.text.ilike(term), Task.key.ilike(term), Task.comment.ilike(term))
-        )
+        term_text = search.strip()
+        term = f"%{term_text}%"
+        matches = [Task.text.ilike(term), Task.key.ilike(term), Task.comment.ilike(term)]
+        # Число в поиске ищет и по порядковому номеру задания в базе знаний.
+        if term_text.isdigit():
+            matches.append(Task.kb_number == int(term_text))
+        conditions.append(or_(*matches))
 
     stmt = select(Task)
     if conditions:
@@ -294,6 +303,7 @@ async def create_knowledge_task(
         external_task_id=None,
         number=payload.exam_number,
         exam_number=payload.exam_number,
+        kb_number=await next_task_kb_number(session, payload.subject),
         part=part,
         max_score=max_score,
         answer_type=payload.answer_type,
@@ -336,6 +346,85 @@ async def get_knowledge_task(
     task = await _load_task(session, task_id)
     if not await has_subject(session, current_user, task.subject):
         raise HTTPException(status_code=404, detail="Задание не найдено")
+    return (await _build_responses(session, [task]))[0]
+
+
+@router.patch("/tasks/{task_id}", response_model=KnowledgeTaskResponse)
+async def update_knowledge_task(
+    task_id: uuid.UUID,
+    data: TaskUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Правка задания базы знаний.
+
+    Переиспользует те же поля и правила, что и ``PATCH /api/v1/tasks/{id}``
+    (конструктор варианта): правка текста/ключа/разметки и структурных полей
+    по профилю предмета. Отдельно поддержана привязка/отвязка группы номеров
+    (``stimulus_id``): явный ``null`` убирает задание из группы, отсутствие
+    поля привязку не трогает.
+    """
+    task = await _load_task(session, task_id)
+    if not await can_manage_task(session, current_user, task):
+        raise HTTPException(status_code=403, detail="Нет доступа к заданию")
+
+    structural = any(
+        value is not None
+        for value in (
+            data.exam_number,
+            data.part,
+            data.max_score,
+            data.answer_type,
+            data.answer_spec,
+            data.scoring_config,
+        )
+    )
+    if structural:
+        errors = _task_validation_errors(task, data)
+        if errors:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="; ".join(errors),
+            )
+
+    if data.key is not None:
+        task.key = data.key
+    if data.text is not None:
+        task.text = data.text
+    if data.comment is not None:
+        task.comment = data.comment
+    if data.solve_text is not None:
+        task.solve_text = data.solve_text
+    if data.is_hidden is not None:
+        task.is_hidden = data.is_hidden
+    if data.exam_number is not None:
+        task.exam_number = data.exam_number
+        task.number = data.exam_number
+    if data.part is not None:
+        task.part = data.part
+    if data.max_score is not None:
+        task.max_score = data.max_score
+    if data.answer_type is not None:
+        task.answer_type = data.answer_type
+    if data.answer_spec is not None:
+        task.answer_spec = data.answer_spec
+    if data.scoring_config is not None:
+        task.scoring_config = data.scoring_config
+    # Явный null отвязывает задание от группы; отсутствие поля — не трогает.
+    if "stimulus_id" in data.model_fields_set:
+        task.stimulus_id = data.stimulus_id
+
+    await session.commit()
+    await session.refresh(task)
+
+    log_event(
+        "knowledge_task_updated",
+        "задание изменено в базе знаний",
+        username=current_user.username,
+        task_id=str(task.id),
+        subject=task.subject,
+        stimulus_id=str(task.stimulus_id) if task.stimulus_id else None,
+    )
     return (await _build_responses(session, [task]))[0]
 
 

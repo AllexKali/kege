@@ -31,6 +31,7 @@ from app.models.models import (
     User,
 )
 from app.schemas.answer_spec import validate_task_config
+from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
 from app.subjects import get_profile
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["Constructor"])
@@ -283,6 +284,7 @@ async def add_task(
             external_task_id=None,
             number=payload.exam_number,
             exam_number=payload.exam_number,
+            kb_number=await next_task_kb_number(session, template.subject),
             part=part,
             max_score=max_score,
             answer_type=payload.answer_type,
@@ -547,23 +549,27 @@ async def import_variant_json(
     await session.flush()
 
     stimulus_map: dict[str, Stimulus] = {}
-    for stimulus_in in document.stimuli:
+    stimulus_kb_base = await next_stimulus_kb_number(session, document.subject)
+    for offset, stimulus_in in enumerate(document.stimuli):
         stimulus = Stimulus(
             subject=document.subject,
             kind=stimulus_in.kind,
             title=stimulus_in.title,
             content=stimulus_in.content,
+            kb_number=stimulus_kb_base + offset,
             author_id=current_user.id,
         )
         session.add(stimulus)
         await session.flush()
         stimulus_map[stimulus_in.ref] = stimulus
 
+    task_kb_base = await next_task_kb_number(session, document.subject)
     for position, (item, part, max_score) in enumerate(resolved, start=1):
         task = Task(
             external_task_id=None,
             number=item.exam_number,
             exam_number=item.exam_number,
+            kb_number=task_kb_base + position - 1,
             part=part,
             max_score=max_score,
             answer_type=item.answer_type,
@@ -692,8 +698,10 @@ async def duplicate_variant(
         )
     ).all()
 
-    for task, order in rows:
+    task_kb_base = await next_task_kb_number(session, template.subject)
+    for offset, (task, order) in enumerate(rows):
         clone = _clone_task(task, subject=template.subject, author_id=current_user.id)
+        clone.kb_number = task_kb_base + offset
         session.add(clone)
         await session.flush()
         session.add(

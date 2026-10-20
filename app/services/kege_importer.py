@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import Stimulus, Task, TaskFile, TestTemplate, TestTemplateTask
 from app.core.grading import task_max_points
+from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
 from app.subjects import get_profile
 
 logger = logging.getLogger(__name__)
@@ -251,6 +252,9 @@ async def import_kim_to_db(
     # 4. Обрабатываем каждую задачу (включая подзадачи 19/20/21) и сохраняем в БД
     #    Заодно собираем группы «общего условия»: тройки 19/20/21 с одним taskId.
     stimulus_groups: Dict[int, List[Task]] = {}
+    # Номер в базе знаний выдаём только новым заданиям, счётчик ведём локально
+    # (один запрос за импорт вместо запроса на каждое задание).
+    next_kb_number = await next_task_kb_number(session, "informatics")
     for order_index, task_data in enumerate(normalize_kim_tasks(raw_tasks), start=1):
         ext_task_id = task_data.get("taskId")
         task_number = task_data.get("number")
@@ -270,12 +274,14 @@ async def import_kim_to_db(
             task = Task(
                 external_task_id=ext_task_id,
                 number=task_number,
+                kb_number=next_kb_number,
                 text=task_data.get("text", ""),
                 key=str(task_data.get("key") or ""),
                 comment=task_data.get("comment"),
                 solve_text=task_data.get("solution"),
                 **_informatics_task_fields(task_number, task_data.get("key")),
             )
+            next_kb_number += 1
             session.add(task)
             await session.flush()  # Получаем task.id (UUID)
         else:
@@ -365,6 +371,7 @@ async def import_kim_to_db(
                 kind="text",
                 title=title,
                 numbers=_group_numbers_label(),
+                kb_number=await next_stimulus_kb_number(session, "informatics"),
                 content=parent.text,
                 # Общее условие варианта — не личное: видно всем учителям предмета.
                 is_public=True,

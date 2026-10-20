@@ -4,6 +4,7 @@ import type { StimulusResponse, SubjectProfile, TaskPreview, VariantDetailRespon
 definePageMeta({ title: 'Вариант (КИМ)', roles: ['teacher', 'admin'] })
 
 const route = useRoute()
+const router = useRouter()
 const api = useVariantsApi()
 const constructorApi = useConstructorApi()
 const subjectsApi = useSubjectsApi()
@@ -25,9 +26,7 @@ const search = ref('')
 const visibilitySaving = ref(false)
 const downloadingFiles = ref(false)
 
-// Конструктор: форма задания, удаление, перестановка, экспорт, предпросмотр.
-const taskFormOpen = ref(false)
-const editingTask = ref<TaskPreview | null>(null)
+// Конструктор: удаление, перестановка, экспорт, предпросмотр.
 const knowledgePickerOpen = ref(false)
 const removeOpen = ref(false)
 const removeTarget = ref<TaskPreview | null>(null)
@@ -133,13 +132,26 @@ function visibleStimulus(task: TaskPreview): StimulusResponse | null {
 }
 
 function openCreate() {
-  editingTask.value = null
-  taskFormOpen.value = true
+  router.push({
+    path: '/dashboard/task',
+    query: {
+      subject: variant.value?.subject ?? '',
+      variant: variantId,
+      returnTo: `/dashboard/variants/${variantId}`
+    }
+  })
 }
 
 function openEdit(task: TaskPreview) {
-  editingTask.value = task
-  taskFormOpen.value = true
+  router.push({
+    path: '/dashboard/task',
+    query: {
+      subject: variant.value?.subject ?? '',
+      variant: variantId,
+      task: task.task_id,
+      returnTo: `/dashboard/variants/${variantId}`
+    }
+  })
 }
 
 /** Открывает выбор заданий из базы знаний (ТЗ, раздел 8). */
@@ -531,7 +543,7 @@ async function duplicateTask(task: TaskPreview) {
               class="rounded-lg bg-elevated/60 px-3 py-2 text-sm text-toned"
             >
               <p class="text-xs font-medium text-muted uppercase tracking-wide mb-1">
-                Общее условие
+                {{ visibleStimulus(task)?.numbers ? `Группа номеров №${visibleStimulus(task)?.numbers}` : 'Общее условие' }}
               </p>
               <TaskHtml :html="visibleStimulus(task)?.content" />
             </div>
@@ -683,16 +695,6 @@ async function duplicateTask(task: TaskPreview) {
         </div>
       </div>
     </template>
-
-    <TaskFormModal
-      v-if="variant"
-      v-model:open="taskFormOpen"
-      :variant-id="variantId"
-      :subject="variant.subject ?? ''"
-      :profile="profile"
-      :task="editingTask"
-      @saved="onTaskSaved"
-    />
 
     <KnowledgeTaskPickerModal
       v-if="variant && variant.subject"

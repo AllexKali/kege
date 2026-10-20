@@ -147,11 +147,15 @@ class Task(Base):
     __table_args__ = (
         UniqueConstraint("external_task_id", "number", name="uq_tasks_external_task_id_number"),
         UniqueConstraint("id", "subject", name="uq_tasks_id_subject"),
+        UniqueConstraint("kb_number", "subject", name="uq_tasks_kb_number_subject"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     external_task_id: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)  # taskId из JSON (kompege); None для ручных заданий
     number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)                 # Номер КЕГЭ (1-27)
+    # Порядковый номер задания в базе знаний (ТЗ, раздел 8): «№17» рядом с
+    # номером КЕГЭ. Уникален внутри предмета; присваивается при создании.
+    kb_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     text: Mapped[str] = mapped_column(Text, nullable=False)                                   # HTML условие
     key: Mapped[str] = mapped_column(String(255), nullable=False)                            # Правильный ответ
     comment: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)               # Автор / Источник
@@ -211,7 +215,14 @@ class Stimulus(Base):
 
     __tablename__ = "stimuli"
 
+    __table_args__ = (
+        UniqueConstraint("kb_number", "subject", name="uq_stimuli_kb_number_subject"),
+    )
+
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Порядковый номер группы номеров в базе знаний («Группа №3»); уникален
+    # внутри предмета, присваивается при создании.
+    kb_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     subject: Mapped[str] = mapped_column(
         String(50), ForeignKey("subjects.code", ondelete="RESTRICT"),
         default="informatics", server_default="informatics", nullable=False, index=True,

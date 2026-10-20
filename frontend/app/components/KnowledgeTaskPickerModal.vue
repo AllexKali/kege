@@ -179,7 +179,7 @@ async function confirm() {
                   @update:model-value="toggleGroup(group)"
                 />
                 <UBadge
-                  :label="`Общее условие · ${group.tasks.length} зад.`"
+                  :label="group.stimulus.numbers ? `№${group.stimulus.numbers} · ${group.tasks.length} зад.` : `Общее условие · ${group.tasks.length} зад.`"
                   color="primary"
                   variant="subtle"
                 />

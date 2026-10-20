@@ -31,10 +31,6 @@ const onlyUnassigned = ref(false)
 // --- выделение заданий для сборки варианта
 const selectedIds = ref<string[]>([])
 
-// --- форма задания
-const taskFormOpen = ref(false)
-const editingTask = ref<KnowledgeTask | null>(null)
-
 // --- удаление
 const deleteOpen = ref(false)
 const deletingTask = ref<KnowledgeTask | null>(null)
@@ -54,6 +50,8 @@ const variantOptions = ref<VariantResponse[]>([])
 const targetVariantId = ref<number | undefined>(undefined)
 const loadingVariants = ref(false)
 const addingTasks = ref(false)
+
+// --- редактирование группы (stimulus) — на отдельной странице
 
 const subjectOptions = computed(() =>
   subjects.value.map(subject => ({ label: subject.name, value: subject.code }))
@@ -203,17 +201,21 @@ function canManage(task: KnowledgeTask): boolean {
 // --------------------------------------------------------- форма задания
 
 function openCreate() {
-  editingTask.value = null
-  taskFormOpen.value = true
+  router.push({
+    path: '/dashboard/task',
+    query: { subject: subjectFilter.value, returnTo: '/dashboard/knowledge' }
+  })
 }
 
 function openEdit(task: KnowledgeTask) {
-  editingTask.value = task
-  taskFormOpen.value = true
-}
-
-function onSaved() {
-  loadTasks()
+  router.push({
+    path: '/dashboard/task',
+    query: {
+      subject: subjectFilter.value,
+      task: task.task_id,
+      returnTo: '/dashboard/knowledge'
+    }
+  })
 }
 
 // --------------------------------------------------------------- удаление
@@ -337,6 +339,13 @@ const variantSelectOptions = computed(() =>
     value: variant.id
   }))
 )
+
+function openGroupEdit(stimulusId: string) {
+  router.push({
+    path: '/dashboard/knowledge-group',
+    query: { subject: subjectFilter.value, stimulus: stimulusId }
+  })
+}
 </script>
 
 <template>
@@ -401,7 +410,7 @@ const variantSelectOptions = computed(() =>
             />
             <UInput
               v-model="search"
-              placeholder="Поиск по тексту или ответу"
+              placeholder="Поиск: текст, ответ, № задания"
               icon="i-lucide-search"
               aria-label="Поиск"
               class="w-full sm:w-64"
@@ -470,7 +479,13 @@ const variantSelectOptions = computed(() =>
                 @update:model-value="toggleGroup(group)"
               />
               <UBadge
-                :label="`Общее условие · ${group.tasks.length} зад.`"
+                v-if="group.stimulus.kb_number != null"
+                :label="`Группа №${group.stimulus.kb_number}`"
+                color="primary"
+                variant="solid"
+              />
+              <UBadge
+                :label="group.stimulus.numbers ? `№${group.stimulus.numbers} · ${group.tasks.length} зад.` : `Общее условие · ${group.tasks.length} зад.`"
                 color="primary"
                 variant="subtle"
               />
@@ -478,10 +493,20 @@ const variantSelectOptions = computed(() =>
                 v-if="group.stimulus.title"
                 class="text-sm font-medium text-highlighted"
               >{{ group.stimulus.title }}</span>
+              <div class="ml-auto">
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  icon="i-lucide-pencil"
+                  label="Изменить группу"
+                  @click="openGroupEdit(group.stimulus.id)"
+                />
+              </div>
             </div>
             <div
               v-if="group.stimulus.content"
-              class="max-h-32 overflow-auto text-sm text-toned"
+              class="max-h-40 overflow-auto text-sm text-toned"
             >
               <TaskHtml :html="group.stimulus.content" />
             </div>
@@ -502,6 +527,12 @@ const variantSelectOptions = computed(() =>
 
               <div class="min-w-0 flex-1 space-y-1">
                 <div class="flex flex-wrap items-center gap-2">
+                  <UBadge
+                    v-if="task.kb_number != null"
+                    :label="`№${task.kb_number}`"
+                    color="primary"
+                    variant="solid"
+                  />
                   <UBadge
                     :label="`№${task.exam_number ?? task.number}`"
                     color="neutral"
@@ -611,16 +642,6 @@ const variantSelectOptions = computed(() =>
         />
       </div>
     </div>
-
-    <!-- Форма задания (режим базы знаний: без варианта) -->
-    <TaskFormModal
-      v-model:open="taskFormOpen"
-      :variant-id="null"
-      :subject="subjectFilter"
-      :profile="profile"
-      :task="editingTask"
-      @saved="onSaved"
-    />
 
     <!-- Удаление задания -->
     <UModal

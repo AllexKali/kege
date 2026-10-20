@@ -627,17 +627,26 @@ async function submit() {
             <!-- Правильный ответ в тренажёре не показывается сразу - только после завершения тренировки -->
           </div>
 
-          <!-- Общее условие группы заданий (текст источника, схема) -->
+          <!-- Группа номеров: общее условие заданий 19–21 (текст источника, схема) -->
           <div
             v-if="activeTask.stimulus && shouldShowStimulus(activeTask.stimulus, activeTask.text)"
             class="space-y-2 rounded-xl border border-default bg-elevated/40 p-4"
           >
-            <p
-              v-if="activeTask.stimulus.title"
-              class="text-sm font-semibold text-highlighted"
-            >
-              {{ activeTask.stimulus.title }}
-            </p>
+            <div class="flex flex-wrap items-center gap-2">
+              <UBadge
+                v-if="activeTask.stimulus.numbers"
+                :label="`№${activeTask.stimulus.numbers}`"
+                color="primary"
+                variant="subtle"
+                size="sm"
+              />
+              <p
+                v-if="activeTask.stimulus.title"
+                class="text-sm font-semibold text-highlighted"
+              >
+                {{ activeTask.stimulus.title }}
+              </p>
+            </div>
             <div
               class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg"
             >

@@ -216,6 +216,65 @@ async def test_list_groups_by_stimulus(client, admin_headers):
     assert all(task["stimulus"]["title"] == "Общее" for task in body)
 
 
+async def test_update_kb_task_links_and_unlinks_group(client, admin_headers):
+    """PATCH базы знаний: явный null убирает задание из группы, id — возвращает."""
+    stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "numbers": "19–21", "content": "текст"},
+        headers=admin_headers,
+    )
+    assert stimulus.status_code == 201, stimulus.text
+    stimulus_id = stimulus.json()["id"]
+
+    created = await _create_kb_task(
+        client, admin_headers, exam_number=19, stimulus_id=stimulus_id
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["task_id"]
+    assert created.json()["stimulus"]["numbers"] == "19–21"
+
+    # Отвязка: явный null.
+    unlinked = await client.patch(
+        f"/api/v1/knowledge/tasks/{task_id}",
+        json={"stimulus_id": None},
+        headers=admin_headers,
+    )
+    assert unlinked.status_code == 200, unlinked.text
+    assert unlinked.json()["stimulus_id"] is None
+    assert unlinked.json()["stimulus"] is None
+
+    # Правка текста без поля stimulus_id привязку не восстанавливает.
+    edited = await client.patch(
+        f"/api/v1/knowledge/tasks/{task_id}",
+        json={"text": "<p>Обновлено</p>"},
+        headers=admin_headers,
+    )
+    assert edited.status_code == 200, edited.text
+    assert edited.json()["text"] == "<p>Обновлено</p>"
+    assert edited.json()["stimulus_id"] is None
+
+    # Обратная привязка.
+    relinked = await client.patch(
+        f"/api/v1/knowledge/tasks/{task_id}",
+        json={"stimulus_id": stimulus_id},
+        headers=admin_headers,
+    )
+    assert relinked.status_code == 200, relinked.text
+    assert relinked.json()["stimulus_id"] == stimulus_id
+
+
+async def test_update_kb_task_forbidden_for_other_author(
+    client, admin_headers, teacher_headers, teacher2_headers
+):
+    task_id = (await _create_kb_task(client, teacher_headers)).json()["task_id"]
+    resp = await client.patch(
+        f"/api/v1/knowledge/tasks/{task_id}",
+        json={"stimulus_id": None},
+        headers=teacher2_headers,
+    )
+    assert resp.status_code == 403, resp.text
+
+
 async def test_get_and_delete_kb_task(client, admin_headers):
     task_id = (await _create_kb_task(client, admin_headers)).json()["task_id"]
 
@@ -272,3 +331,155 @@ async def test_patch_kb_task_via_tasks_endpoint(client, admin_headers):
 async def test_unknown_task_404(client, admin_headers):
     resp = await client.get(f"/api/v1/knowledge/tasks/{uuid.uuid4()}", headers=admin_headers)
     assert resp.status_code == 404
+
+
+# ------------------------------------------------ порядковые номера в базе знаний
+
+
+async def test_task_kb_number_is_sequential_per_subject(client, admin_headers):
+    """Порядковый номер задания растёт в пределах предмета и не зависит от других."""
+    first = await _create_kb_task(client, admin_headers, subject="informatics", exam_number=1)
+    second = await _create_kb_task(client, admin_headers, subject="informatics", exam_number=2)
+    assert first.json()["kb_number"] == 1
+    assert second.json()["kb_number"] == 2
+
+    # Другой предмет — свой счётчик.
+    history = await _create_kb_task(
+        client, admin_headers, subject="history", exam_number=1,
+        answer_type="matching", key="23",
+    )
+    assert history.status_code == 201, history.text
+    assert history.json()["kb_number"] == 1
+
+
+async def test_task_created_in_variant_gets_kb_number(client, admin_headers):
+    variant = await _create_variant(client, admin_headers)
+    variant_id = variant.json()["id"]
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks",
+        json={"exam_number": 1, "answer_type": "text", "key": "1", "text": "<p>x</p>"},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    task_id = resp.json()["id"]
+
+    got = await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+    assert got.json()["kb_number"] is not None
+
+
+async def test_search_by_kb_number(client, admin_headers):
+    """Число в поиске находит задание по порядковому номеру в базе знаний."""
+    created = await _create_kb_task(
+        client, admin_headers, subject="informatics", exam_number=1, text="<p>условие</p>"
+    )
+    kb_number = created.json()["kb_number"]
+
+    listed = await client.get(
+        f"/api/v1/knowledge/tasks?subject=informatics&search={kb_number}",
+        headers=admin_headers,
+    )
+    assert listed.status_code == 200, listed.text
+    assert [task["task_id"] for task in listed.json()] == [created.json()["task_id"]]
+
+
+async def test_group_kb_number_is_sequential_per_subject(client, admin_headers):
+    """Порядковый номер группы растёт в пределах предмета."""
+    first = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "content": "a"},
+        headers=admin_headers,
+    )
+    second = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "content": "b"},
+        headers=admin_headers,
+    )
+    assert first.json()["kb_number"] == 1
+    assert second.json()["kb_number"] == 2
+
+    history = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "history", "kind": "text", "content": "c"},
+        headers=admin_headers,
+    )
+    assert history.json()["kb_number"] == 1
+
+
+async def test_task_exposes_group_kb_number(client, admin_headers):
+    """Задание в группе отдаёт порядковый номер группы в ссылке на условие."""
+    stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "numbers": "19–21", "content": "т"},
+        headers=admin_headers,
+    )
+    stimulus_id = stimulus.json()["id"]
+    kb_number = stimulus.json()["kb_number"]
+
+    created = await _create_kb_task(
+        client, admin_headers, exam_number=19, stimulus_id=stimulus_id
+    )
+    assert created.json()["stimulus"]["kb_number"] == kb_number
+
+
+# ------------------------------------------------- удаление группы и её заданий
+
+
+async def _create_group_with_members(client, headers, numbers=(19, 20, 21), label="19–21"):
+    stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "numbers": label, "content": "усл"},
+        headers=headers,
+    )
+    assert stimulus.status_code == 201, stimulus.text
+    stimulus_id = stimulus.json()["id"]
+    task_ids = []
+    for number in numbers:
+        resp = await _create_kb_task(
+            client, headers, exam_number=number, stimulus_id=stimulus_id
+        )
+        assert resp.status_code == 201, resp.text
+        task_ids.append(resp.json()["task_id"])
+    return stimulus_id, task_ids
+
+
+async def test_delete_group_without_tasks_unlinks_members(client, admin_headers):
+    """Обычное удаление группы: задания остаются, но теряют общее условие."""
+    stimulus_id, task_ids = await _create_group_with_members(client, admin_headers)
+
+    resp = await client.delete(f"/api/v1/stimuli/{stimulus_id}", headers=admin_headers)
+    assert resp.status_code == 204, resp.text
+
+    # Группа удалена, задания живы и отвязаны.
+    assert (await client.get(f"/api/v1/stimuli/{stimulus_id}", headers=admin_headers)).status_code == 404
+    for task_id in task_ids:
+        got = await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+        assert got.status_code == 200, got.text
+        assert got.json()["stimulus_id"] is None
+
+
+async def test_delete_group_with_tasks_removes_members(client, admin_headers):
+    """Удаление группы вместе с заданиями: задания-номера тоже удаляются."""
+    stimulus_id, task_ids = await _create_group_with_members(client, admin_headers)
+
+    resp = await client.delete(
+        f"/api/v1/stimuli/{stimulus_id}?with_tasks=true", headers=admin_headers
+    )
+    assert resp.status_code == 204, resp.text
+
+    assert (await client.get(f"/api/v1/stimuli/{stimulus_id}", headers=admin_headers)).status_code == 404
+    for task_id in task_ids:
+        got = await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+        assert got.status_code == 404, got.text
+
+
+async def test_delete_group_with_tasks_rejects_other_author(
+    client, admin_headers, teacher_headers
+):
+    """Чужую группу удалять нельзя (в том числе вместе с заданиями)."""
+    stimulus_id, _ = await _create_group_with_members(client, admin_headers)
+    resp = await client.delete(
+        f"/api/v1/stimuli/{stimulus_id}?with_tasks=true", headers=teacher_headers
+    )
+    assert resp.status_code == 403
+
+

@@ -48,6 +48,39 @@ def test_social_studies_structure_from_tz():
     assert profile.task_spec(17).part == 2
 
 
+# ------------------------------------------------------ группы номеров (блоки)
+
+def test_informatics_group_of_triple():
+    """19–21 — блок с общим условием: одинаковая метка, шаблон — №19."""
+    profile = get_profile("informatics")
+    assert [profile.task_spec(n).group for n in (19, 20, 21)] == ["19–21"] * 3
+    assert profile.task_spec(18).group is None
+    assert profile.task_spec(22).group is None
+    # Шаблон группы — первый (наименьший) номер блока.
+    assert profile.group_numbers(19) == [19, 20, 21]
+    assert profile.group_numbers(21) == [19, 20, 21]
+    assert profile.group_numbers(18) == []
+
+
+def test_history_groups_from_tz():
+    """История: блоки 9–12 ( источник ) и 16–17."""
+    profile = get_profile("history")
+    assert profile.group_numbers(9) == [9, 10, 11, 12]
+    assert profile.group_numbers(12) == [9, 10, 11, 12]
+    assert profile.group_numbers(16) == [16, 17]
+    assert profile.group_numbers(8) == []
+    assert profile.group_numbers(13) == []
+    # Типы ответа внутри блока не меняются от группировки.
+    assert profile.task_spec(12).answer_types == ("multi_select",)
+    assert profile.task_spec(16).answer_types == ("extended",)
+
+
+def test_task_spec_is_grouped_flag():
+    profile = get_profile("informatics")
+    assert profile.task_spec(19).is_grouped is True
+    assert profile.task_spec(1).is_grouped is False
+
+
 # ---------------------------------------------------------------- валидация задания
 
 def test_validate_task_accepts_valid_spec():

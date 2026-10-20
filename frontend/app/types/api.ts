@@ -168,6 +168,8 @@ export interface StimulusResponse {
   title: string | null
   /** Подпись номерной группы («19–21»); null — выводится из состава. */
   numbers: string | null
+  /** Порядковый номер группы в базе знаний («Группа №3»). */
+  kb_number: number | null
   content: string
   author_id: string | null
   is_public: boolean
@@ -235,6 +237,8 @@ export interface StimulusRef {
   title: string | null
   /** Подпись номерной группы («19–21»); null — выводится из состава. */
   numbers?: string | null
+  /** Порядковый номер группы в базе знаний («Группа №3»). */
+  kb_number?: number | null
   content: string
 }
 
@@ -247,6 +251,8 @@ export interface KnowledgeTask {
   task_id: string
   subject: string
   number: number
+  /** Порядковый номер задания в базе знаний («№17»). */
+  kb_number: number | null
   exam_number: number | null
   part: number
   max_score: number | null

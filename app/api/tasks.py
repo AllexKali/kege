@@ -512,6 +512,8 @@ class TaskResponse(BaseModel):
     id: uuid.UUID
     external_task_id: Optional[int] = None
     number: int
+    # Порядковый номер задания в базе знаний («№17»).
+    kb_number: Optional[int] = None
     text: str
     key: str
     comment: Optional[str] = None

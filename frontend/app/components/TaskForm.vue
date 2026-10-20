@@ -8,6 +8,8 @@ import type {
   TaskPreview
 } from '~/types/api'
 import { defaultScoringConfig } from '~/utils/taskSpec'
+import { shouldShowStimulus, stimulusSelectLabel } from '~/utils/stimulus'
+import RichTextEditor from '~/components/RichTextEditor.vue'
 
 /**
  * Форма задания конструктора (Этап 2, ТЗ разделы 5, 8): создание и правка.
@@ -18,12 +20,13 @@ import { defaultScoringConfig } from '~/utils/taskSpec'
  * Данные профиля предмета (номера, части, баллы, допустимые типы) приходят
  * из backend, чтобы не дублировать структуру экзамена во фронтенде.
  *
- * Форма работает в двух режимах (ТЗ, раздел 8): внутри варианта (`variantId`
- * задан — задание сразу добавляется в вариант) и в базе знаний (`variantId`
- * пуст — задание сохраняется отдельно и лишь потом попадает в варианты).
+ * Компонент отображается на отдельной странице (`/dashboard/task`), а не в
+ * модальном окне: рядом с полями показывается предпросмотр «как у ученика»
+ * (общая группа, текст задания, виджет ответа). Форма работает в двух режимах
+ * (ТЗ, раздел 8): внутри варианта (`variantId` задан — задание сразу попадает
+ * в вариант) и в базе знаний (`variantId` пуст — задание сохраняется отдельно
+ * и лишь потом попадает в варианты).
  */
-const open = defineModel<boolean>('open', { default: false })
-
 const props = defineProps<{
   /** Вариант, в который добавляется задание; null/undefined — база знаний. */
   variantId?: number | null
@@ -32,10 +35,14 @@ const props = defineProps<{
   task: TaskPreview | KnowledgeTask | null
 }>()
 
-const emit = defineEmits<{ saved: [] }>()
+const emit = defineEmits<{
+  saved: []
+  cancel: []
+}>()
 
 const api = useConstructorApi()
 const knowledgeApi = useKnowledgeApi()
+const router = useRouter()
 const toast = useToast()
 
 const ANSWER_TYPE_LABELS: Record<string, string> = {
@@ -67,10 +74,10 @@ const cellsText = ref('')
 const itemsText = ref('')
 const extendedFields = ref<Array<{ label: string, type: string, max_length: number | null }>>([])
 
-// --- общее условие (stimulus)
+// --- группа номеров (общее условие, stimulus)
 const stimuli = ref<StimulusResponse[]>([])
 const stimulusId = ref<string>('')
-// «Без условия» не может иметь пустой value (USelect Nuxt UI v3) — сентинел.
+// «Без группы» не может иметь пустой value (USelect Nuxt UI v3) — сентинел.
 const NO_STIMULUS = '__none__'
 const stimulusSelect = computed<string>({
   get: () => stimulusId.value || NO_STIMULUS,
@@ -78,11 +85,35 @@ const stimulusSelect = computed<string>({
     stimulusId.value = value === NO_STIMULUS ? '' : value
   }
 })
-const stimulusFormOpen = ref(false)
-const stimulusKind = ref('text')
-const stimulusTitle = ref('')
-const stimulusContent = ref('')
-const stimulusSaving = ref(false)
+
+/** Подпись группы для селекта: «№19–21», иначе заголовок. */
+function stimulusOptionLabel(item: StimulusResponse): string {
+  return stimulusSelectLabel(item)
+}
+
+const stimulusItems = computed(() => [
+  { label: 'Без группы', value: NO_STIMULUS },
+  ...stimuli.value.map(item => ({
+    label: item.numbers
+      ? `${stimulusOptionLabel(item)}${item.title ? ` — ${item.title}` : ''}`
+      : stimulusOptionLabel(item),
+    value: item.id
+  }))
+])
+
+// --- предпросмотр «как у ученика» (справа от формы)
+/** Демонстрационный ответ: в предпросмотре никуда не сохраняется. */
+const previewAnswer = ref('')
+
+/** Текущее общее условие (группа), выбранное в форме. */
+const previewStimulus = computed<StimulusResponse | null>(
+  () => stimuli.value.find(item => item.id === stimulusId.value) ?? null
+)
+
+/** Подпись группы для бейджа: сохранённая метка, иначе метка профиля. */
+const previewGroupLabel = computed(
+  () => previewStimulus.value?.numbers?.trim() || currentSpec.value?.group || ''
+)
 
 // --- медиа
 const fileInput = ref<HTMLInputElement | null>(null)
@@ -156,12 +187,8 @@ watch(examNumber, () => {
   }
 })
 
-watch(open, async (value) => {
-  if (!value) {
-    return
-  }
+onMounted(async () => {
   errorMessage.value = ''
-  stimulusFormOpen.value = false
 
   if (props.task) {
     fillFromTask(props.task)
@@ -434,33 +461,6 @@ function validateRubricForm(): string {
   return ''
 }
 
-async function createStimulus() {
-  if (!stimulusContent.value.trim() && !stimulusTitle.value.trim()) {
-    errorMessage.value = 'Заполните текст или заголовок условия'
-    return
-  }
-  stimulusSaving.value = true
-  errorMessage.value = ''
-  try {
-    const created = await api.createStimulus({
-      subject: props.subject,
-      kind: stimulusKind.value,
-      title: stimulusTitle.value.trim() || null,
-      content: stimulusContent.value
-    })
-    stimuli.value = [created, ...stimuli.value]
-    stimulusId.value = created.id
-    stimulusFormOpen.value = false
-    stimulusTitle.value = ''
-    stimulusContent.value = ''
-    toast.add({ title: 'Условие создано', color: 'success' })
-  } catch (err) {
-    errorMessage.value = apiErrorMessage(err, 'Не удалось создать условие')
-  } finally {
-    stimulusSaving.value = false
-  }
-}
-
 function pickMedia() {
   fileInput.value?.click()
 }
@@ -521,6 +521,9 @@ function buildAnswerSpec(): Record<string, unknown> | null {
       return null
   }
 }
+
+/** Разметка ответа в том виде, как её увидит ученик (из текущих полей формы). */
+const previewAnswerSpec = computed<Record<string, unknown> | null>(() => buildAnswerSpec())
 
 /**
  * Конфигурация проверки выбирается автоматически по типу ответа — стратегию и
@@ -595,21 +598,19 @@ async function save() {
       try {
         await api.saveRubric(savedTaskId, buildRubricPayload())
       } catch (err) {
-        // Задание уже сохранено — не создаём дубликат: закрываем форму и
-        // сообщаем, что рубрику нужно поправить отдельно.
+        // Задание уже сохранено — не создаём дубликат: сообщаем, что рубрику
+        // нужно поправить отдельно, и всё равно уходим к списку.
         toast.add({
           title: props.task ? 'Задание сохранено' : 'Задание добавлено',
           description: apiErrorMessage(err, 'Не удалось сохранить рубрику'),
           color: 'warning'
         })
-        open.value = false
         emit('saved')
         return
       }
     }
 
     toast.add({ title: props.task ? 'Задание сохранено' : 'Задание добавлено', color: 'success' })
-    open.value = false
     emit('saved')
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось сохранить задание')
@@ -620,13 +621,17 @@ async function save() {
 </script>
 
 <template>
-  <UModal
-    v-model:open="open"
-    :title="isEdit ? 'Задание' : 'Новое задание'"
-    :description="profile ? `Предмет: ${profile.name}` : undefined"
-    :ui="{ content: 'sm:max-w-3xl' }"
-  >
-    <template #body>
+  <div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_380px]">
+    <!-- Форма задания -->
+    <UCard>
+      <template #header>
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-base font-semibold text-highlighted">
+            {{ isEdit ? 'Параметры задания' : 'Новое задание' }}
+          </h2>
+        </div>
+      </template>
+
       <div class="space-y-5">
         <UAlert
           v-if="errorMessage"
@@ -1181,54 +1186,60 @@ async function save() {
           множественный выбор — по множеству, короткий текст — точное совпадение.
         </p>
 
-        <!-- Общее условие -->
+        <!-- Группа номеров (общее условие) -->
         <div class="space-y-3 rounded-lg border border-default p-4">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-sm font-medium text-highlighted">Группа номеров</span>
+            <UBadge
+              v-if="currentSpec?.group"
+              :label="`групповой №${currentSpec.group}`"
+              color="primary"
+              variant="subtle"
+              size="sm"
+            />
+            <UBadge
+              v-else-if="currentSpec"
+              label="сольное"
+              color="neutral"
+              variant="subtle"
+              size="sm"
+            />
+          </div>
+          <p
+            v-if="currentSpec?.group"
+            class="text-xs text-muted"
+          >
+            Номер {{ examNumber }} входит в блок с общим условием (шаблон — №{{ currentSpec.group.split('–')[0] }}).
+            Задания блока можно привязать к одной группе — общее условие показывается ученику.
+          </p>
+          <p
+            v-else-if="currentSpec"
+            class="text-xs text-muted"
+          >
+            Сольное задание. При необходимости его всё равно можно привязать к группе номеров.
+          </p>
           <UFormField
-            label="Общее условие (stimulus)"
+            label="Группа (общее условие)"
             name="stimulus_id"
           >
             <USelect
               v-model="stimulusSelect"
-              :items="[{ label: 'Без условия', value: NO_STIMULUS }, ...stimuli.map(item => ({ label: item.title || `${item.kind} · ${item.id.slice(0, 8)}`, value: item.id }))]"
+              :items="stimulusItems"
               class="w-full"
             />
           </UFormField>
+          <p class="text-xs text-muted">
+            Создание и редактирование группы — на отдельной странице: видно состав
+            и предпросмотр того, как условие увидят ученики.
+          </p>
           <UButton
-            :label="stimulusFormOpen ? 'Отменить создание условия' : 'Создать новое условие'"
-            :icon="stimulusFormOpen ? 'i-lucide-x' : 'i-lucide-plus'"
+            label="Создать группу номеров"
+            icon="i-lucide-plus"
             color="neutral"
             variant="subtle"
             size="xs"
-            @click="stimulusFormOpen = !stimulusFormOpen"
+            @click="router.push({ path: '/dashboard/knowledge-group', query: { subject: props.subject, numbers: currentSpec?.group ?? '' } })"
           />
-          <div
-            v-if="stimulusFormOpen"
-            class="space-y-3 rounded-md bg-elevated/50 p-3"
-          >
-            <USelect
-              v-model="stimulusKind"
-              :items="[{ label: 'Текст', value: 'text' }, { label: 'Изображение', value: 'image' }, { label: 'Схема', value: 'scheme' }, { label: 'Таблица', value: 'table' }, { label: 'Фрагменты', value: 'fragments' }]"
-              class="w-full"
-            />
-            <UInput
-              v-model="stimulusTitle"
-              placeholder="Заголовок (необязательно)"
-              class="w-full"
-            />
-            <RichTextEditor
-              v-model="stimulusContent"
-              placeholder="Текст источника…"
-              class="w-full"
-            />
-            <UButton
-              label="Создать условие"
-              icon="i-lucide-check"
-              color="primary"
-              size="sm"
-              :loading="stimulusSaving"
-              @click="createStimulus"
-            />
-          </div>
         </div>
 
         <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
@@ -1253,24 +1264,120 @@ async function save() {
           </UFormField>
         </div>
       </div>
-    </template>
 
-    <template #footer>
-      <div class="flex w-full items-center justify-end gap-2">
-        <UButton
-          label="Отмена"
-          color="neutral"
-          variant="ghost"
-          @click="open = false"
+      <template #footer>
+        <div class="flex w-full items-center justify-end gap-2">
+          <UButton
+            label="Отмена"
+            color="neutral"
+            variant="ghost"
+            @click="emit('cancel')"
+          />
+          <UButton
+            :label="isEdit ? 'Сохранить' : 'Добавить'"
+            icon="i-lucide-check"
+            color="primary"
+            :loading="saving"
+            @click="save"
+          />
+        </div>
+      </template>
+    </UCard>
+
+    <!-- Предпросмотр «как у ученика» -->
+    <UCard class="h-fit xl:sticky xl:top-4">
+      <template #header>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <h2 class="text-base font-semibold text-highlighted">
+            Предпросмотр для ученика
+          </h2>
+          <UBadge
+            v-if="previewGroupLabel"
+            :label="`№${previewGroupLabel}`"
+            color="primary"
+            variant="subtle"
+            size="sm"
+          />
+        </div>
+      </template>
+
+      <div class="space-y-4">
+        <div class="flex flex-wrap items-center gap-2">
+          <UBadge
+            :label="`№${examNumber}`"
+            color="primary"
+            variant="solid"
+            size="sm"
+          />
+          <UBadge
+            v-if="currentSpec?.max_score"
+            :label="`${currentSpec.max_score} б.`"
+            color="neutral"
+            variant="subtle"
+            size="sm"
+          />
+          <UBadge
+            :label="ANSWER_TYPE_LABELS[answerType] ?? answerType"
+            color="neutral"
+            variant="subtle"
+            size="sm"
+          />
+        </div>
+
+        <!-- Общая группа: показываем, если условие не дублирует текст задания -->
+        <div
+          v-if="previewStimulus && shouldShowStimulus({ content: previewStimulus.content }, text)"
+          class="space-y-2 rounded-lg bg-elevated/60 px-3 py-2 text-sm text-toned"
+        >
+          <div class="flex flex-wrap items-center gap-2">
+            <UBadge
+              v-if="previewStimulus.numbers"
+              :label="`№${previewStimulus.numbers}`"
+              color="primary"
+              variant="subtle"
+              size="sm"
+            />
+            <p
+              v-if="previewStimulus.title"
+              class="text-sm font-semibold text-highlighted"
+            >
+              {{ previewStimulus.title }}
+            </p>
+          </div>
+          <div class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg">
+            <TaskHtml :html="previewStimulus.content" />
+          </div>
+        </div>
+
+        <div
+          v-if="text.trim()"
+          class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-x-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+        >
+          <TaskHtml :html="text" />
+        </div>
+        <p
+          v-else
+          class="text-sm italic text-muted"
+        >
+          Текст задания пока пуст.
+        </p>
+
+        <AnswerWidget
+          v-model="previewAnswer"
+          :answer-type="answerType"
+          :spec="previewAnswerSpec"
         />
-        <UButton
-          :label="isEdit ? 'Сохранить' : 'Добавить'"
-          icon="i-lucide-check"
-          color="primary"
-          :loading="saving"
-          @click="save"
-        />
+
+        <div
+          v-if="answerType !== 'extended' && key.trim()"
+          class="space-y-1 border-t border-default pt-3"
+        >
+          <p class="text-xs font-medium text-muted uppercase tracking-wide">
+            Ключ (правильный ответ)
+          </p>
+          <span class="font-mono whitespace-pre-line text-sm text-highlighted">{{ formatAnswerLines(key) }}</span>
+        </div>
       </div>
-    </template>
-  </UModal>
+    </UCard>
+  </div>
 </template>

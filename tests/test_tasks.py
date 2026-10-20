@@ -188,6 +188,9 @@ async def test_import_creates_stimulus_for_triples(client, admin_headers, monkey
     assert a19["stimulus"]["content"] == "<p>19a</p>"
     assert b19["stimulus"]["content"] == "<p>19b</p>"
     assert a19["stimulus"]["title"] == "КИМ 98003 · задания 19–21"
+    # Подпись номерной группы — из профиля предмета (19–21).
+    assert a19["stimulus"]["numbers"] == "19–21"
+    assert b19["stimulus"]["numbers"] == "19–21"
 
 
 async def test_reimport_keeps_single_stimulus_per_triple(client, admin_headers, monkeypatch):

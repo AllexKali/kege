@@ -238,15 +238,20 @@ function submit() {
     </UFormField>
 
     <UFormField
-      label="Общее условие (стимул)"
+      label="Группа номеров (общее условие)"
       name="stimulus_id"
       hint="Необязательно"
     >
       <USelect
         v-model="stimulusIdModel"
         :items="[
-          { value: '', label: 'Без общего условия' },
-          ...stimuli.map(item => ({ value: item.id, label: item.title || item.id }))
+          { value: '', label: 'Без группы' },
+          ...stimuli.map(item => ({
+            value: item.id,
+            label: item.numbers
+              ? `№${item.numbers}${item.title ? ` — ${item.title}` : ''}`
+              : (item.title || item.id)
+          }))
         ]"
       />
     </UFormField>

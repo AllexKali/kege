@@ -323,12 +323,21 @@ async function reopen() {
             v-if="detail.task.stimulus && shouldShowStimulus(detail.task.stimulus, detail.task.text)"
             class="mb-4 rounded-lg border border-default bg-elevated/40 p-3"
           >
-            <p
-              v-if="detail.task.stimulus.title"
-              class="mb-1 text-sm font-medium text-highlighted"
-            >
-              {{ detail.task.stimulus.title }}
-            </p>
+            <div class="mb-1 flex flex-wrap items-center gap-2">
+              <UBadge
+                v-if="detail.task.stimulus.numbers"
+                :label="`№${detail.task.stimulus.numbers}`"
+                color="primary"
+                variant="subtle"
+                size="sm"
+              />
+              <p
+                v-if="detail.task.stimulus.title"
+                class="text-sm font-medium text-highlighted"
+              >
+                {{ detail.task.stimulus.title }}
+              </p>
+            </div>
             <TaskHtml :html="detail.task.stimulus.content" />
           </div>
 

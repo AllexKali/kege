@@ -41,6 +41,10 @@ export function useKnowledgeApi() {
     deleteTask: (taskId: string) =>
       request<null>(`/api/v1/knowledge/tasks/${taskId}`, { method: 'DELETE' }),
 
+    /** Обновить задание в базе знаний. */
+    updateTask: (taskId: string, body: Partial<KnowledgeTaskCreate> & { stimulus_id?: string | null }) =>
+      request<KnowledgeTask>(`/api/v1/knowledge/tasks/${taskId}`, { method: 'PATCH', body }),
+
     /** Создать вариант из выбранных заданий (сортирует по номеру). */
     createVariantFromTasks: (body: VariantFromTasksCreate) =>
       request<VariantResponse>('/api/v1/knowledge/variants/from-tasks', {

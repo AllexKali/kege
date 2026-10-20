@@ -59,6 +59,23 @@ class SubjectProfile:
     def task_spec(self, exam_number: int) -> Optional[TaskSpec]:
         return self.task_specs.get(exam_number)
 
+    def group_specs(self, group: str) -> list[TaskSpec]:
+        """Номера одного блока с общим условием (по метке группы)."""
+        return sorted(
+            (spec for spec in self.task_specs.values() if spec.group == group),
+            key=lambda spec: spec.exam_number,
+        )
+
+    def group_numbers(self, exam_number: int) -> list[int]:
+        """Номера блока, в который входит ``exam_number`` (пусто — сольное).
+
+        Шаблон группы — первый (наименьший) номер блока.
+        """
+        spec = self.task_spec(exam_number)
+        if spec is None or spec.group is None:
+            return []
+        return [item.exam_number for item in self.group_specs(spec.group)]
+
     def validate_task(
         self,
         *,

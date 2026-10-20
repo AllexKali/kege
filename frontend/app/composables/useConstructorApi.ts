@@ -109,8 +109,11 @@ export function useConstructorApi() {
         body
       }),
 
-    /** Удалить условие. */
-    deleteStimulus: (id: string) =>
-      request<null>(`/api/v1/stimuli/${id}`, { method: 'DELETE' })
+    /** Удалить условие (группу). `withTasks` — вместе с заданиями группы. */
+    deleteStimulus: (id: string, options: { withTasks?: boolean } = {}) =>
+      request<null>(`/api/v1/stimuli/${id}`, {
+        method: 'DELETE',
+        query: options.withTasks ? { with_tasks: true } : undefined
+      })
   }
 }
