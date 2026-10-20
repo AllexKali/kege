@@ -18,7 +18,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.access import can_access_variant, has_subject, is_admin
+from app.api.access import can_access_variant, can_manage_stimulus, has_subject, is_admin
 from app.api.deps import require_role
 from app.api.tasks import TaskResponse, VariantResponse, _count_tasks
 from app.core.business_log import log_event
@@ -135,6 +135,24 @@ async def _require_manage(session: AsyncSession, user: User, template: TestTempl
         raise HTTPException(status_code=403, detail="Редактировать может только автор или администратор")
     if not await has_subject(session, user, template.subject):
         raise HTTPException(status_code=403, detail="Нет доступа к предмету варианта")
+
+
+async def _require_stimulus_owned(
+    session: AsyncSession, user: User, stimulus_id: Optional[uuid.UUID]
+) -> None:
+    """Привязать задание можно только к своей группе (ТЗ, раздел 8)."""
+    if not stimulus_id:
+        return
+    stimulus = (
+        await session.execute(select(Stimulus).where(Stimulus.id == stimulus_id))
+    ).scalar_one_or_none()
+    if not stimulus:
+        raise HTTPException(status_code=404, detail="Общее условие не найдено")
+    if not can_manage_stimulus(user, stimulus):
+        raise HTTPException(
+            status_code=403,
+            detail="Привязать задание к чужой группе может только её автор",
+        )
 
 
 def _require_profile(subject: str):
@@ -269,6 +287,7 @@ async def add_task(
             )
     else:
         key = payload.key or ""
+        await _require_stimulus_owned(session, current_user, payload.stimulus_id)
         part, max_score = _resolve_fields(
             profile,
             exam_number=payload.exam_number,

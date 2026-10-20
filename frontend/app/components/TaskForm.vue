@@ -48,6 +48,7 @@ const api = useConstructorApi()
 const knowledgeApi = useKnowledgeApi()
 const router = useRouter()
 const toast = useToast()
+const { user, isAdmin } = useAuth()
 
 const ANSWER_TYPE_LABELS: Record<string, string> = {
   text: 'Краткий ответ',
@@ -274,7 +275,13 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
 
 async function loadStimuli() {
   try {
-    stimuli.value = await api.listStimuli(props.subject)
+    const all = await api.listStimuli(props.subject)
+    // Привязать задание можно только к своей группе (ТЗ, раздел 8):
+    // администратор видит все, учитель — свои. Чужие группы в выпадающем
+    // списке не предлагаем, чтобы не ловить 403 при сохранении.
+    stimuli.value = isAdmin.value
+      ? all
+      : all.filter(item => item.author_id === user.value?.id)
   } catch {
     stimuli.value = []
   }

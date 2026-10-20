@@ -48,6 +48,11 @@ const canManage = computed(
     && (isAdmin.value || (!!user.value && variant.value.author_id === user.value.id))
 )
 
+/** Править задание может только его автор или администратор (ТЗ, раздел 8). */
+function canManageTask(task: TaskPreview): boolean {
+  return isAdmin.value || (task.author_id != null && task.author_id === user.value?.id)
+}
+
 async function load() {
   if (!Number.isFinite(variantId)) {
     errorMessage.value = 'Некорректный номер варианта'
@@ -394,6 +399,21 @@ async function duplicateTask(task: TaskPreview) {
             variant="subtle"
             icon="i-lucide-hash"
           />
+          <!-- Вариант без КИМ создан автоматически: показываем его номер (id). -->
+          <UBadge
+            v-else
+            :label="`Вариант №${variant.id}`"
+            color="primary"
+            variant="subtle"
+            icon="i-lucide-hash"
+          />
+          <UBadge
+            v-if="variant.external_kim"
+            :label="`№${variant.id}`"
+            color="neutral"
+            variant="subtle"
+            icon="i-lucide-hash"
+          />
           <UBadge
             v-if="variant.subject"
             :label="subjects.find(item => item.code === variant?.subject)?.name ?? variant?.subject ?? ''"
@@ -670,6 +690,7 @@ async function duplicateTask(task: TaskPreview) {
                 />
               </div>
               <UButton
+                v-if="canManageTask(task)"
                 label="Редактировать задание"
                 icon="i-lucide-pencil"
                 color="neutral"

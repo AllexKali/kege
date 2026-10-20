@@ -40,6 +40,7 @@ const assignOpen = ref(false)
 const assignVariantId = ref<number | null>(null)
 
 const columns: TableColumn<VariantResponse>[] = [
+  { accessorKey: 'id', header: sortableHeader('№'), enableSorting: true },
   { accessorKey: 'external_kim', header: sortableHeader('КИМ'), enableSorting: true },
   { accessorKey: 'title', header: sortableHeader('Название'), enableSorting: true },
   { id: 'subject', header: 'Предмет' },
@@ -455,6 +456,12 @@ function formatDate(value?: string | null): string {
         :data="filtered"
         :columns="columns"
       >
+        <template #id-cell="{ row }">
+          <span class="font-mono text-sm text-toned">
+            {{ row.original.id }}
+          </span>
+        </template>
+
         <template #external_kim-cell="{ row }">
           <span class="font-mono text-sm text-toned">
             {{ row.original.external_kim ?? '—' }}

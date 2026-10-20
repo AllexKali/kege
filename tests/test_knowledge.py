@@ -483,3 +483,194 @@ async def test_delete_group_with_tasks_rejects_other_author(
     assert resp.status_code == 403
 
 
+async def test_delete_group_with_tasks_keeps_foreign_members(
+    client, admin_headers, teacher_headers
+):
+    """Удаляя свою группу, учитель не стирает чужие задания — они отвязываются."""
+    # Админ создаёт свою группу с заданиями.
+    stimulus_id, admin_task_ids = await _create_group_with_members(client, admin_headers)
+    # Учитель добавляет своё задание в группу администратора невозможно, поэтому
+    # проверяем обратный случай: у учителя своя группа, куда админ добавил задание.
+    own_stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "numbers": "1–3", "content": "усл"},
+        headers=teacher_headers,
+    )
+    assert own_stimulus.status_code == 201, own_stimulus.text
+    own_stimulus_id = own_stimulus.json()["id"]
+
+    own_task = await _create_kb_task(
+        client, teacher_headers, exam_number=1, stimulus_id=own_stimulus_id
+    )
+    assert own_task.status_code == 201, own_task.text
+    admin_member = await _create_kb_task(
+        client, admin_headers, exam_number=2, stimulus_id=own_stimulus_id
+    )
+    assert admin_member.status_code == 201, admin_member.text
+
+    resp = await client.delete(
+        f"/api/v1/stimuli/{own_stimulus_id}?with_tasks=true", headers=teacher_headers
+    )
+    assert resp.status_code == 204, resp.text
+
+    # Своё задание удалено.
+    assert (
+        await client.get(
+            f"/api/v1/knowledge/tasks/{own_task.json()['task_id']}", headers=teacher_headers
+        )
+    ).status_code == 404
+    # Чужое (админское) задание живо и лишь отвязано от группы.
+    foreign = await client.get(
+        f"/api/v1/knowledge/tasks/{admin_member.json()['task_id']}", headers=admin_headers
+    )
+    assert foreign.status_code == 200, foreign.text
+    assert foreign.json()["stimulus_id"] is None
+    # Чужие задания исходной группы админа тоже не тронуты.
+    for task_id in admin_task_ids:
+        assert (
+            await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+        ).status_code == 200
+
+
+async def test_teacher_cannot_edit_foreign_task_in_own_variant(
+    client, admin_headers, teacher_headers, teacher2_headers
+):
+    """Чужое задание в своём варианте править нельзя (закрытая лазейка)."""
+    # Админ создаёт задание и складывает его в вариант учителя.
+    foreign_task = await _create_kb_task(client, admin_headers, exam_number=1)
+    assert foreign_task.status_code == 201, foreign_task.text
+    task_id = foreign_task.json()["task_id"]
+
+    variant = await _create_variant(client, teacher_headers)
+    variant_id = variant.json()["id"]
+    variant_owner = variant.json()["author_id"]
+    assert variant_owner is not None
+
+    added = await client.post(
+        f"/api/v1/knowledge/variants/{variant_id}/tasks/bulk",
+        json={"task_ids": [task_id]},
+        headers=teacher_headers,
+    )
+    assert added.status_code == 201, added.text
+
+    # Автор варианта не может править чужое задание даже внутри своего варианта.
+    resp = await client.patch(
+        f"/api/v1/tasks/{task_id}", json={"key": "999"}, headers=teacher_headers
+    )
+    assert resp.status_code == 403, resp.text
+    # И удалить тоже.
+    delete_resp = await client.delete(
+        f"/api/v1/knowledge/tasks/{task_id}", headers=teacher_headers
+    )
+    assert delete_resp.status_code == 403, delete_resp.text
+    # Автор задания и администратор по-прежнему могут.
+    assert (
+        await client.patch(f"/api/v1/tasks/{task_id}", json={"key": "999"}, headers=admin_headers)
+    ).status_code == 200
+
+
+async def test_teacher_cannot_attach_task_to_foreign_group(
+    client, admin_headers, teacher_headers
+):
+    """Привязать своё задание к чужой группе нельзя (это правка состава группы)."""
+    foreign_stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "content": "усл"},
+        headers=admin_headers,
+    )
+    assert foreign_stimulus.status_code == 201, foreign_stimulus.text
+    foreign_stimulus_id = foreign_stimulus.json()["id"]
+
+    created = await _create_kb_task(
+        client, teacher_headers, exam_number=1, stimulus_id=foreign_stimulus_id
+    )
+    assert created.status_code == 403, created.text
+
+    # И для существующего своего задания — тоже 403.
+    own = await _create_kb_task(client, teacher_headers, exam_number=2)
+    assert own.status_code == 201, own.text
+    patched = await client.patch(
+        f"/api/v1/knowledge/tasks/{own.json()['task_id']}",
+        json={"stimulus_id": foreign_stimulus_id},
+        headers=teacher_headers,
+    )
+    assert patched.status_code == 403, patched.text
+
+    # В свою группу — можно.
+    own_stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "content": "своя"},
+        headers=teacher_headers,
+    )
+    assert own_stimulus.status_code == 201, own_stimulus.text
+    ok = await client.patch(
+        f"/api/v1/knowledge/tasks/{own.json()['task_id']}",
+        json={"stimulus_id": own_stimulus.json()["id"]},
+        headers=teacher_headers,
+    )
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["stimulus_id"] == own_stimulus.json()["id"]
+
+
+async def test_teacher_cannot_attach_new_task_in_variant_to_foreign_group(
+    client, admin_headers, teacher_headers
+):
+    """Создавая задание в варианте, нельзя привязать его к чужой группе."""
+    foreign_stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "content": "усл"},
+        headers=admin_headers,
+    )
+    foreign_stimulus_id = foreign_stimulus.json()["id"]
+
+    variant = await _create_variant(client, teacher_headers)
+    variant_id = variant.json()["id"]
+    resp = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks",
+        json={
+            "exam_number": 1,
+            "answer_type": "text",
+            "key": "1",
+            "text": "t",
+            "stimulus_id": foreign_stimulus_id,
+        },
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 403, resp.text
+
+
+async def test_task_response_exposes_group_author(client, admin_headers, teacher_headers):
+    """Ссылка на группу в задании отдаёт автора — фронтенд скрывает чужую правку."""
+    stimulus = await client.post(
+        "/api/v1/stimuli",
+        json={"subject": "informatics", "kind": "text", "content": "усл"},
+        headers=admin_headers,
+    )
+    stimulus_id = stimulus.json()["id"]
+    admin_id = stimulus.json()["author_id"]
+
+    created = await _create_kb_task(client, admin_headers, exam_number=5, stimulus_id=stimulus_id)
+    assert created.json()["stimulus"]["author_id"] == admin_id
+
+
+async def test_variant_detail_exposes_task_author(client, admin_headers, teacher_headers):
+    """Предпросмотр варианта отдаёт автора задания — фронтенд скрывает чужую правку."""
+    own_task = await _create_kb_task(client, teacher_headers, exam_number=1)
+    task_id = own_task.json()["task_id"]
+
+    variant = await _create_variant(client, admin_headers)
+    variant_id = variant.json()["id"]
+    added = await client.post(
+        f"/api/v1/knowledge/variants/{variant_id}/tasks/bulk",
+        json={"task_ids": [task_id]},
+        headers=admin_headers,
+    )
+    assert added.status_code == 201, added.text
+
+    detail = await client.get(f"/api/v1/tasks/variants/{variant_id}", headers=admin_headers)
+    assert detail.status_code == 200, detail.text
+    preview = next(t for t in detail.json()["tasks"] if t["task_id"] == task_id)
+    assert preview["author_id"] == own_task.json()["author_id"]
+
+
+

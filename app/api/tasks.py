@@ -11,12 +11,18 @@ from pydantic import BaseModel, Field
 from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.deps import require_role
-from app.api.access import can_manage_task, has_subject, teacher_subject_codes
+from app.api.access import (
+    can_manage_stimulus,
+    can_manage_task,
+    has_subject,
+    teacher_subject_codes,
+)
 from app.core.grading import task_max_points
 from app.schemas.answer_spec import validate_task_config
 from app.subjects import get_profile
 from app.models.models import (
     Assignment,
+    Stimulus,
     Task,
     TestAttempt,
     TestTemplate,
@@ -284,6 +290,8 @@ class TaskPreview(BaseModel):
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
     stimulus_id: Optional[uuid.UUID] = None
+    # Автор задания: править задание может только он (или администратор).
+    author_id: Optional[uuid.UUID] = None
     files: List[TaskFilePreview] = []
 
 
@@ -346,6 +354,7 @@ async def get_variant_details(
             answer_spec=task.answer_spec,
             scoring_config=task.scoring_config,
             stimulus_id=task.stimulus_id,
+            author_id=task.author_id,
             files=[TaskFilePreview.model_validate(f) for f in task.files],
         )
         for task, order in rows
@@ -567,6 +576,26 @@ def _task_validation_errors(task: Task, data: TaskUpdate) -> list[str]:
     return errors
 
 
+async def _ensure_stimulus_owned(
+    session: AsyncSession, current_user: User, stimulus_id: uuid.UUID
+) -> None:
+    """Запрещает привязку задания к чужой группе (ТЗ, раздел 8).
+
+    Состав группы — часть её содержимого: добавить задание в чужую группу
+    (в том числе общедоступную) может только её автор или администратор.
+    """
+    stimulus = (
+        await session.execute(select(Stimulus).where(Stimulus.id == stimulus_id))
+    ).scalar_one_or_none()
+    if not stimulus:
+        raise HTTPException(status_code=404, detail="Общее условие не найдено")
+    if not can_manage_stimulus(current_user, stimulus):
+        raise HTTPException(
+            status_code=403,
+            detail="Привязать задание к чужой группе может только её автор",
+        )
+
+
 @router.patch("/{task_id}", response_model=TaskResponse)
 async def update_task(
     task_id: uuid.UUID,
@@ -632,8 +661,10 @@ async def update_task(
         task.scoring_config = data.scoring_config
     # Привязка/отвязка группы (stimulus): срабатывает и на явный null —
     # иначе нельзя убрать задание из группы. Отсутствие поля в запросе
-    # привязку не трогает.
+    # привязку не трогает. Привязаться можно только к своей группе (ТЗ, раздел 8).
     if "stimulus_id" in data.model_fields_set:
+        if data.stimulus_id:
+            await _ensure_stimulus_owned(session, current_user, data.stimulus_id)
         task.stimulus_id = data.stimulus_id
 
     await session.commit()

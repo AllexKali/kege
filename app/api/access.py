@@ -22,8 +22,6 @@ from app.models.models import (
     Subject,
     Task,
     TestAttempt,
-    TestTemplate,
-    TestTemplateTask,
     User,
     UserSubject,
     group_students,
@@ -134,30 +132,32 @@ async def can_access_student(
     return in_group is not None
 
 
+def can_manage_stimulus(user: User, stimulus) -> bool:
+    """Может ли ``user`` менять состав/содержимое общего условия ``stimulus``.
+
+    Только автор группы или администратор: привязка/отвязка заданий меняет
+    состав группы, поэтому чужие группы (в том числе общедоступные) править
+    нельзя (ТЗ, раздел 8).
+    """
+    return is_admin(user) or (
+        stimulus is not None and stimulus.author_id == user.id
+    )
+
+
 async def can_manage_task(
     session: AsyncSession, current_user: User, task: Task
 ) -> bool:
     """Может ли ``current_user`` редактировать задание ``task``.
 
     База знаний общая по предмету (ТЗ, раздел 8): учитель с доступом к предмету
-    правит свои собственные задания, а также задания, входящие в созданный им
-    вариант (импортированные/легаси задания без автора остаются только у
-    администратора). Администратор — любое задание. Правило не обходит изоляцию
-    предметов (ТЗ, разделы 4.2, 14, 16).
+    правит только свои собственные задания (``author_id`` равен его id).
+    Задания других авторов и задания без автора (легаси/импорт, ТЗ, раздел 8)
+    остаются за администратором: нахождение чужого задания в своём варианте или
+    публичность варианта права на правку не даёт. Администратор — любое задание.
+    Правило не обходит изоляцию предметов (ТЗ, разделы 4.2, 14, 16).
     """
     if is_admin(current_user):
         return True
-    if not await has_subject(session, current_user, task.subject):
+    if task.author_id is None or task.author_id != current_user.id:
         return False
-    if task.author_id is not None and task.author_id == current_user.id:
-        return True
-    owned = await session.scalar(
-        select(TestTemplateTask.test_template_id)
-        .join(TestTemplate, TestTemplate.id == TestTemplateTask.test_template_id)
-        .where(
-            TestTemplateTask.task_id == task.id,
-            TestTemplate.author_id == current_user.id,
-        )
-        .limit(1)
-    )
-    return owned is not None
+    return await has_subject(session, current_user, task.subject)

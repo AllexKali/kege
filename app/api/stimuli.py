@@ -231,7 +231,8 @@ async def delete_stimulus(
     По умолчанию задания, ссылающиеся на стимул, остаются: ``tasks.stimulus_id``
     станет NULL (``ondelete=SET NULL``). При ``with_tasks=true`` вместе с группой
     удаляются и её задания (номера). Если по кому-то из них уже отвечали ученики —
-    удаление отклоняется (409), чтобы не потерять историю.
+    удаление отклоняется (409), чтобы не потерять историю. Чужие задания
+    (созданные другим учителем) не удаляются, а только отвязываются от группы.
     """
     stimulus = await _load(session, stimulus_id)
     if not is_admin(current_user) and stimulus.author_id != current_user.id:
@@ -242,6 +243,9 @@ async def delete_stimulus(
         tasks = (
             await session.execute(select(Task).where(Task.stimulus_id == stimulus.id))
         ).scalars().all()
+        if not is_admin(current_user):
+            # Учитель удаляет только свои задания: чужие просто отвязываются.
+            tasks = [task for task in tasks if task.author_id == current_user.id]
         if tasks:
             task_ids = [task.id for task in tasks]
             answers = (

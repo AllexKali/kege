@@ -21,6 +21,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import (
+    can_manage_stimulus,
     can_manage_task,
     has_subject,
     is_admin,
@@ -63,6 +64,8 @@ class StimulusRef(BaseModel):
     # Порядковый номер группы в базе знаний.
     kb_number: Optional[int] = None
     content: str = ""
+    # Автор группы: править состав/содержимое может только он (или админ).
+    author_id: Optional[uuid.UUID] = None
 
     class Config:
         from_attributes = True
@@ -225,6 +228,26 @@ async def _load_task(session: AsyncSession, task_id: uuid.UUID) -> Task:
     return task
 
 
+async def _ensure_stimulus_owned(
+    session: AsyncSession, current_user: User, stimulus_id: uuid.UUID
+) -> None:
+    """Запрещает привязку задания к чужой группе (ТЗ, раздел 8).
+
+    Состав группы — часть её содержимого: добавить своё задание в чужую группу
+    (в том числе общедоступную) может только её автор или администратор.
+    """
+    stimulus = (
+        await session.execute(select(Stimulus).where(Stimulus.id == stimulus_id))
+    ).scalar_one_or_none()
+    if not stimulus:
+        raise HTTPException(status_code=404, detail="Общее условие не найдено")
+    if not can_manage_stimulus(current_user, stimulus):
+        raise HTTPException(
+            status_code=403,
+            detail="Привязать задание к чужой группе может только её автор",
+        )
+
+
 # ------------------------------------------------------------------ список
 
 
@@ -284,6 +307,8 @@ async def create_knowledge_task(
     """Создаёт задание в базе знаний (без варианта)."""
     if not await has_subject(session, current_user, payload.subject):
         raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+    if payload.stimulus_id:
+        await _ensure_stimulus_owned(session, current_user, payload.stimulus_id)
     profile = _require_profile(payload.subject)
 
     key = payload.key or ""
@@ -412,6 +437,8 @@ async def update_knowledge_task(
         task.scoring_config = data.scoring_config
     # Явный null отвязывает задание от группы; отсутствие поля — не трогает.
     if "stimulus_id" in data.model_fields_set:
+        if data.stimulus_id:
+            await _ensure_stimulus_owned(session, current_user, data.stimulus_id)
         task.stimulus_id = data.stimulus_id
 
     await session.commit()

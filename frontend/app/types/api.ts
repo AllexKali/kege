@@ -213,6 +213,8 @@ export interface TaskPreview {
   answer_spec?: Record<string, unknown> | null
   scoring_config?: Record<string, unknown> | null
   stimulus_id?: string | null
+  /** Автор задания: править может только он (или администратор). */
+  author_id?: string | null
 }
 
 export interface VariantDetailResponse {
@@ -240,6 +242,8 @@ export interface StimulusRef {
   /** Порядковый номер группы в базе знаний («Группа №3»). */
   kb_number?: number | null
   content: string
+  /** Автор группы: править состав может только он (или администратор). */
+  author_id?: string | null
 }
 
 /**

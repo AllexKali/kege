@@ -198,6 +198,11 @@ function canManage(task: KnowledgeTask): boolean {
   return isAdmin.value || (task.author_id !== null && task.author_id === user.value?.id)
 }
 
+/** Править группу (общее условие) может только её автор или администратор. */
+function canManageStimulus(stimulus: { author_id?: string | null }): boolean {
+  return isAdmin.value || (stimulus.author_id != null && stimulus.author_id === user.value?.id)
+}
+
 // --------------------------------------------------------- форма задания
 
 function openCreate() {
@@ -495,6 +500,7 @@ function openGroupEdit(stimulusId: string) {
               >{{ group.stimulus.title }}</span>
               <div class="ml-auto">
                 <UButton
+                  v-if="canManageStimulus(group.stimulus)"
                   size="xs"
                   color="neutral"
                   variant="ghost"

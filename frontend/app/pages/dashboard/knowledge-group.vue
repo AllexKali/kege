@@ -19,6 +19,7 @@ const router = useRouter()
 const constructorApi = useConstructorApi()
 const knowledgeApi = useKnowledgeApi()
 const toast = useToast()
+const { user, isAdmin } = useAuth()
 
 const subject = computed(() => String(route.query.subject ?? ''))
 const editingStimulusId = computed(() => {
@@ -26,6 +27,17 @@ const editingStimulusId = computed(() => {
   return typeof value === 'string' && value ? value : null
 })
 const isEdit = computed(() => editingStimulusId.value !== null)
+
+/**
+ * Править существующую группу может только её автор или администратор.
+ * Создание новой группы (нет stimulus) доступно любому учителю предмета.
+ */
+const canEditGroup = computed(() => {
+  if (!isEdit.value) return true
+  if (isAdmin.value) return true
+  const authorId = stimulus.value?.author_id
+  return authorId != null && authorId === user.value?.id
+})
 
 const numbers = ref('')
 const title = ref('')
@@ -52,6 +64,11 @@ function shortText(html: string | null | undefined): string {
 
 function taskNumber(task: KnowledgeTask): number {
   return task.exam_number ?? task.number
+}
+
+/** Править/убирать из группы можно только свои задания (у администратора — любые). */
+function canManageTask(task: KnowledgeTask): boolean {
+  return isAdmin.value || (task.author_id != null && task.author_id === user.value?.id)
 }
 
 // ------------------------------------------------------------------ загрузка
@@ -105,6 +122,10 @@ onMounted(async () => {
 
 async function save() {
   if (saving.value) return
+  if (!canEditGroup.value) {
+    toast.add({ title: 'Изменить чужую группу может только её автор', color: 'error' })
+    return
+  }
   if (!subject.value) {
     toast.add({ title: 'Не указан предмет', color: 'error' })
     return
@@ -145,6 +166,10 @@ async function save() {
 }
 
 async function removeFromGroup(task: KnowledgeTask) {
+  if (!canEditGroup.value) {
+    toast.add({ title: 'Убрать задание из чужой группы может только её автор', color: 'error' })
+    return
+  }
   removingTaskId.value = task.task_id
   try {
     await knowledgeApi.updateTask(task.task_id, { stimulus_id: null })
@@ -205,6 +230,10 @@ function openNewNumber(number: number, rest: number[] = []) {
  * открываем первый номер, а остальные встают в очередь (`pending`).
  */
 function addNumbersToGroup() {
+  if (!canEditGroup.value) {
+    toast.add({ title: 'Добавлять номера может только автор группы', color: 'error' })
+    return
+  }
   if (!stimulus.value || !subject.value) {
     toast.add({ title: 'Сначала сохраните группу', color: 'error' })
     return
@@ -235,6 +264,10 @@ function openTask(task: KnowledgeTask) {
 
 async function deleteGroup(withTasks: boolean) {
   if (!stimulus.value || deleting.value) return
+  if (!canEditGroup.value) {
+    toast.add({ title: 'Удалить чужую группу может только её автор', color: 'error' })
+    return
+  }
   deleting.value = true
   try {
     await constructorApi.deleteStimulus(stimulus.value.id, { withTasks })
@@ -287,7 +320,7 @@ function goBack() {
       </div>
       <div class="flex items-center gap-2">
         <UButton
-          v-if="isEdit"
+          v-if="isEdit && canEditGroup"
           color="error"
           variant="ghost"
           :loading="deleting"
@@ -296,6 +329,7 @@ function goBack() {
           Удалить группу
         </UButton>
         <UButton
+          v-if="canEditGroup"
           :label="isEdit ? 'Сохранить' : 'Создать группу'"
           icon="i-lucide-check"
           color="primary"
@@ -304,6 +338,15 @@ function goBack() {
         />
       </div>
     </div>
+
+    <UAlert
+      v-if="isEdit && !canEditGroup"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-lock"
+      title="Группа принадлежит другому учителю"
+      description="Просматривать её можно, но менять состав и содержимое — только автору или администратору."
+    />
 
     <div
       v-if="loading"
@@ -332,6 +375,7 @@ function goBack() {
               v-model="numbers"
               placeholder="19–21"
               class="w-full"
+              :disabled="!canEditGroup"
             />
           </UFormField>
           <UFormField label="Заголовок (опционально)">
@@ -339,6 +383,7 @@ function goBack() {
               v-model="title"
               placeholder="КИМ ... · задания 19–21"
               class="w-full"
+              :disabled="!canEditGroup"
             />
           </UFormField>
           <UFormField
@@ -347,6 +392,7 @@ function goBack() {
           >
             <TinyRichEditor
               v-model="content"
+              :disabled="!canEditGroup"
               placeholder="Текст источника, который видят ученики над заданиями группы…"
             />
           </UFormField>
@@ -477,7 +523,10 @@ function goBack() {
         </template>
 
         <!-- Быстрое создание номеров группы -->
-        <div class="mb-3 flex flex-col gap-2 rounded-md border border-default p-3 sm:flex-row sm:items-end">
+        <div
+          v-if="canEditGroup"
+          class="mb-3 flex flex-col gap-2 rounded-md border border-default p-3 sm:flex-row sm:items-end"
+        >
           <div class="flex-1">
             <label class="mb-1 block text-sm font-medium text-toned">
               Добавить номера этой группы
@@ -538,6 +587,7 @@ function goBack() {
               Открыть
             </UButton>
             <UButton
+              v-if="canEditGroup && canManageTask(task)"
               size="xs"
               color="neutral"
               variant="ghost"
