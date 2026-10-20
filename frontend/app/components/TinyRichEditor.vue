@@ -300,10 +300,17 @@ async function initEditor(): Promise<void> {
     automatic_uploads: true,
     images_upload_handler: async (blobInfo: { blob: () => Blob, filename: () => string }) => uploadImage(blobInfo),
     file_picker_types: 'image',
-    setup: (instance: { id: string, on: (event: string, handler: () => void) => void, getContent: () => string, isDirty: () => boolean }) => {
+    setup: (instance: { id: string, on: (event: string, handler: () => void) => void, getContent: () => string, setContent: (html: string) => void, isDirty: () => boolean }) => {
       editor.value = instance
       instance.on('init', () => {
         ready.value = true
+        // Контент мог прийти в `modelValue` до готовности редактора (SDK
+        // грузится с CDN): watch в этом окне пропускается, поэтому
+        // устанавливаем его здесь — иначе правка открывается пустой.
+        const initial = props.modelValue ?? ''
+        if (initial && instance.getContent() !== initial) {
+          instance.setContent(initial)
+        }
         chars.value = richTextCharCount(props.modelValue)
         void resolveEditorMedia()
       })

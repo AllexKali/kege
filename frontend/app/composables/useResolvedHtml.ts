@@ -118,11 +118,18 @@ export function useResolvedHtml(source: MaybeRefOrGetter<string | null | undefin
     const holder = document.createElement('div')
     holder.innerHTML = html
     await resolveMediaInElement(holder)
+    // Служебный якорь `data-kege-media-src` нужен только для возврата ссылок
+    // при сохранении — в показываемый HTML он не попадает.
+    holder.querySelectorAll(`[${MEDIA_SRC_ATTR}]`).forEach((node) => {
+      node.removeAttribute(MEDIA_SRC_ATTR)
+    })
     const output = holder.innerHTML
 
     if (currentId === requestId) {
-      // Наружу отдаём HTML с исходными ссылками: подмена на blob — только для показа.
-      resolved.value = restoreMediaSrc(output)
+      // Наружу отдаём HTML с blob-ссылками: значение уходит в `v-html`, где
+      // браузер грузит `<img src>` без заголовка `Authorization`, поэтому
+      // исходные `/api/v1/media/…` здесь показать нельзя.
+      resolved.value = output
     }
   }
 
