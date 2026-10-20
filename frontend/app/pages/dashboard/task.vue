@@ -28,10 +28,42 @@ const editingTaskId = computed(() => {
 })
 const isEdit = computed(() => editingTaskId.value !== null)
 
+/** Предзаполнение при быстром создании из состава группы. */
+const initialExamNumber = computed(() => {
+  const value = Number(route.query.exam_number)
+  return Number.isFinite(value) && value >= 1 ? value : null
+})
+const initialStimulusId = computed(() => {
+  const value = route.query.stimulus
+  return typeof value === 'string' && value ? value : null
+})
+/** Оставшиеся номера группы (после сохранения откроется следующий). */
+const pendingNumbers = computed(() => {
+  const value = route.query.pending
+  return typeof value === 'string' ? value : ''
+})
+
 /** Куда вернуться после сохранения/отмены (по умолчанию — база знаний). */
 const returnTo = computed(() => {
   const value = route.query.returnTo
   return typeof value === 'string' && value.startsWith('/') ? value : '/dashboard/knowledge'
+})
+
+/**
+ * Целевой маршрут возврата. Для группы номеров к пути добавляется её `stimulus`,
+ * чтобы вернуться именно в редактируемую группу, а не в список.
+ */
+const returnLocation = computed(() => {
+  const [path, queryString] = returnTo.value.split('?')
+  const query: Record<string, string> = {}
+  if (queryString) {
+    for (const [key, value] of new URLSearchParams(queryString)) query[key] = value
+  }
+  if (initialStimulusId.value && !query.stimulus) {
+    query.stimulus = initialStimulusId.value
+  }
+  if (subject.value && !query.subject) query.subject = subject.value
+  return { path: path || '/dashboard/knowledge', query } as const
 })
 
 const profile = ref<SubjectProfile | null>(null)
@@ -80,10 +112,27 @@ onMounted(async () => {
 })
 
 function goBack() {
-  router.push(returnTo.value)
+  router.push(returnLocation.value)
 }
 
 function onSaved() {
+  // Быстрое создание номеров: открываем следующий из очереди, пока она не опустеет.
+  if (pendingNumbers.value) {
+    const [next, ...rest] = pendingNumbers.value.split(',').filter(Boolean)
+    if (!next) {
+      goBack()
+      return
+    }
+    const query: Record<string, string> = {
+      subject: subject.value,
+      returnTo: returnTo.value,
+      stimulus: initialStimulusId.value ?? '',
+      exam_number: next
+    }
+    if (rest.length) query.pending = rest.join(',')
+    router.replace({ path: '/dashboard/task', query })
+    return
+  }
   goBack()
 }
 
@@ -132,10 +181,13 @@ function onCancel() {
 
     <TaskForm
       v-else-if="subject && !errorMessage"
+      :key="`${editingTaskId ?? 'new'}:${initialExamNumber ?? ''}:${initialStimulusId ?? ''}`"
       :variant-id="variantId"
       :subject="subject"
       :profile="profile"
       :task="task"
+      :initial-exam-number="initialExamNumber"
+      :initial-stimulus-id="initialStimulusId"
       @saved="onSaved"
       @cancel="onCancel"
     />

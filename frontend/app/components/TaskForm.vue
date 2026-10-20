@@ -33,6 +33,10 @@ const props = defineProps<{
   subject: string
   profile: SubjectProfile | null
   task: TaskPreview | KnowledgeTask | null
+  /** Предзаполнить номер задания (быстрое создание из состава группы). */
+  initialExamNumber?: number | null
+  /** Предзаполнить группу номеров (stimulus) при создании. */
+  initialStimulusId?: string | null
 }>()
 
 const emit = defineEmits<{
@@ -217,7 +221,7 @@ function textToList(value: string): string[] {
 }
 
 function fillDefaults() {
-  examNumber.value = props.profile?.tasks[0]?.exam_number ?? 1
+  examNumber.value = props.initialExamNumber ?? props.profile?.tasks[0]?.exam_number ?? 1
   answerType.value = allowedTypes.value[0] ?? 'text'
   text.value = ''
   key.value = ''
@@ -228,7 +232,8 @@ function fillDefaults() {
   cellsText.value = ''
   itemsText.value = ''
   extendedFields.value = []
-  stimulusId.value = ''
+  // Быстрое создание из группы: сразу подставляем её общее условие.
+  stimulusId.value = props.initialStimulusId ?? ''
   resetRubric()
 }
 

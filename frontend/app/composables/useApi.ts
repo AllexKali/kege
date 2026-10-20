@@ -8,16 +8,41 @@ export function useApi() {
   const config = useRuntimeConfig()
   const token = useState<string | null>('auth_token')
 
-  function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  /**
+   * Повтор при сетевой ошибке («Failed to fetch»): backend мог перезапускаться
+   * (reload в dev), и тогда первый запрос уходит «в пустоту». HTTP-ошибки
+   * (4xx/5xx) не повторяем — это осмысленный ответ сервера.
+   */
+  function isNetworkFailure(err: unknown): boolean {
+    const error = err as { response?: unknown, status?: unknown, statusCode?: unknown }
+    if (error?.response || error?.status || error?.statusCode) {
+      return false
+    }
+    return true
+  }
+
+  async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
     const headers = new Headers((options?.headers as HeadersInit) || undefined)
     if (token.value) {
       headers.set('Authorization', `Bearer ${token.value}`)
     }
-    return $fetch<T>(path, {
+    const init = {
       baseURL: config.public.apiBase,
       ...options,
       headers
-    })
+    }
+    const attempts = 2
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await $fetch<T>(path, init)
+      } catch (err) {
+        if (attempt < attempts && isNetworkFailure(err)) {
+          await new Promise(resolve => setTimeout(resolve, 400))
+          continue
+        }
+        throw err
+      }
+    }
   }
 
   /**
@@ -49,7 +74,13 @@ export function useApi() {
 
 /** Достаёт человекочитаемое сообщение из ошибки FastAPI ($fetch). */
 export function apiErrorMessage(err: unknown, fallback = 'Произошла ошибка'): string {
-  const error = err as { data?: { detail?: unknown }, message?: string }
+  const error = err as {
+    data?: { detail?: unknown }
+    message?: string
+    response?: unknown
+    status?: unknown
+    statusCode?: unknown
+  }
   const detail = error?.data?.detail
   if (typeof detail === 'string') {
     return detail
@@ -59,6 +90,11 @@ export function apiErrorMessage(err: unknown, fallback = 'Произошла о�
     if (first && typeof first.msg === 'string') {
       return first.msg
     }
+  }
+  // Сетевая ошибка (нет ответа сервера) — не показываем техническое
+  // «Failed to fetch», объясняем понятнее.
+  if (!error?.response && !error?.status && !error?.statusCode) {
+    return 'Сервер не отвечает. Проверьте соединение и повторите попытку'
   }
   return error?.message || fallback
 }

@@ -40,6 +40,8 @@ const saving = ref(false)
 const removingTaskId = ref<string | null>(null)
 const deleting = ref(false)
 const deleteOpen = ref(false)
+/** Быстрое добавление номеров в группу: строка вида «19, 20, 21» или «19-21». */
+const newNumbers = ref('')
 
 /** Подпись группы: сохранённая метка, иначе вывод из состава участников. */
 const computedNumbers = computed(() => groupNumbersLabel(numbers.value, tasks.value))
@@ -153,6 +155,82 @@ async function removeFromGroup(task: KnowledgeTask) {
   } finally {
     removingTaskId.value = null
   }
+}
+
+// ----------------------------------------- добавление номеров в состав группы
+
+/** Разбирает строку «19, 20, 21» или «19-21» в список номеров без дублей. */
+function parseNumbers(raw: string): number[] {
+  const result: number[] = []
+  for (const chunk of raw.split(/[,;\s]+/)) {
+    const part = chunk.trim()
+    if (!part) continue
+    const range = part.match(/^(\d+)\s*[-–—]\s*(\d+)$/)
+    if (range) {
+      const from = Number(range[1])
+      const to = Number(range[2])
+      if (Number.isFinite(from) && Number.isFinite(to)) {
+        for (let n = Math.min(from, to); n <= Math.max(from, to); n += 1) result.push(n)
+      }
+      continue
+    }
+    const single = Number(part)
+    if (Number.isInteger(single) && single >= 1) result.push(single)
+  }
+  return [...new Set(result)].sort((a, b) => a - b)
+}
+
+const parsedNewNumbers = computed(() => parseNumbers(newNumbers.value))
+const numbersAlreadyInGroup = computed(
+  () => new Set(tasks.value.map(task => taskNumber(task)))
+)
+
+/** Открывает редактор задания с предзаполненным номером и группой. */
+function openNewNumber(number: number, rest: number[] = []) {
+  router.push({
+    path: '/dashboard/task',
+    query: {
+      subject: subject.value,
+      // Возврат к списку группы: stimulus task.vue добавит сам.
+      returnTo: route.path,
+      stimulus: stimulus.value?.id ?? '',
+      exam_number: String(number),
+      ...(rest.length ? { pending: rest.join(',') } : {})
+    }
+  })
+}
+
+/**
+ * «Добавить номера»: задание создаётся в редакторе (с ответом), поэтому
+ * открываем первый номер, а остальные встают в очередь (`pending`).
+ */
+function addNumbersToGroup() {
+  if (!stimulus.value || !subject.value) {
+    toast.add({ title: 'Сначала сохраните группу', color: 'error' })
+    return
+  }
+  const skip = numbersAlreadyInGroup.value
+  const toCreate = parsedNewNumbers.value.filter(number => !skip.has(number))
+  if (toCreate.length === 0) {
+    toast.add({ title: 'Нечего добавлять: проверьте номера', color: 'error' })
+    return
+  }
+  const [first, ...rest] = toCreate
+  if (first === undefined) return
+  openNewNumber(first, rest)
+}
+
+/** Открыть задание-номер в полном редакторе и вернуться в эту группу. */
+function openTask(task: KnowledgeTask) {
+  router.push({
+    path: '/dashboard/task',
+    query: {
+      subject: subject.value,
+      task: task.task_id,
+      returnTo: route.path,
+      stimulus: stimulus.value?.id ?? ''
+    }
+  })
 }
 
 async function deleteGroup(withTasks: boolean) {
@@ -398,6 +476,35 @@ function goBack() {
           </div>
         </template>
 
+        <!-- Быстрое создание номеров группы -->
+        <div class="mb-3 flex flex-col gap-2 rounded-md border border-default p-3 sm:flex-row sm:items-end">
+          <div class="flex-1">
+            <label class="mb-1 block text-sm font-medium text-toned">
+              Добавить номера этой группы
+            </label>
+            <UInput
+              v-model="newNumbers"
+              placeholder="Например: 19, 20, 21 или 19-21"
+              class="w-full"
+              @keyup.enter="addNumbersToGroup"
+            />
+            <p class="mt-1 text-xs text-muted">
+              Откроется редактор задания с этим номером и группой; после сохранения —
+              следующий номер из списка.
+              <template v-if="parsedNewNumbers.length">
+                Номеров к добавлению: {{ parsedNewNumbers.length }} шт.
+              </template>
+            </p>
+          </div>
+          <UButton
+            label="Добавить номера"
+            icon="i-lucide-plus"
+            color="primary"
+            :disabled="parsedNewNumbers.length === 0"
+            @click="addNumbersToGroup"
+          />
+        </div>
+
         <div
           v-if="tasks.length === 0"
           class="rounded-md border border-dashed border-default p-3 text-center text-sm text-muted"
@@ -420,8 +527,16 @@ function goBack() {
               size="sm"
             />
             <div class="min-w-0 flex-1 truncate text-sm text-muted">
-              {{ shortText(task.text).slice(0, 120) }}
+              {{ shortText(task.text).slice(0, 120) || 'Без текста' }}
             </div>
+            <UButton
+              size="xs"
+              color="primary"
+              variant="ghost"
+              @click="openTask(task)"
+            >
+              Открыть
+            </UButton>
             <UButton
               size="xs"
               color="neutral"
