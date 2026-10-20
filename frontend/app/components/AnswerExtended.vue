@@ -109,7 +109,7 @@ function setListItem(label: string, index: number, text: string) {
             {{ textValue(field.label) }}
           </div>
         </template>
-        <RichTextEditor
+        <TinyRichEditor
           v-else
           :model-value="textValue(field.label)"
           :max-length="field.max_length ?? undefined"

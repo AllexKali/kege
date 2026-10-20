@@ -19,7 +19,7 @@ const SPEC = {
  * важны разметка подполей и передача значения наверх.
  */
 const RichTextEditorStub = defineComponent({
-  name: 'RichTextEditor',
+  name: 'TinyRichEditor',
   props: {
     modelValue: { type: String, default: '' },
     maxLength: { type: Number, default: undefined },
@@ -43,7 +43,7 @@ function mountExtended(props: Record<string, unknown>) {
     props,
     global: {
       stubs: {
-        RichTextEditor: RichTextEditorStub,
+        TinyRichEditor: RichTextEditorStub,
         TaskHtml: TaskHtmlStub
       }
     }

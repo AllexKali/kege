@@ -204,7 +204,7 @@ function submit() {
       name="text"
       required
     >
-      <RichTextEditor
+      <TinyRichEditor
         v-model="draft.text"
         placeholder="Условие задания…"
       />

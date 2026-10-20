@@ -9,7 +9,7 @@ import type {
 } from '~/types/api'
 import { defaultScoringConfig } from '~/utils/taskSpec'
 import { shouldShowStimulus, stimulusSelectLabel } from '~/utils/stimulus'
-import RichTextEditor from '~/components/RichTextEditor.vue'
+import TinyRichEditor from '~/components/TinyRichEditor.vue'
 
 /**
  * Форма задания конструктора (Этап 2, ТЗ разделы 5, 8): создание и правка.
@@ -695,9 +695,10 @@ async function save() {
           name="text"
           description="HTML разрешён: формулы, таблицы, изображения."
         >
-          <RichTextEditor
+          <TinyRichEditor
             v-model="text"
             placeholder="Условие задания…"
+            :variant-id="variantId"
             class="w-full"
           />
         </UFormField>
@@ -902,7 +903,7 @@ async function save() {
             label="Эталонный ответ"
             name="rubric_reference"
           >
-            <RichTextEditor
+            <TinyRichEditor
               v-model="rubricReference"
               placeholder="Эталонный ответ…"
               class="w-full"
@@ -913,7 +914,7 @@ async function save() {
             label="Указания по оцениванию"
             name="rubric_guidance"
           >
-            <RichTextEditor
+            <TinyRichEditor
               v-model="rubricGuidance"
               placeholder="Указания по оцениванию…"
               class="w-full"
@@ -1138,7 +1139,7 @@ async function save() {
               </div>
 
               <UFormField label="Пояснение для эксперта">
-                <RichTextEditor
+                <TinyRichEditor
                   v-model="criterion.notes"
                   placeholder="Пояснение для эксперта…"
                   class="w-full"
@@ -1261,7 +1262,7 @@ async function save() {
             label="Решение"
             name="solve_text"
           >
-            <RichTextEditor
+            <TinyRichEditor
               v-model="solveText"
               placeholder="Авторское решение…"
               class="w-full"
