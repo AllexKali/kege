@@ -130,6 +130,9 @@ services:
       # Должен совпадать с SERVER_NAME. Вшивается в сборку фронтенда, поэтому при
       # смене адреса нужна пересборка (docker compose ... up -d --build frontend).
       NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-https://localhost}
+      # Ключ TinyMCE Cloud для rich-редактора заданий (без него редактор
+      # не запустится: «Не задан ключ TinyMCE»).
+      NUXT_PUBLIC_TINYMCE_API_KEY: ${NUXT_PUBLIC_TINYMCE_API_KEY:-}
     # Frontend тоже доступен только через nginx; на localhost — для отладки.
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"

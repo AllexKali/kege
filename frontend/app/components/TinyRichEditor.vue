@@ -130,7 +130,12 @@ function loadTinyMceSdk(): Promise<void> {
     script.src = `https://cdn.tiny.cloud/1/${apiKey.value}/tinymce/8/tinymce.min.js`
     script.referrerPolicy = 'origin'
     script.onload = () => resolve()
-    script.onerror = () => reject(new Error('Не удалось загрузить TinyMCE с CDN'))
+    script.onerror = () => {
+      // Загрузка не удалась — сбрасываем кэш, чтобы «Повторить» мог помочь.
+      script.remove()
+      sdkPromise = null
+      reject(new Error('Не удалось загрузить TinyMCE с CDN'))
+    }
     document.head.appendChild(script)
   })
   return sdkPromise
@@ -266,7 +271,6 @@ async function initEditor(): Promise<void> {
     initError.value = err instanceof Error ? err.message : 'Не удалось загрузить TinyMCE'
     return
   }
-
   const tinymce = (window as unknown as {
     tinymce: {
       init: (opts: Record<string, unknown>) => unknown
@@ -352,6 +356,26 @@ watch(() => props.disabled, (disabled) => {
   tinymce?.get(current.id)?.mode.set(disabled ? 'readonly' : 'design')
 })
 
+/**
+ * Повторная попытка запустить редактор после ошибки загрузки SDK.
+ * Помогает, когда CDN был недоступен минуту назад.
+ */
+function retryInit(): void {
+  initError.value = ''
+  void initEditor()
+}
+
+/**
+ * Запасной режим: TinyMCE не запустился (нет ключа или недоступен CDN), но
+ * условие не должно пропадать — показываем его HTML в обычном поле ввода,
+ * чтобы текст можно было прочитать и поправить вручную.
+ */
+function onFallbackInput(event: Event): void {
+  const target = event.target as HTMLTextAreaElement
+  chars.value = richTextCharCount(target.value)
+  emit('update:modelValue', target.value)
+}
+
 onMounted(() => {
   void initEditor()
 })
@@ -380,11 +404,32 @@ onBeforeUnmount(() => {
     </div>
     <div
       v-if="initError"
-      class="p-3 text-sm text-error"
+      class="border-b border-default p-3"
     >
-      {{ initError }}
+      <p class="text-sm text-error">
+        {{ initError }}
+      </p>
+      <p class="mt-1 text-xs text-muted">
+        Условие показано ниже как HTML — его можно прочитать и поправить вручную.
+      </p>
+      <button
+        type="button"
+        class="mt-2 rounded-md border border-default px-2 py-1 text-xs hover:bg-elevated"
+        @click="retryInit"
+      >
+        Повторить загрузку редактора
+      </button>
     </div>
+    <textarea
+      v-if="initError"
+      :value="modelValue"
+      :disabled="disabled"
+      :placeholder="placeholder"
+      class="min-h-40 w-full resize-y border-0 bg-transparent p-3 font-mono text-xs focus:outline-none"
+      @input="onFallbackInput"
+    />
     <div
+      v-show="!initError"
       ref="holder"
       class="w-full"
     />

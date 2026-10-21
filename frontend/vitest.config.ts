@@ -12,6 +12,12 @@ import { defineConfig } from 'vitest/config'
  */
 export default defineConfig({
   plugins: [vue()],
+  // Nuxt-константы окружения: тесты выполняются в «клиентском» окружении
+  // (happy-dom), поэтому `import.meta.client` — истина.
+  define: {
+    'import.meta.client': 'true',
+    'import.meta.server': 'false'
+  },
   test: {
     environment: 'happy-dom',
     include: ['tests/**/*.spec.ts'],

@@ -19,7 +19,14 @@ http://localhost:8000 (его нужно поднять, например `docke
 
 ```
 NUXT_PUBLIC_API_BASE=http://localhost:8000
+NUXT_PUBLIC_TINYMCE_API_KEY=your-tinymce-api-key
 ```
+
+`NUXT_PUBLIC_TINYMCE_API_KEY` — ключ TinyMCE Cloud для rich-редактора заданий
+(текст, таблицы, изображения). Без ключа редактор не запустится и в форме
+появится сообщение «Не задан ключ TinyMCE (NUXT_PUBLIC_TINYMCE_API_KEY)», а
+условие будет показано как HTML в запасном поле. Ключ берётся на
+https://www.tiny.cloud/my-account/integrate/ (у Tiny Cloud он же адрес CDN).
 
 ## Скрипты
 
