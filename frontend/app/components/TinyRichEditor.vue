@@ -155,6 +155,14 @@ async function uploadImage(blobInfo: { blob: () => Blob, filename: () => string 
   return mediaAbsoluteUrl(asset.id)
 }
 
+/** Абсолютный URL медиа — скрипт TinyMCE иногда требует абсолютный адрес. */
+function mediaAbsoluteUrl(id: string): string {
+  if (typeof window === 'undefined') {
+    return `/api/v1/media/${id}`
+  }
+  return `${window.location.origin}/api/v1/media/${id}`
+}
+
 /**
  * Обрезает содержимое до `max` символов текста. TinyMCE считает символы
  * по тексту без разметки — как и `richTextCharCount` для лимита.
@@ -271,6 +279,19 @@ async function initEditor(): Promise<void> {
     initError.value = err instanceof Error ? err.message : 'Не удалось загрузить TinyMCE'
     return
   }
+  if ((window as unknown as { tinymce?: unknown }).tinymce) {
+    try {
+      await runInit()
+      return
+    } catch (err) {
+      initError.value = err instanceof Error ? err.message : 'Не удалось запустить TinyMCE'
+    }
+  } else {
+    initError.value = 'Не удалось загрузить TinyMCE с CDN'
+  }
+}
+
+async function runInit(): Promise<void> {
   const tinymce = (window as unknown as {
     tinymce: {
       init: (opts: Record<string, unknown>) => unknown
@@ -279,7 +300,9 @@ async function initEditor(): Promise<void> {
   }).tinymce
 
   const targetId = `tinymce-${Math.random().toString(36).slice(2)}`
-  holder.value.id = targetId
+  if (holder.value) {
+    holder.value.id = targetId
+  }
 
   tinymce.init({
     target: holder.value,
@@ -304,6 +327,8 @@ async function initEditor(): Promise<void> {
     automatic_uploads: true,
     images_upload_handler: async (blobInfo: { blob: () => Blob, filename: () => string }) => uploadImage(blobInfo),
     file_picker_types: 'image',
+    base_url: '/api/v1/media',
+    images_reuse_filename: true,
     setup: (instance: { id: string, on: (event: string, handler: () => void) => void, getContent: () => string, setContent: (html: string) => void, isDirty: () => boolean }) => {
       editor.value = instance
       instance.on('init', () => {
@@ -362,6 +387,11 @@ watch(() => props.disabled, (disabled) => {
  */
 function retryInit(): void {
   initError.value = ''
+  sdkPromise = null
+  if (import.meta.client) {
+    const existing = document.querySelector('script[src*="cdn.tiny.cloud"]')
+    existing?.remove()
+  }
   void initEditor()
 }
 
@@ -403,35 +433,47 @@ onBeforeUnmount(() => {
       >{{ chars }}/{{ maxLength }}</span>
     </div>
     <div
-      v-if="initError"
-      class="border-b border-default p-3"
+      class="w-full overflow-hidden rounded-md border border-default"
+      :aria-label="ariaLabel"
     >
-      <p class="text-sm text-error">
-        {{ initError }}
-      </p>
-      <p class="mt-1 text-xs text-muted">
-        Условие показано ниже как HTML — его можно прочитать и поправить вручную.
-      </p>
-      <button
-        type="button"
-        class="mt-2 rounded-md border border-default px-2 py-1 text-xs hover:bg-elevated"
-        @click="retryInit"
+      <div class="flex items-center justify-end gap-2 border-b border-muted px-2 py-1">
+        <span
+          v-if="maxLength"
+          class="shrink-0 font-mono text-xs tabular-nums"
+          :class="chars > maxLength ? 'text-error' : 'text-muted'"
+        >{{ chars }}/{{ maxLength }}</span>
+      </div>
+      <div
+        v-if="initError"
+        class="border-b border-default p-3"
       >
-        Повторить загрузку редактора
-      </button>
+        <p class="text-sm text-error">
+          {{ initError }}
+        </p>
+        <p class="mt-1 text-xs text-muted">
+          Условие показано ниже как HTML — его можно прочитать и поправить вручную.
+        </p>
+        <button
+          type="button"
+          class="mt-2 rounded-md border border-default px-2 py-1 text-xs hover:bg-elevated"
+          @click="retryInit"
+        >
+          Повторить загрузку редактора
+        </button>
+      </div>
+      <textarea
+        v-if="initError"
+        :value="modelValue"
+        :disabled="disabled"
+        :placeholder="placeholder"
+        class="min-h-40 w-full resize-y border-0 bg-transparent p-3 font-mono text-xs focus:outline-none"
+        @input="onFallbackInput"
+      />
+      <div
+        v-if="!initError"
+        ref="holder"
+        class="w-full"
+      />
     </div>
-    <textarea
-      v-if="initError"
-      :value="modelValue"
-      :disabled="disabled"
-      :placeholder="placeholder"
-      class="min-h-40 w-full resize-y border-0 bg-transparent p-3 font-mono text-xs focus:outline-none"
-      @input="onFallbackInput"
-    />
-    <div
-      v-show="!initError"
-      ref="holder"
-      class="w-full"
-    />
   </div>
 </template>
