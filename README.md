@@ -106,7 +106,7 @@ Loki (вернуть: `$env:SQL_ECHO='true'` перед запуском). Ос�
 Backend пишет их с машиночитаемым полем `event` (`app/core/business_log.py`),
 поэтому в Grafana их видно и можно считать отдельно от технических логов.
 
-Подробнее (устройство, метки, дашборд, продакшн-стек) — [`monitoring/README.md`](monitoring/README.md).
+Подробнее (устройство, метки, дашборд, продакшн-стек) — [`monitoring/README.md`](monitoring/README.md)..
 
 ---
 
