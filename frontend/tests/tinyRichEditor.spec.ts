@@ -1,21 +1,20 @@
 // Тесты rich-редактора на TinyMCE (`components/TinyRichEditor.vue`).
 //
 // Проверяем две вещи:
-// 1) без ключа Cloud (NUXT_PUBLIC_TINYMCE_API_KEY) редактор не запускается,
-//    но условие не пропадает — оно показано как HTML в запасном поле;
-// 2) с ключом SDK TinyMCE подключается с CDN по правильному адресу.
+// 1) SDK подключается со своего домена (`/tinymce/tinymce.min.js`), без CDN
+//    и без API-ключа — редактор работает офлайн и на любой машине;
+// 2) если SDK не загрузился, условие не пропадает — оно показано как HTML
+//    в запасном поле, а «Повторить» пробует загрузку ещё раз.
 import { mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import TinyRichEditor from '../app/components/TinyRichEditor.vue'
 
-/** Ключ Cloud в тестах: пустой — «редактор без ключа», задан — обычный режим. */
-const state = { apiKey: '' }
-
 /** Nuxt-автоимпорты в тестах не поднимаем — подменяем их заглушками. */
 function stubNuxtGlobals(): void {
   vi.stubGlobal('useRuntimeConfig', () => ({
-    public: { apiBase: 'http://localhost:8000', tinymceApiKey: state.apiKey }
+    app: { baseURL: '/' },
+    public: { apiBase: 'http://localhost:8000' }
   }))
   vi.stubGlobal('useState', (_key: string, init?: () => unknown) => ({
     value: init ? init() : null
@@ -26,61 +25,89 @@ function stubNuxtGlobals(): void {
   vi.stubGlobal('$fetch', vi.fn())
 }
 
+/** happy-dom не грузит скрипты — перехватываем добавление тега в `<head>`. */
+function interceptScripts(): HTMLScriptElement[] {
+  const added: HTMLScriptElement[] = []
+  vi.spyOn(document.head, 'appendChild').mockImplementation((node) => {
+    added.push(node as HTMLScriptElement)
+    return node
+  })
+  return added
+}
+
+/** Даёт отработать промисам загрузки SDK и перерисовать компонент. */
+async function flush(wrapper: { vm: { $nextTick: () => Promise<void> } }): Promise<void> {
+  await Promise.resolve()
+  await Promise.resolve()
+  await wrapper.vm.$nextTick()
+}
+
 beforeEach(() => {
-  state.apiKey = ''
   stubNuxtGlobals()
 })
 
 afterEach(() => {
   vi.unstubAllGlobals()
+  vi.restoreAllMocks()
   document.head.innerHTML = ''
 })
 
 describe('TinyRichEditor', () => {
-  it('без ключа показывает ошибку и не запускает редактор', async () => {
+  it('подключает SDK со своего домена, без CDN и ключа', async () => {
+    const added = interceptScripts()
     const wrapper = mount(TinyRichEditor, { props: { modelValue: '' } })
-    await wrapper.vm.$nextTick()
+    await flush(wrapper)
 
-    expect(wrapper.text()).toContain('Не задан ключ TinyMCE')
-    expect(document.head.querySelector('script[src*="cdn.tiny.cloud"]')).toBeNull()
+    expect(added).toHaveLength(1)
+    expect(added[0].src).toContain('/tinymce/tinymce.min.js')
+    expect(added[0].src).not.toContain('cdn.tiny.cloud')
+    expect(wrapper.text()).not.toContain('Не удалось загрузить TinyMCE')
   })
 
-  it('без ключа показывает условие как HTML в запасном поле', async () => {
+  it('при ошибке загрузки SDK показывает условие как HTML в запасном поле', async () => {
+    const added = interceptScripts()
     const wrapper = mount(TinyRichEditor, {
       props: { modelValue: '<p>Условие <strong>задания</strong></p>' }
     })
-    await wrapper.vm.$nextTick()
+    await flush(wrapper)
 
+    added[0].onerror?.(new Event('error'))
+    await flush(wrapper)
+
+    expect(wrapper.text()).toContain('Не удалось загрузить TinyMCE')
     const textarea = wrapper.find('textarea')
     expect(textarea.exists()).toBe(true)
     expect((textarea.element as HTMLTextAreaElement).value).toBe('<p>Условие <strong>задания</strong></p>')
   })
 
   it('правка в запасном поле сохраняет значение', async () => {
+    const added = interceptScripts()
     const wrapper = mount(TinyRichEditor, { props: { modelValue: '<p>Было</p>' } })
-    await wrapper.vm.$nextTick()
+    await flush(wrapper)
+
+    added[0].onerror?.(new Event('error'))
+    await flush(wrapper)
 
     await wrapper.find('textarea').setValue('<p>Стало</p>')
     expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['<p>Стало</p>'])
   })
 
-  it('с ключом подключает SDK TinyMCE с CDN', async () => {
-    state.apiKey = 'test-api-key'
-    // happy-dom не грузит внешние скрипты — перехватываем добавление тега.
-    const added: HTMLScriptElement[] = []
-    const spy = vi.spyOn(document.head, 'appendChild').mockImplementation((node) => {
-      added.push(node as HTMLScriptElement)
-      return node
-    })
-
+  it('«Повторить» заново подключает локальный SDK', async () => {
+    const added = interceptScripts()
     const wrapper = mount(TinyRichEditor, { props: { modelValue: '' } })
-    await wrapper.vm.$nextTick()
+    await flush(wrapper)
 
-    expect(added).toHaveLength(1)
-    expect(added[0].src).toContain('/1/test-api-key/')
-    expect(added[0].src).toContain('/tinymce/')
-    // Ошибки нет — редактор запускается.
-    expect(wrapper.text()).not.toContain('Не задан ключ TinyMCE')
-    spy.mockRestore()
+    added[0].onerror?.(new Event('error'))
+    await flush(wrapper)
+    expect(wrapper.text()).toContain('Не удалось загрузить TinyMCE')
+
+    const retry = wrapper.findAll('button').find(button => button.text().includes('Повторить'))
+    expect(retry).toBeTruthy()
+    await retry!.trigger('click')
+    await flush(wrapper)
+
+    expect(wrapper.text()).not.toContain('Не удалось загрузить TinyMCE')
+    expect(added.length).toBeGreaterThanOrEqual(2)
+    expect(added.at(-1)!.src).toContain('/tinymce/tinymce.min.js')
   })
 })

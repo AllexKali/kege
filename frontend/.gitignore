@@ -22,3 +22,7 @@ logs
 .env
 .env.*
 !.env.example
+
+# Самохостящийся TinyMCE: копируется из node_modules скриптом
+# `scripts/copy-tinymce.mjs` (см. `npm run dev` / `npm run build`).
+public/tinymce

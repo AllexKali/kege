@@ -68,9 +68,6 @@ services:
     environment:
       # Адрес бэкенда, к которому обращается браузер ученика/учителя.
       NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-http://localhost:8000}
-      # Ключ TinyMCE Cloud для rich-редактора заданий (без него редактор
-      # не запустится: «Не задан ключ TinyMCE»).
-      NUXT_PUBLIC_TINYMCE_API_KEY: ${NUXT_PUBLIC_TINYMCE_API_KEY:-}
     ports:
       - "${FRONTEND_PORT:-3000}:3000"
     depends_on:

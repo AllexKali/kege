@@ -34,10 +34,7 @@ export default defineNuxtConfig({
   runtimeConfig: {
     public: {
       // Базовый URL бэкенда. Переопределяется через NUXT_PUBLIC_API_BASE
-      apiBase: process.env.NUXT_PUBLIC_API_BASE || 'http://localhost:8000',
-      // Ключ TinyMCE Cloud (rich-редактор заданий). Переопределяется
-      // через NUXT_PUBLIC_TINYMCE_API_KEY; см. frontend/.env.example.
-      tinymceApiKey: process.env.NUXT_PUBLIC_TINYMCE_API_KEY || ''
+      apiBase: process.env.NUXT_PUBLIC_API_BASE || 'http://localhost:8000'
     }
   },
 

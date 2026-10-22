@@ -19,14 +19,24 @@ http://localhost:8000 (его нужно поднять, например `docke
 
 ```
 NUXT_PUBLIC_API_BASE=http://localhost:8000
-NUXT_PUBLIC_TINYMCE_API_KEY=your-tinymce-api-key
 ```
 
-`NUXT_PUBLIC_TINYMCE_API_KEY` — ключ TinyMCE Cloud для rich-редактора заданий
-(текст, таблицы, изображения). Без ключа редактор не запустится и в форме
-появится сообщение «Не задан ключ TinyMCE (NUXT_PUBLIC_TINYMCE_API_KEY)», а
-условие будет показано как HTML в запасном поле. Ключ берётся на
-https://www.tiny.cloud/my-account/integrate/ (у Tiny Cloud он же адрес CDN).
+`NUXT_PUBLIC_API_BASE` — адрес backend API, к которому обращается браузер.
+
+## Rich-редактор (TinyMCE)
+
+Редактор заданий и ответов — TinyMCE 8 (community edition), собранный локально
+из npm-пакета `tinymce` и раздаваемый со своего домена (`/tinymce/`). CDN
+`cdn.tiny.cloud` и API-ключ **не используются**: редактор работает офлайн и на
+любой машине, а секретов в клиентском бандле нет.
+
+Перед `npm run dev` / `npm run build` файлы редактора копируются из
+`node_modules/tinymce` в `public/tinymce` скриптом `scripts/copy-tinymce.mjs`
+(каталог в `.gitignore`). После `npm install` достаточно обычного
+`npm run dev`; принудительно обновить копию — `npm run tinymce:sync`.
+
+Если SDK всё же не загрузился, форма не пропадает: условие показывается как
+HTML в запасном поле, рядом — кнопка «Повторить загрузку редактора».
 
 ## Скрипты
 
@@ -36,6 +46,7 @@ https://www.tiny.cloud/my-account/integrate/ (у Tiny Cloud он же адрес
 | `npm run build` | production-сборка в `.output/` |
 | `npm run generate` | статическая генерация (SPA) |
 | `npm run preview` | предпросмотр production-сборки |
+| `npm run tinymce:sync` | пересобрать `public/tinymce` из `node_modules` |
 | `npm run lint` | ESLint |
 | `npm run typecheck` | проверка типов (`vue-tsc`) |
 | `npm run test` | тесты виджетов и логики (`vitest run`) |
