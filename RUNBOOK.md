@@ -223,6 +223,7 @@ docker compose -f docker-compose.prod.yml up -d
 | `Found orphan containers` | запущен мониторинг отдельным файлом; безвредно. |
 | Нужно чистые данные БД | `docker compose --profile frontend down -v`, затем `up -d` и `seed.py`. |
 | `frontend` не найден в команде | забыли `--profile frontend`. |
+| Контейнеры с именами вида `charming_bose`, `happy_einstein` | Docker сам придумывает имя, когда контейнер запускают без `--name` (например, кнопкой Run в Docker Desktop). Обычно это неудачные разовые запуски: падают, например, с `SECRET_KEY Field required`. Безвредны, удаляются `docker rm <имя>`. |
 | Ошибка прав доступа к `docker.sock` (Alloy) | Docker Desktop → Settings → Resources → File sharing / перезапустить Docker. |
 
 ---
