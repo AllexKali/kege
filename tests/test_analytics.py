@@ -64,6 +64,8 @@ async def test_assignment_analytics(client, student_headers, teacher_headers, en
     assert sub["is_finished"] is True
     # Оба задания решены верно — статусы доступны учителю по позициям.
     assert sub["statuses"] == {"1": "correct", "2": "correct"}
+    # Баллы по позициям нужны диаграммам «средний балл по заданиям».
+    assert sub["points"] == {"1": 1.0, "2": 1.0}
 
 
 async def test_student_analytics(client, student_headers, teacher_headers, enrolled_assignment):
@@ -88,6 +90,112 @@ async def test_student_analytics(client, student_headers, teacher_headers, enrol
     assert body["total_attempts"] == 1
     assert body["finished_attempts"] == 1
     assert body["average_score"] == 1.0
+    # Новые поля страницы ученика: максимум варианта и время решения.
+    attempt = body["attempts"][0]
+    assert attempt["max_score"] == 2
+    assert attempt["execution_time_minutes"] is not None
+    assert body["groups"]
+    assert body["groups"][0]["name"] == "11 класс Информатика"
+    assert body["average_test_score"] is None  # шкала перевода не задана
+
+
+async def test_students_analytics_list(client, student_headers, teacher_headers, enrolled_assignment):
+    """Сводка по ученикам: попытки, средние баллы, группы и последняя активность."""
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": enrolled_assignment["assignment_id"]},
+            headers=student_headers,
+        )
+    ).json()
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    submit = await client.post(
+        f"/api/v1/attempts/{started['attempt_id']}/submit",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}, {"task_id": t2, "user_answer": "ABC"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    resp = await client.get("/api/v1/analytics/students", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["students_count"] == 1
+    row = body["students"][0]
+    assert row["username"] == "student"
+    assert row["attempts_count"] == 1
+    assert row["finished_attempts"] == 1
+    assert row["variants_count"] == 1
+    assert row["average_score"] == 2.0
+    assert row["last_score"] == 2.0
+    assert row["last_activity"]
+    assert row["groups"][0]["id"] == enrolled_assignment["group_id"]
+
+    # Фильтр по своей группе возвращает того же ученика, по чужой — 403.
+    own = await client.get(
+        f"/api/v1/analytics/students?group_id={enrolled_assignment['group_id']}",
+        headers=teacher_headers,
+    )
+    assert own.status_code == 200, own.text
+    assert own.json()["students_count"] == 1
+
+    # Срез по предмету и поиску.
+    filtered = await client.get(
+        "/api/v1/analytics/students?subject=informatics&search=stud",
+        headers=teacher_headers,
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert filtered.json()["students_count"] == 1
+    assert filtered.json()["students"][0]["subjects"] == ["informatics"]
+
+
+async def test_students_analytics_list_isolated_for_other_teacher(
+    client, teacher2_headers, enrolled_assignment
+):
+    """Чужой учитель не видит учеников из чужой группы в сводке."""
+    resp = await client.get("/api/v1/analytics/students", headers=teacher2_headers)
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["students_count"] == 0
+
+    foreign_group = await client.get(
+        f"/api/v1/analytics/students?group_id={enrolled_assignment['group_id']}",
+        headers=teacher2_headers,
+    )
+    assert foreign_group.status_code == 403
+
+
+async def test_student_tasks_analytics(client, student_headers, teacher_headers, enrolled_assignment):
+    """Срез по заданиям ученика: статусы, баллы и доля от максимума."""
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": enrolled_assignment["assignment_id"]},
+            headers=student_headers,
+        )
+    ).json()
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    submit = await client.post(
+        f"/api/v1/attempts/{started['attempt_id']}/submit",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}, {"task_id": t2, "user_answer": "wrong"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    student_id = await get_user_id("student")
+    resp = await client.get(
+        f"/api/v1/analytics/students/{student_id}/tasks", headers=teacher_headers
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["total_answers"] == 2
+    assert body["correct_answers"] == 1
+    assert body["incorrect_answers"] == 1
+
+    tasks = {item["task_number"]: item for item in body["tasks"]}
+    assert tasks[1]["success_rate_percent"] == 100.0
+    assert tasks[1]["score_ratio_percent"] == 100.0
+    assert tasks[2]["success_rate_percent"] == 0.0
+    assert tasks[2]["score_ratio_percent"] == 0.0
+    assert tasks[1]["points_max"] == 1
 
 
 async def test_group_tasks_statistics(client, student_headers, teacher_headers, enrolled_assignment):

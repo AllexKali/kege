@@ -1,9 +1,11 @@
 import type {
+  AnalyticsStudentsResponse,
   AssignmentAnalytics,
   CriteriaAnalytics,
   CriteriaReasons,
   StudentAnalytics,
   StudentCriteriaAnalytics,
+  StudentTasksAnalytics,
   VariantAnalytics
 } from '~/types/api'
 
@@ -55,8 +57,44 @@ export function useAnalyticsApi() {
     studentCriteria: (studentId: string, subject?: string) =>
       request<StudentCriteriaAnalytics>(`/api/v1/analytics/students/${studentId}/criteria`, {
         query: subject ? { subject } : undefined
+      }),
+
+    /**
+     * Сводка по ученикам для вкладки «Ученики»: попытки, средние первичный и
+     * тестовый баллы, группы, последняя активность.
+     */
+    students: (params: AnalyticsStudentsParams = {}) =>
+      request<AnalyticsStudentsResponse>('/api/v1/analytics/students', {
+        query: studentsQuery(params)
+      }),
+
+    /** Срез по заданиям одного ученика: как он решал каждый номер. */
+    studentTasks: (studentId: string, subject?: string) =>
+      request<StudentTasksAnalytics>(`/api/v1/analytics/students/${studentId}/tasks`, {
+        query: subject ? { subject } : undefined
       })
   }
+}
+
+/** Фильтры сводки по ученикам. */
+export interface AnalyticsStudentsParams {
+  groupId?: number
+  subject?: string
+  search?: string
+}
+
+function studentsQuery(params: AnalyticsStudentsParams) {
+  const query: Record<string, string | number> = {}
+  if (params.groupId != null) {
+    query.group_id = params.groupId
+  }
+  if (params.subject) {
+    query.subject = params.subject
+  }
+  if (params.search?.trim()) {
+    query.search = params.search.trim()
+  }
+  return query
 }
 
 /** Ограничение среза аналитики: назначение, вариант и/или группа. */

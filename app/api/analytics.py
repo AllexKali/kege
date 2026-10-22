@@ -23,6 +23,7 @@ from app.models.models import (
     Review,
     ReviewAnnotation,
     ReviewCriterionScore,
+    Role,
     StudentAnswer,
     Task,
     TestAttempt,
@@ -30,6 +31,7 @@ from app.models.models import (
     TestTemplateTask,
     User,
     group_students,
+    user_roles,
 )
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
@@ -142,6 +144,20 @@ def _statuses_for(
     return statuses
 
 
+def _points_for(
+    answer_map: Dict[uuid.UUID, StudentAnswer],
+    orders_by_task: Dict[uuid.UUID, list[int]],
+) -> Dict[str, Optional[float]]:
+    """Баллы по позициям варианта для одной попытки (None — ответа/оценки нет)."""
+    points: Dict[str, Optional[float]] = {}
+    for task_id, orders in orders_by_task.items():
+        answer = answer_map.get(task_id)
+        if answer is not None:
+            for order in orders:
+                points[str(order)] = answer.points
+    return points
+
+
 async def _usernames_for(
     session: AsyncSession, student_ids: set[uuid.UUID]
 ) -> Dict[uuid.UUID, str]:
@@ -175,6 +191,72 @@ async def _test_score_cached(
     if key not in cache:
         cache[key] = await convert_primary_score(session, subject, year, primary)
     return cache[key]
+
+
+def _student_access_condition(current_user: User):
+    """Условие «доступный ученик» для учителя: создан им или в его группе.
+
+    ``None`` означает отсутствие ограничений (администратор).
+    """
+    if is_admin(current_user):
+        return None
+    own_group_students = (
+        select(group_students.c.student_id)
+        .join(Group, Group.id == group_students.c.group_id)
+        .where(Group.teacher_id == current_user.id)
+    )
+    return or_(
+        User.created_by_id == current_user.id,
+        User.id.in_(own_group_students),
+    )
+
+
+async def _max_scores_for_templates(
+    session: AsyncSession, template_ids: set[int]
+) -> Dict[int, float]:
+    """Максимум первичных баллов для каждого варианта (сумма по заданиям)."""
+    if not template_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(TestTemplateTask.test_template_id, Task.number, Task.key, Task.max_score)
+            .join(Task, Task.id == TestTemplateTask.task_id)
+            .where(TestTemplateTask.test_template_id.in_(template_ids))
+        )
+    ).all()
+    result: Dict[int, float] = {}
+    for template_id, number, key, max_score in rows:
+        result[template_id] = result.get(template_id, 0.0) + task_max_points_for(
+            number, key, max_score
+        )
+    return {template_id: round(value, 2) for template_id, value in result.items()}
+
+
+async def _groups_for_students(
+    session: AsyncSession,
+    student_ids: list[uuid.UUID],
+    current_user: User,
+) -> Dict[uuid.UUID, list[dict]]:
+    """Группы учеников: {student_id: [{id, name}, ...]}.
+
+    Учителю показываем только его собственные группы, чтобы список учеников
+    не раскрывал состав чужих групп.
+    """
+    if not student_ids:
+        return {}
+    stmt = (
+        select(group_students.c.student_id, Group.id, Group.name)
+        .join(Group, Group.id == group_students.c.group_id)
+        .where(group_students.c.student_id.in_(student_ids))
+        .order_by(Group.name)
+    )
+    if not is_admin(current_user):
+        stmt = stmt.where(Group.teacher_id == current_user.id)
+    rows = (await session.execute(stmt)).all()
+    result: Dict[uuid.UUID, list[dict]] = {}
+    for student_id, group_id, group_name in rows:
+        result.setdefault(student_id, []).append({"id": group_id, "name": group_name})
+    return result
 
 
 def _submission(
@@ -214,6 +296,7 @@ def _submission(
         "attempts_count": attempts_count,
         "execution_time_minutes": execution_time_minutes,
         "statuses": _statuses_for(answer_map, orders_by_task),
+        "points": _points_for(answer_map, orders_by_task),
     }
 
 
@@ -436,6 +519,285 @@ async def get_criteria_reasons(
         "group_id": group_id,
         "total_annotations": total,
         "reasons": reasons,
+    }
+
+
+@router.get("/students")
+async def get_students_analytics(
+    group_id: Optional[int] = Query(None, description="Ограничить учениками конкретной группы"),
+    subject: Optional[str] = Query(None, description="Считать сводку только по предмету"),
+    search: Optional[str] = Query(None, description="Поиск по логину (подстрока)"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Сводка по ученикам: попытки, средние первичный и тестовый баллы.
+
+    Учитель видит созданных им учеников и участников своих групп, администратор —
+    всех. Средние баллы считаются по завершённым попыткам; тестовый балл — по
+    шкале перевода (ТЗ, раздел 12), если она задана для предмета и года варианта.
+    """
+    if group_id is not None:
+        group = (
+            await session.execute(select(Group).where(Group.id == group_id))
+        ).scalar_one_or_none()
+        if group is None:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        if not is_admin(current_user) and group.teacher_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Группа не найдена или нет доступа")
+    if subject is not None and not await has_subject(session, current_user, subject):
+        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
+
+    stmt = (
+        select(User)
+        .join(user_roles, user_roles.c.user_id == User.id)
+        .join(Role, Role.id == user_roles.c.role_id)
+        .where(Role.name == "student")
+    )
+    access = _student_access_condition(current_user)
+    if access is not None:
+        stmt = stmt.where(access)
+    if group_id is not None:
+        stmt = stmt.join(
+            group_students, group_students.c.student_id == User.id
+        ).where(group_students.c.group_id == group_id)
+    if search:
+        stmt = stmt.where(User.username.ilike(f"%{search}%"))
+
+    users = (
+        await session.execute(stmt.order_by(User.username))
+    ).scalars().unique().all()
+    student_ids = [user.id for user in users]
+
+    groups_by_student = await _groups_for_students(session, student_ids, current_user)
+
+    stats: Dict[uuid.UUID, dict] = {}
+    if student_ids:
+        attempts_stmt = (
+            select(TestAttempt, TestTemplate)
+            .join(TestTemplate, TestTemplate.id == TestAttempt.test_template_id)
+            .where(TestAttempt.student_id.in_(student_ids))
+            .order_by(TestAttempt.started_at.asc())
+        )
+        if subject is not None:
+            attempts_stmt = attempts_stmt.where(TestTemplate.subject == subject)
+        attempt_rows = (await session.execute(attempts_stmt)).all()
+
+        test_cache: Dict[tuple, Optional[int]] = {}
+        for attempt, template in attempt_rows:
+            entry = stats.setdefault(
+                attempt.student_id,
+                {
+                    "attempts": 0,
+                    "finished": 0,
+                    "score_sum": 0.0,
+                    "scored_count": 0,
+                    "test_sum": 0,
+                    "test_count": 0,
+                    "time_sum": 0.0,
+                    "time_count": 0,
+                    "variant_ids": set(),
+                    "subjects": set(),
+                    "last_activity": None,
+                    "last_score": None,
+                    "last_test_score": None,
+                },
+            )
+            entry["attempts"] += 1
+            entry["variant_ids"].add(attempt.test_template_id)
+            entry["subjects"].add(template.subject)
+
+            activity = attempt.finished_at or attempt.started_at
+            if activity is not None and (
+                entry["last_activity"] is None or activity > entry["last_activity"]
+            ):
+                entry["last_activity"] = activity
+
+            if attempt.finished_at is None:
+                continue
+            entry["finished"] += 1
+
+            if attempt.started_at is not None:
+                delta = attempt.finished_at - attempt.started_at
+                entry["time_sum"] += delta.total_seconds() / 60
+                entry["time_count"] += 1
+
+            if attempt.score is not None:
+                entry["score_sum"] += attempt.score
+                entry["scored_count"] += 1
+                entry["last_score"] = attempt.score
+
+            test_score = await _test_score_cached(
+                session, test_cache, template.subject, template.year, attempt.score
+            )
+            if test_score is not None:
+                entry["test_sum"] += test_score
+                entry["test_count"] += 1
+            entry["last_test_score"] = test_score
+
+    students_data = []
+    for user in users:
+        entry = stats.get(user.id)
+        if entry is None:
+            students_data.append(
+                {
+                    "student_id": user.id,
+                    "username": user.username,
+                    "is_active": user.is_active,
+                    "groups": groups_by_student.get(user.id, []),
+                    "attempts_count": 0,
+                    "finished_attempts": 0,
+                    "variants_count": 0,
+                    "average_score": None,
+                    "average_test_score": None,
+                    "average_execution_time_minutes": None,
+                    "last_score": None,
+                    "last_test_score": None,
+                    "last_activity": None,
+                    "subjects": [],
+                }
+            )
+            continue
+
+        students_data.append(
+            {
+                "student_id": user.id,
+                "username": user.username,
+                "is_active": user.is_active,
+                "groups": groups_by_student.get(user.id, []),
+                "attempts_count": entry["attempts"],
+                "finished_attempts": entry["finished"],
+                "variants_count": len(entry["variant_ids"]),
+                "average_score": (
+                    round(entry["score_sum"] / entry["scored_count"], 2)
+                    if entry["scored_count"]
+                    else None
+                ),
+                "average_test_score": (
+                    round(entry["test_sum"] / entry["test_count"], 1)
+                    if entry["test_count"]
+                    else None
+                ),
+                "average_execution_time_minutes": (
+                    round(entry["time_sum"] / entry["time_count"], 1)
+                    if entry["time_count"]
+                    else None
+                ),
+                "last_score": entry["last_score"],
+                "last_test_score": entry["last_test_score"],
+                "last_activity": entry["last_activity"],
+                "subjects": sorted(entry["subjects"]),
+            }
+        )
+
+    return {
+        "group_id": group_id,
+        "subject": subject,
+        "students_count": len(students_data),
+        "students": students_data,
+    }
+
+
+@router.get("/students/{student_id}/tasks")
+async def get_student_tasks_analytics(
+    student_id: uuid.UUID,
+    subject: Optional[str] = Query(None, description="Предмет; пусто — все доступные"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Срез по номерам заданий для одного ученика: как он решал каждое задание.
+
+    Считаются только завершённые попытки. Для каждого номера задания возвращаются
+    количество ответов по статусам, набранные баллы и доля от максимума.
+    """
+    if not await can_access_student(session, current_user, student_id):
+        raise HTTPException(status_code=403, detail="Доступ запрещен")
+    if subject is not None and not await has_subject(session, current_user, subject):
+        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
+
+    student = (
+        await session.execute(select(User).where(User.id == student_id))
+    ).scalar_one_or_none()
+    if student is None:
+        raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    stmt = (
+        select(StudentAnswer, Task)
+        .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
+        .join(Task, Task.id == StudentAnswer.task_id)
+        .where(
+            TestAttempt.student_id == student_id,
+            TestAttempt.finished_at.isnot(None),
+        )
+    )
+    if subject is not None:
+        stmt = stmt.where(Task.subject == subject)
+    rows = (await session.execute(stmt)).all()
+
+    stats: Dict[tuple, dict] = {}
+    for answer, task in rows:
+        entry = stats.setdefault(
+            (task.subject, task.number),
+            {
+                "total": 0,
+                "correct": 0,
+                "partial": 0,
+                "incorrect": 0,
+                "pending": 0,
+                "points_earned": 0.0,
+                "points_max": 0.0,
+            },
+        )
+        entry["total"] += 1
+        if answer.status == "correct":
+            entry["correct"] += 1
+        elif answer.status == "partial":
+            entry["partial"] += 1
+        elif answer.status == "pending_review":
+            entry["pending"] += 1
+        else:
+            entry["incorrect"] += 1
+        entry["points_earned"] += float(answer.points or 0)
+        entry["points_max"] += task_max_points_for(task.number, task.key, task.max_score)
+
+    tasks_data = []
+    for (task_subject, task_number) in sorted(
+        stats.keys(), key=lambda item: (item[0], item[1])
+    ):
+        entry = stats[(task_subject, task_number)]
+        total = entry["total"]
+        tasks_data.append(
+            {
+                "subject": task_subject,
+                "task_number": task_number,
+                "total_answers": total,
+                "correct_answers": entry["correct"],
+                "partial_answers": entry["partial"],
+                "incorrect_answers": entry["incorrect"],
+                "pending_answers": entry["pending"],
+                "success_rate_percent": (
+                    round(entry["correct"] / total * 100, 1) if total else 0.0
+                ),
+                "points_earned": round(entry["points_earned"], 2),
+                "points_max": round(entry["points_max"], 2),
+                "score_ratio_percent": (
+                    round(entry["points_earned"] / entry["points_max"] * 100, 1)
+                    if entry["points_max"] > 0
+                    else 0.0
+                ),
+            }
+        )
+
+    total_answers = sum(item["total_answers"] for item in tasks_data)
+    return {
+        "student_id": student.id,
+        "username": student.username,
+        "subject": subject,
+        "total_answers": total_answers,
+        "correct_answers": sum(item["correct_answers"] for item in tasks_data),
+        "partial_answers": sum(item["partial_answers"] for item in tasks_data),
+        "incorrect_answers": sum(item["incorrect_answers"] for item in tasks_data),
+        "pending_answers": sum(item["pending_answers"] for item in tasks_data),
+        "tasks": tasks_data,
     }
 
 
@@ -790,23 +1152,38 @@ async def get_student_analytics(
             await session.execute(select(TestTemplate).where(TestTemplate.id.in_(template_ids)))
         ).scalars().all()
         templates = {template.id: template for template in template_rows}
+    max_scores = await _max_scores_for_templates(session, template_ids)
+    groups_by_student = await _groups_for_students(session, [student_id], current_user)
+    groups = groups_by_student.get(student_id, [])
 
     attempts_data = []
-    total_score = 0
+    total_score = 0.0
+    scored_count = 0
     finished_count = 0
+    test_scores: list[int] = []
+    test_cache: Dict[tuple, Optional[int]] = {}
 
     for att in attempts:
         if att.score is not None:
             total_score += att.score
+            scored_count += 1
+        if att.finished_at is not None:
             finished_count += 1
 
         template = templates.get(att.test_template_id)
         attempt_subject = template.subject if template is not None else None
         test_score = None
-        if att.score is not None and template is not None and template.year is not None:
-            test_score = await convert_primary_score(
-                session, attempt_subject, template.year, int(round(att.score))
+        if template is not None:
+            test_score = await _test_score_cached(
+                session, test_cache, attempt_subject, template.year, att.score
             )
+        if test_score is not None:
+            test_scores.append(test_score)
+
+        execution_time_minutes = None
+        if att.finished_at is not None and att.started_at is not None:
+            delta = att.finished_at - att.started_at
+            execution_time_minutes = round(delta.total_seconds() / 60, 1)
 
         attempts_data.append({
             "attempt_id": att.id,
@@ -815,18 +1192,23 @@ async def get_student_analytics(
             "subject": attempt_subject,
             "score": att.score,
             "test_score": test_score,
+            "max_score": max_scores.get(att.test_template_id),
+            "execution_time_minutes": execution_time_minutes,
             "started_at": att.started_at,
             "finished_at": att.finished_at
         })
 
-    avg_score = round(total_score / finished_count, 2) if finished_count > 0 else 0.0
+    avg_score = round(total_score / scored_count, 2) if scored_count > 0 else 0.0
+    avg_test_score = round(sum(test_scores) / len(test_scores), 1) if test_scores else None
 
     return {
         "student_id": student.id,
         "username": student.username,
+        "groups": groups,
         "total_attempts": len(attempts),
         "finished_attempts": finished_count,
         "average_score": avg_score,
+        "average_test_score": avg_test_score,
         "attempts": attempts_data
     }
 

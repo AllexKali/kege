@@ -741,6 +741,8 @@ export interface AnalyticsSubmission {
   attempts_count: number
   execution_time_minutes: number | null
   statuses: Record<string, AnswerStatus>
+  /** Баллы по позициям варианта: заказ (order) → балл; null — нет оценки. */
+  points: Record<string, number | null>
 }
 
 export interface AssignmentAnalytics {
@@ -847,18 +849,82 @@ export interface StudentAnalyticsAttempt {
   subject: string | null
   score: number | null
   test_score: number | null
+  /** Максимум первичных баллов варианта. */
+  max_score: number | null
+  /** Время решения в минутах (для завершённых попыток). */
+  execution_time_minutes: number | null
   started_at: string
   finished_at: string | null
+}
+
+/** Группа ученика в сводке (только свои группы учителя). */
+export interface AnalyticsStudentGroup {
+  id: number
+  name: string
 }
 
 /** Успеваемость ученика: все его попытки и средний первичный балл. */
 export interface StudentAnalytics {
   student_id: string
   username: string
+  groups: AnalyticsStudentGroup[]
   total_attempts: number
   finished_attempts: number
   average_score: number
+  average_test_score: number | null
   attempts: StudentAnalyticsAttempt[]
+}
+
+/** Строка сводки по ученикам для вкладки «Ученики». */
+export interface AnalyticsStudentRow {
+  student_id: string
+  username: string
+  is_active: boolean
+  groups: AnalyticsStudentGroup[]
+  attempts_count: number
+  finished_attempts: number
+  variants_count: number
+  average_score: number | null
+  average_test_score: number | null
+  average_execution_time_minutes: number | null
+  last_score: number | null
+  last_test_score: number | null
+  last_activity: string | null
+  subjects: string[]
+}
+
+export interface AnalyticsStudentsResponse {
+  group_id: number | null
+  subject: string | null
+  students_count: number
+  students: AnalyticsStudentRow[]
+}
+
+/** Агрегат по одному номеру задания в решениях ученика. */
+export interface StudentTaskStat {
+  subject: string
+  task_number: number
+  total_answers: number
+  correct_answers: number
+  partial_answers: number
+  incorrect_answers: number
+  pending_answers: number
+  success_rate_percent: number
+  points_earned: number
+  points_max: number
+  score_ratio_percent: number
+}
+
+export interface StudentTasksAnalytics {
+  student_id: string
+  username: string
+  subject: string | null
+  total_answers: number
+  correct_answers: number
+  partial_answers: number
+  incorrect_answers: number
+  pending_answers: number
+  tasks: StudentTaskStat[]
 }
 
 /** Строка шкалы перевода: первичный балл → тестовый балл. */

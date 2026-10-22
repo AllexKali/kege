@@ -1,11 +1,15 @@
 <script setup lang="ts">
+import type { ChartData } from 'chart.js'
 import type {
+  AnalyticsStudentRow,
+  AnalyticsStudentsResponse,
   AnalyticsSubmission,
   AnswerStatus,
   AssignmentResponse,
   AttemptDetail,
   CriteriaAnalytics,
   CriteriaReasons,
+  GroupResponse,
   StudentCriteriaAnalytics,
   Subject,
   VariantAnalytics
@@ -13,12 +17,23 @@ import type {
 import type { SubjectColorKey } from '~/utils/subjectColors'
 
 import { SUBJECT_COLOR_KEYS, SUBJECT_COLOR_STYLES } from '~/utils/subjectColors'
+import {
+  CHART_COLORS,
+  barChartOptions,
+  doughnutChartOptions,
+  formatMinutes,
+  histogram,
+  lineChartOptions,
+  scatterChartOptions
+} from '~/utils/charts'
+import { parseUtc } from '~/utils/datetime'
 
 definePageMeta({ title: 'Аналитика', roles: ['teacher', 'admin'] })
 
 const assignmentsApi = useAssignmentsApi()
 const analyticsApi = useAnalyticsApi()
 const attemptsApi = useAttemptsApi()
+const groupsApi = useGroupsApi()
 const subjectsApi = useSubjectsApi()
 const route = useRoute()
 const toast = useToast()
@@ -194,6 +209,7 @@ async function load() {
 }
 
 onMounted(load)
+onMounted(loadGroups)
 
 // Один watch на оба параметра: смена варианта и группы не порождает два запроса.
 watch([variantId, groupId], () => {
@@ -221,12 +237,31 @@ const assignedCount = computed(
   () => new Set(scopedSubmissions.value.map(item => item.student_id)).size
 )
 
-const finishedSubmissions = computed(
-  () => scopedSubmissions.value.filter(item => item.is_finished)
+// Графики считаем по людям, а не по строкам назначений: если ученик попал в
+// срез из нескольких групп, оставляем его последнюю попытку.
+const chartSubmissions = computed(() => {
+  const byStudent = new Map<string, AnalyticsSubmission>()
+  for (const submission of scopedSubmissions.value) {
+    const previous = byStudent.get(submission.student_id)
+    if (!previous) {
+      byStudent.set(submission.student_id, submission)
+      continue
+    }
+    const previousTime = previous.finished_at ?? previous.started_at ?? ''
+    const nextTime = submission.finished_at ?? submission.started_at ?? ''
+    if (nextTime >= previousTime) {
+      byStudent.set(submission.student_id, submission)
+    }
+  }
+  return [...byStudent.values()]
+})
+
+const chartFinished = computed(
+  () => chartSubmissions.value.filter(item => item.is_finished)
 )
 
 const averageScore = computed(() => {
-  const scored = finishedSubmissions.value
+  const scored = chartFinished.value
     .map(item => item.score)
     .filter((value): value is number => value != null)
   if (!scored.length) {
@@ -241,6 +276,359 @@ const averageScoreLabel = computed(() =>
     ? '—'
     : averageScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
 )
+
+/** Есть ли у среза тестовые баллы (настроена шкала перевода). */
+const hasTestScores = computed(
+  () => chartFinished.value.some(item => item.test_score != null)
+)
+
+const averageTestScore = computed(() => {
+  const scored = chartFinished.value
+    .map(item => item.test_score)
+    .filter((value): value is number => value != null)
+  if (!scored.length) {
+    return null
+  }
+  return scored.reduce((sum, value) => sum + value, 0) / scored.length
+})
+
+const averageTestScoreLabel = computed(() =>
+  averageTestScore.value == null
+    ? '—'
+    : averageTestScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
+)
+
+// --- Данные графиков по варианту/группе ---
+
+/** Распределение первичных баллов: балл → сколько учеников. */
+const primaryDistribution = computed(() =>
+  histogram(
+    chartFinished.value
+      .map(item => item.score)
+      .filter((value): value is number => value != null),
+    1,
+    analytics.value?.max_score
+  )
+)
+
+const primaryDistributionData = computed<ChartData<'bar'>>(() => ({
+  labels: primaryDistribution.value.labels,
+  datasets: [{
+    label: 'Учеников',
+    data: primaryDistribution.value.counts,
+    backgroundColor: CHART_COLORS.primarySoft,
+    borderColor: CHART_COLORS.primary,
+    borderWidth: 1,
+    borderRadius: 4,
+    maxBarThickness: 30
+  }]
+}))
+
+/** Распределение тестовых баллов: шаг 5, чтобы 100 баллов читались. */
+const testDistribution = computed(() => {
+  const values = chartFinished.value
+    .map(item => item.test_score)
+    .filter((value): value is number => value != null)
+  const max = values.length ? Math.max(100, ...values) : 100
+  return histogram(values, 5, max)
+})
+
+const testDistributionData = computed<ChartData<'bar'>>(() => ({
+  labels: testDistribution.value.labels,
+  datasets: [{
+    label: 'Учеников',
+    data: testDistribution.value.counts,
+    backgroundColor: CHART_COLORS.purpleSoft,
+    borderColor: CHART_COLORS.purple,
+    borderWidth: 1,
+    borderRadius: 4,
+    maxBarThickness: 30
+  }]
+}))
+
+interface TaskChartStat {
+  order: number
+  number: number
+  maxPoints: number
+  students: number
+  correct: number
+  partial: number
+  incorrect: number
+  pending: number
+  none: number
+  points: number
+  /** Набранные баллы в процентах от максимума по всем ученикам. */
+  scorePercent: number
+}
+
+/** Статусы и баллы по каждой позиции варианта (последние попытки учеников). */
+const taskChartStats = computed<TaskChartStat[]>(() => {
+  const tasks = analytics.value?.tasks ?? []
+  const rows = chartSubmissions.value
+  return tasks.map((task) => {
+    let correct = 0
+    let partial = 0
+    let incorrect = 0
+    let pending = 0
+    let none = 0
+    let points = 0
+    for (const row of rows) {
+      const status = row.statuses[String(task.order)]
+      if (status === 'correct') {
+        correct += 1
+      } else if (status === 'partial') {
+        partial += 1
+      } else if (status === 'incorrect') {
+        incorrect += 1
+      } else if (status === 'pending_review') {
+        pending += 1
+      } else {
+        none += 1
+      }
+      const value = row.points?.[String(task.order)]
+      if (value != null) {
+        points += value
+      }
+    }
+    const students = rows.length
+    const maxTotal = students * task.max_points
+    return {
+      order: task.order,
+      number: task.number,
+      maxPoints: task.max_points,
+      students,
+      correct,
+      partial,
+      incorrect,
+      pending,
+      none,
+      points,
+      scorePercent: maxTotal > 0 ? (points / maxTotal) * 100 : 0
+    }
+  })
+})
+
+/** 100%-ная диаграмма выполнения: доли статусов по каждому заданию. */
+const taskCompletionData = computed<ChartData<'bar'>>(() => {
+  const stats = taskChartStats.value
+  const toPercent = (value: number, total: number) =>
+    total > 0 ? Math.round((value / total) * 1000) / 10 : 0
+  return {
+    labels: stats.map(item => String(item.order)),
+    datasets: [
+      {
+        label: 'Верно',
+        data: stats.map(item => toPercent(item.correct, item.students)),
+        backgroundColor: CHART_COLORS.success,
+        stack: 'tasks',
+        maxBarThickness: 28
+      },
+      {
+        label: 'Частично',
+        data: stats.map(item => toPercent(item.partial, item.students)),
+        backgroundColor: CHART_COLORS.warning,
+        stack: 'tasks',
+        maxBarThickness: 28
+      },
+      {
+        label: 'Неверно',
+        data: stats.map(item => toPercent(item.incorrect, item.students)),
+        backgroundColor: CHART_COLORS.error,
+        stack: 'tasks',
+        maxBarThickness: 28
+      },
+      {
+        label: 'На проверке',
+        data: stats.map(item => toPercent(item.pending, item.students)),
+        backgroundColor: CHART_COLORS.purple,
+        stack: 'tasks',
+        maxBarThickness: 28
+      },
+      {
+        label: 'Нет ответа',
+        data: stats.map(item => toPercent(item.none, item.students)),
+        backgroundColor: CHART_COLORS.mutedSoft,
+        stack: 'tasks',
+        maxBarThickness: 28
+      }
+    ]
+  }
+})
+
+/** Средний процент от максимума по каждому заданию. */
+const taskScoreData = computed<ChartData<'bar'>>(() => ({
+  labels: taskChartStats.value.map(item => String(item.order)),
+  datasets: [{
+    label: '% от максимума',
+    data: taskChartStats.value.map(item => Math.round(item.scorePercent * 10) / 10),
+    backgroundColor: taskChartStats.value.map((item) => {
+      if (item.scorePercent >= 70) {
+        return CHART_COLORS.successSoft
+      }
+      if (item.scorePercent >= 40) {
+        return CHART_COLORS.warningSoft
+      }
+      return CHART_COLORS.errorSoft
+    }),
+    borderRadius: 4,
+    maxBarThickness: 28
+  }]
+}))
+
+/** Круговая диаграмма: верно / частично / неверно / нет ответа. */
+const solvedPieData = computed<ChartData<'doughnut'>>(() => {
+  const totals = { correct: 0, partial: 0, incorrect: 0, pending: 0, none: 0 }
+  for (const item of taskChartStats.value) {
+    totals.correct += item.correct
+    totals.partial += item.partial
+    totals.incorrect += item.incorrect
+    totals.pending += item.pending
+    totals.none += item.none
+  }
+  return {
+    labels: ['Верно', 'Частично', 'Неверно', 'На проверке', 'Нет ответа'],
+    datasets: [{
+      data: [totals.correct, totals.partial, totals.incorrect, totals.pending, totals.none],
+      backgroundColor: [
+        CHART_COLORS.success,
+        CHART_COLORS.warning,
+        CHART_COLORS.error,
+        CHART_COLORS.purple,
+        CHART_COLORS.mutedSoft
+      ],
+      borderWidth: 0
+    }]
+  }
+})
+
+/** Дневная динамика: средний первичный и тестовый балл сдач. */
+const timelinePoints = computed(() => {
+  const buckets = new Map<string, {
+    key: string
+    label: string
+    count: number
+    scoreSum: number
+    scoreCount: number
+    testSum: number
+    testCount: number
+  }>()
+  for (const row of chartFinished.value) {
+    const date = parseUtc(row.finished_at)
+    if (!date) {
+      continue
+    }
+    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+    const entry = buckets.get(key) ?? {
+      key,
+      label: date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
+      count: 0,
+      scoreSum: 0,
+      scoreCount: 0,
+      testSum: 0,
+      testCount: 0
+    }
+    entry.count += 1
+    if (row.score != null) {
+      entry.scoreSum += row.score
+      entry.scoreCount += 1
+    }
+    if (row.test_score != null) {
+      entry.testSum += row.test_score
+      entry.testCount += 1
+    }
+    buckets.set(key, entry)
+  }
+  return [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key))
+})
+
+const timelineData = computed<ChartData<'line'>>(() => {
+  const datasets: ChartData<'line'>['datasets'] = [{
+    label: 'Средний первичный',
+    data: timelinePoints.value.map(item =>
+      item.scoreCount ? Math.round((item.scoreSum / item.scoreCount) * 10) / 10 : null
+    ),
+    borderColor: CHART_COLORS.primary,
+    backgroundColor: CHART_COLORS.primary,
+    tension: 0.3,
+    spanGaps: true,
+    yAxisID: 'y'
+  }]
+  if (hasTestScores.value) {
+    datasets.push({
+      label: 'Средний тестовый',
+      data: timelinePoints.value.map(item =>
+        item.testCount ? Math.round((item.testSum / item.testCount) * 10) / 10 : null
+      ),
+      borderColor: CHART_COLORS.purple,
+      backgroundColor: CHART_COLORS.purple,
+      tension: 0.3,
+      spanGaps: true,
+      yAxisID: 'y1'
+    })
+  }
+  return {
+    labels: timelinePoints.value.map(item => item.label),
+    datasets
+  }
+})
+
+/** Распределение времени решения по корзинам. */
+const TIME_BUCKETS = [
+  { label: '< 30 мин', limit: 30 },
+  { label: '30–59 мин', limit: 60 },
+  { label: '60–89 мин', limit: 90 },
+  { label: '90–119 мин', limit: 120 },
+  { label: '120–179 мин', limit: 180 },
+  { label: '180 мин и больше', limit: Number.POSITIVE_INFINITY }
+]
+
+const timeSpentBuckets = computed(() => {
+  const counts = TIME_BUCKETS.map(() => 0)
+  for (const row of chartFinished.value) {
+    const minutes = row.execution_time_minutes
+    if (minutes == null) {
+      continue
+    }
+    const index = TIME_BUCKETS.findIndex(bucket => minutes < bucket.limit)
+    const target = index === -1 ? counts.length - 1 : index
+    counts[target] = (counts[target] ?? 0) + 1
+  }
+  return counts
+})
+
+const timeSpentData = computed<ChartData<'bar'>>(() => ({
+  labels: TIME_BUCKETS.map(bucket => bucket.label),
+  datasets: [{
+    label: 'Учеников',
+    data: timeSpentBuckets.value,
+    backgroundColor: CHART_COLORS.tealSoft,
+    borderColor: CHART_COLORS.teal,
+    borderWidth: 1,
+    borderRadius: 4,
+    maxBarThickness: 42
+  }]
+}))
+
+/** Точки «время решения × первичный балл». */
+const scatterPoints = computed(() =>
+  chartFinished.value
+    .filter(row => row.score != null && row.execution_time_minutes != null)
+    .map(row => ({
+      x: row.execution_time_minutes as number,
+      y: row.score as number
+    }))
+)
+
+const timeScoreData = computed<ChartData<'scatter'>>(() => ({
+  datasets: [{
+    label: 'Ученики',
+    data: scatterPoints.value,
+    backgroundColor: CHART_COLORS.primarySoft,
+    borderColor: CHART_COLORS.primary,
+    pointRadius: 5,
+    pointHoverRadius: 7
+  }]
+}))
 
 const displayedSubmissions = computed(() => {
   let list = [...scopedSubmissions.value]
@@ -272,8 +660,13 @@ function statusTitle(order: number, submission: AnalyticsSubmission): string {
       ? 'Частично верно'
       : status === 'incorrect'
         ? 'Неверно'
-        : 'Нет ответа'
-  return `Задание ${order}: ${label}`
+        : status === 'pending_review'
+          ? 'На проверке'
+          : 'Нет ответа'
+  const points = submission.points?.[String(order)]
+  const maxPoints = analytics.value?.tasks.find(task => task.order === order)?.max_points
+  const score = points != null && maxPoints != null ? ` · ${points}/${maxPoints} б.` : ''
+  return `Задание ${order}: ${label}${score}`
 }
 
 const reviewOpen = ref(false)
@@ -391,21 +784,198 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
     studentCriteriaLoading.value = false
   }
 }
+
+// --- Вкладка «Ученики»: сводка по своим ученикам ---
+const activeTab = ref<'variant' | 'students'>('variant')
+const groups = ref<GroupResponse[]>([])
+const studentGroupId = ref('0')
+const studentSubject = ref('all')
+const studentsSearch = ref('')
+const studentsData = ref<AnalyticsStudentsResponse | null>(null)
+const studentsLoading = ref(false)
+const studentsError = ref('')
+let studentsRequest = 0
+
+const studentGroupItems = computed(() => [
+  { value: '0', label: 'Все группы' },
+  ...groups.value.map(group => ({ value: String(group.id), label: group.name }))
+])
+
+const studentSubjectItems = computed(() => [
+  { value: 'all', label: 'Все предметы' },
+  ...subjectCatalog.value.map(subject => ({ value: subject.code, label: subject.name }))
+])
+
+const filteredStudents = computed<AnalyticsStudentRow[]>(() => {
+  const rows = studentsData.value?.students ?? []
+  const term = studentsSearch.value.trim().toLowerCase()
+  return term ? rows.filter(row => row.username.toLowerCase().includes(term)) : rows
+})
+
+const studentsWithAttempts = computed(
+  () => (studentsData.value?.students ?? []).filter(row => row.attempts_count > 0)
+)
+
+const studentsAverageScore = computed(() => {
+  const values = studentsWithAttempts.value
+    .map(row => row.average_score)
+    .filter((value): value is number => value != null)
+  if (!values.length) {
+    return null
+  }
+  return values.reduce((sum, value) => sum + value, 0) / values.length
+})
+
+const studentsAverageScoreLabel = computed(() =>
+  studentsAverageScore.value == null
+    ? '—'
+    : studentsAverageScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
+)
+
+const studentsAverageTestScore = computed(() => {
+  const values = studentsWithAttempts.value
+    .map(row => row.average_test_score)
+    .filter((value): value is number => value != null)
+  if (!values.length) {
+    return null
+  }
+  return values.reduce((sum, value) => sum + value, 0) / values.length
+})
+
+const studentsAverageTestLabel = computed(() =>
+  studentsAverageTestScore.value == null
+    ? '—'
+    : studentsAverageTestScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
+)
+
+/** Топ учеников по среднему первичному баллу (для горизонтальной диаграммы). */
+const topStudents = computed(() =>
+  [...studentsWithAttempts.value]
+    .filter(row => row.average_score != null)
+    .sort((a, b) => (b.average_score ?? 0) - (a.average_score ?? 0))
+    .slice(0, 12)
+)
+
+const topStudentsData = computed<ChartData<'bar'>>(() => ({
+  labels: topStudents.value.map(row => row.username),
+  datasets: [{
+    label: 'Средний первичный балл',
+    data: topStudents.value.map(row => row.average_score ?? 0),
+    backgroundColor: CHART_COLORS.primarySoft,
+    borderColor: CHART_COLORS.primary,
+    borderWidth: 1,
+    borderRadius: 4,
+    maxBarThickness: 24
+  }]
+}))
+
+const topStudentsChartHeight = computed(
+  () => Math.max(260, topStudents.value.length * 28)
+)
+
+/** Сколько учеников уже приступали к вариантам, а сколько ещё нет. */
+const studentsActivityData = computed<ChartData<'doughnut'>>(() => {
+  const total = studentsData.value?.students.length ?? 0
+  const active = studentsWithAttempts.value.length
+  return {
+    labels: ['Есть попытки', 'Нет попыток'],
+    datasets: [{
+      data: [active, Math.max(0, total - active)],
+      backgroundColor: [CHART_COLORS.success, CHART_COLORS.mutedSoft],
+      borderWidth: 0
+    }]
+  }
+})
+
+async function loadGroups() {
+  try {
+    groups.value = await groupsApi.list()
+  } catch {
+    groups.value = []
+  }
+}
+
+async function loadStudents() {
+  const requestId = ++studentsRequest
+  studentsLoading.value = true
+  studentsError.value = ''
+  try {
+    const result = await analyticsApi.students({
+      groupId: studentGroupId.value === '0' ? undefined : Number(studentGroupId.value),
+      subject: studentSubject.value === 'all' ? undefined : studentSubject.value
+    })
+    if (requestId === studentsRequest) {
+      studentsData.value = result
+    }
+  } catch (err) {
+    if (requestId === studentsRequest) {
+      studentsError.value = apiErrorMessage(err, 'Не удалось загрузить сводку по ученикам')
+      studentsData.value = null
+    }
+  } finally {
+    if (requestId === studentsRequest) {
+      studentsLoading.value = false
+    }
+  }
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'students' && studentsData.value == null && !studentsLoading.value) {
+    void loadStudents()
+  }
+})
+
+watch([studentGroupId, studentSubject], () => {
+  if (activeTab.value === 'students') {
+    void loadStudents()
+  }
+})
+
+onMounted(() => {
+  if (route.query.tab === 'students') {
+    activeTab.value = 'students'
+  }
+})
 </script>
 
 <template>
   <div class="space-y-6">
     <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
-      <div>
-        <h1 class="text-xl font-semibold text-highlighted">
-          Аналитика
-        </h1>
-        <p class="text-sm text-muted">
-          Последняя попытка каждого ученика по варианту, сгруппировано по группам.
-        </p>
+      <div class="space-y-3">
+        <div>
+          <h1 class="text-xl font-semibold text-highlighted">
+            Аналитика
+          </h1>
+          <p class="text-sm text-muted">
+            {{ activeTab === 'variant'
+              ? 'Последняя попытка каждого ученика по варианту, графики и группировка по группам.'
+              : 'Сводка по ученикам: средние баллы, активность и переход к разбору решений.' }}
+          </p>
+        </div>
+        <div class="inline-flex rounded-lg border border-default p-1">
+          <UButton
+            label="По варианту"
+            icon="i-lucide-file-text"
+            size="sm"
+            :color="activeTab === 'variant' ? 'primary' : 'neutral'"
+            :variant="activeTab === 'variant' ? 'soft' : 'ghost'"
+            @click="activeTab = 'variant'"
+          />
+          <UButton
+            label="По ученикам"
+            icon="i-lucide-users"
+            size="sm"
+            :color="activeTab === 'students' ? 'primary' : 'neutral'"
+            :variant="activeTab === 'students' ? 'soft' : 'ghost'"
+            @click="activeTab = 'students'"
+          />
+        </div>
       </div>
 
-      <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+      <div
+        v-if="activeTab === 'variant'"
+        class="flex flex-col gap-3 sm:flex-row sm:items-end"
+      >
         <UFormField
           label="Вариант"
           class="w-full sm:w-72"
@@ -535,10 +1105,59 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
           </template>
         </UPopover>
       </div>
+
+      <div
+        v-else
+        class="flex flex-col gap-3 sm:flex-row sm:items-end"
+      >
+        <UFormField
+          label="Группа"
+          class="w-full sm:w-60"
+        >
+          <USelectMenu
+            v-model="studentGroupId"
+            :items="studentGroupItems"
+            value-key="value"
+            placeholder="Все группы"
+            icon="i-lucide-users"
+            :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
+            :disabled="studentGroupItems.length <= 1"
+            class="w-full"
+          />
+        </UFormField>
+        <UFormField
+          label="Предмет"
+          class="w-full sm:w-56"
+        >
+          <USelectMenu
+            v-model="studentSubject"
+            :items="studentSubjectItems"
+            value-key="value"
+            placeholder="Все предметы"
+            icon="i-lucide-book-open"
+            class="w-full"
+          />
+        </UFormField>
+        <UInput
+          v-model="studentsSearch"
+          placeholder="Поиск по ученику"
+          icon="i-lucide-search"
+          aria-label="Поиск по ученику"
+          class="w-full sm:w-56"
+        />
+        <UButton
+          label="Обновить"
+          icon="i-lucide-refresh-cw"
+          color="neutral"
+          variant="soft"
+          :loading="studentsLoading"
+          @click="loadStudents"
+        />
+      </div>
     </div>
 
     <div
-      v-if="focusedAssignment"
+      v-if="focusedAssignment && activeTab === 'variant'"
       class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2"
     >
       <div class="flex items-center gap-2 text-sm">
@@ -566,7 +1185,7 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
     </div>
 
     <UAlert
-      v-if="errorMessage"
+      v-if="errorMessage && activeTab === 'variant'"
       color="error"
       variant="subtle"
       icon="i-lucide-triangle-alert"
@@ -584,7 +1203,7 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
       />
     </div>
 
-    <template v-else-if="!errorMessage && !assignments.length">
+    <template v-else-if="!errorMessage && activeTab === 'variant' && !assignments.length">
       <div class="rounded-xl border border-dashed border-default p-10 text-center">
         <UIcon
           name="i-lucide-calendar-clock"
@@ -606,8 +1225,8 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
       </div>
     </template>
 
-    <template v-else-if="!errorMessage && analytics">
-      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <template v-else-if="!errorMessage && activeTab === 'variant' && analytics">
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <UCard>
           <p class="text-3xl font-semibold text-highlighted">
             {{ assignedCount }}
@@ -618,10 +1237,10 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
         </UCard>
         <UCard>
           <p class="text-3xl font-semibold text-success">
-            {{ finishedSubmissions.length }}
+            {{ chartFinished.length }}
           </p>
           <p class="text-sm text-muted">
-            Сдано работ
+            Сдали работу
           </p>
         </UCard>
         <UCard>
@@ -629,7 +1248,18 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
             {{ averageScoreLabel }}
           </p>
           <p class="text-sm text-muted">
-            Средний балл
+            Средний первичный
+          </p>
+        </UCard>
+        <UCard>
+          <p
+            class="text-3xl font-semibold"
+            :class="averageTestScore == null ? 'text-muted' : 'text-primary'"
+          >
+            {{ averageTestScoreLabel }}
+          </p>
+          <p class="text-sm text-muted">
+            Средний тестовый
           </p>
         </UCard>
         <UCard>
@@ -637,10 +1267,140 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
             {{ analytics.max_score }}
           </p>
           <p class="text-sm text-muted">
-            Максимум баллов
+            Максимум первичных
           </p>
         </UCard>
       </div>
+
+      <section
+        v-if="chartFinished.length"
+        class="space-y-3"
+      >
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 class="text-lg font-semibold text-highlighted">
+            Графики
+          </h2>
+          <p class="text-xs text-muted">
+            Считаются по последней попытке каждого ученика. Первичный и тестовый баллы показаны отдельно.
+          </p>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <AnalyticsChartCard
+            v-if="primaryDistribution.counts.length"
+            title="Распределение первичных баллов"
+            subtitle="Сколько учеников набрали каждый балл."
+            icon="i-lucide-chart-column"
+          >
+            <AnalyticsBarChart
+              :data="primaryDistributionData"
+              :options="barChartOptions({ integerTicks: true, showLegend: false })"
+              :height="270"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="hasTestScores && testDistribution.counts.length"
+            title="Распределение тестовых баллов"
+            subtitle="Шкала перевода, шаг 5 баллов."
+            icon="i-lucide-chart-column"
+          >
+            <AnalyticsBarChart
+              :data="testDistributionData"
+              :options="barChartOptions({ integerTicks: true, showLegend: false })"
+              :height="270"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="taskChartStats.length"
+            title="Выполнение заданий"
+            subtitle="Доли верных, частичных и неверных ответов по позициям варианта."
+            icon="i-lucide-chart-bar-big"
+          >
+            <AnalyticsBarChart
+              :data="taskCompletionData"
+              :options="barChartOptions({ stacked: true, showLegend: true, maxY: 100, integerTicks: false })"
+              :height="300"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="taskChartStats.length"
+            title="Средний балл по заданиям"
+            subtitle="Набранные баллы в процентах от максимума (с учётом всех учеников)."
+            icon="i-lucide-chart-no-axes-column"
+          >
+            <AnalyticsBarChart
+              :data="taskScoreData"
+              :options="barChartOptions({ maxY: 100, integerTicks: false, showLegend: false })"
+              :height="300"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="timelinePoints.length"
+            title="Баллы во времени"
+            subtitle="Средний балл по дням сдачи; тестовая шкала — на правой оси."
+            icon="i-lucide-chart-line"
+            class="lg:col-span-2"
+          >
+            <AnalyticsLineChart
+              :data="timelineData"
+              :options="lineChartOptions({ dualAxis: hasTestScores, showLegend: true })"
+              :height="280"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="timeSpentBuckets.some(count => count > 0)"
+            title="Время выполнения"
+            subtitle="Сколько учеников решили вариант за указанный интервал."
+            icon="i-lucide-timer"
+          >
+            <AnalyticsBarChart
+              :data="timeSpentData"
+              :options="barChartOptions({ showLegend: false })"
+              :height="270"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="scatterPoints.length"
+            title="Время и результат"
+            subtitle="Каждая точка — ученик: время решения и первичный балл."
+            icon="i-lucide-scatter-chart"
+          >
+            <AnalyticsScatterChart
+              :data="timeScoreData"
+              :options="scatterChartOptions()"
+              :height="270"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="taskChartStats.length"
+            title="Решено / не решено"
+            subtitle="Суммарно по всем заданиям и ученикам."
+            icon="i-lucide-pie-chart"
+          >
+            <AnalyticsDoughnutChart
+              :data="solvedPieData"
+              :options="doughnutChartOptions()"
+              :height="270"
+            />
+          </AnalyticsChartCard>
+        </div>
+      </section>
+
+      <UAlert
+        v-else
+        color="neutral"
+        variant="subtle"
+        icon="i-lucide-chart-column"
+        title="Графики появятся после первой сдачи"
+        description="Как только ученики завершат попытки, здесь появятся распределение баллов, выполнение заданий и динамика."
+      />
 
       <UCard>
         <template #header>
@@ -979,6 +1739,239 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
           </div>
         </div>
       </UCard>
+    </template>
+
+    <template v-else-if="activeTab === 'students'">
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ studentsData?.students.length ?? 0 }}
+          </p>
+          <p class="text-sm text-muted">
+            Всего учеников
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-success">
+            {{ studentsWithAttempts.length }}
+          </p>
+          <p class="text-sm text-muted">
+            Сдавали варианты
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ studentsAverageScoreLabel }}
+          </p>
+          <p class="text-sm text-muted">
+            Средний первичный
+          </p>
+        </UCard>
+        <UCard>
+          <p
+            class="text-3xl font-semibold"
+            :class="studentsAverageTestScore == null ? 'text-muted' : 'text-primary'"
+          >
+            {{ studentsAverageTestLabel }}
+          </p>
+          <p class="text-sm text-muted">
+            Средний тестовый
+          </p>
+        </UCard>
+      </div>
+
+      <div
+        v-if="studentsLoading"
+        class="flex items-center justify-center py-16"
+      >
+        <UIcon
+          name="i-lucide-loader-circle"
+          class="size-7 animate-spin text-muted"
+        />
+      </div>
+
+      <UAlert
+        v-else-if="studentsError"
+        color="error"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        :description="studentsError"
+        :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: loadStudents }]"
+      />
+
+      <template v-else>
+        <div class="grid gap-4 lg:grid-cols-2">
+          <AnalyticsChartCard
+            v-if="topStudents.length"
+            title="Средний балл учеников"
+            subtitle="Топ-12 по среднему первичному баллу за завершённые попытки."
+            icon="i-lucide-chart-no-axes-column-increasing"
+          >
+            <AnalyticsBarChart
+              :data="topStudentsData"
+              :options="barChartOptions({ horizontal: true, showLegend: false, integerTicks: false })"
+              :height="topStudentsChartHeight"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            v-if="studentsData?.students.length"
+            title="Кто уже приступил"
+            subtitle="Ученики с хотя бы одной попыткой и без попыток."
+            icon="i-lucide-pie-chart"
+          >
+            <AnalyticsDoughnutChart
+              :data="studentsActivityData"
+              :options="doughnutChartOptions()"
+              :height="270"
+            />
+          </AnalyticsChartCard>
+        </div>
+
+        <UCard>
+          <template #header>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="font-semibold text-highlighted">
+                  Ученики
+                </h2>
+                <p class="text-sm text-muted">
+                  Нажмите «Открыть», чтобы посмотреть графики и разбор каждой попытки.
+                </p>
+              </div>
+              <UBadge
+                :label="`Показано: ${filteredStudents.length}`"
+                color="neutral"
+                variant="subtle"
+                icon="i-lucide-users"
+              />
+            </div>
+          </template>
+
+          <div
+            v-if="!studentsData?.students.length"
+            class="py-10 text-center"
+          >
+            <UIcon
+              name="i-lucide-user-search"
+              class="size-10 text-muted mx-auto mb-3"
+            />
+            <p class="font-medium text-highlighted">
+              Учеников нет
+            </p>
+            <p class="text-sm text-muted mt-1">
+              В выбранной группе и предмете пока нет учеников.
+            </p>
+          </div>
+
+          <div
+            v-else-if="!filteredStudents.length"
+            class="py-10 text-center"
+          >
+            <UIcon
+              name="i-lucide-user-search"
+              class="size-10 text-muted mx-auto mb-3"
+            />
+            <p class="font-medium text-highlighted">
+              Ничего не найдено
+            </p>
+            <p class="text-sm text-muted mt-1">
+              Измените поисковый запрос.
+            </p>
+          </div>
+
+          <div
+            v-else
+            class="overflow-x-auto"
+          >
+            <table class="w-full border-separate border-spacing-0 text-sm">
+              <thead>
+                <tr>
+                  <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                    Ученик
+                  </th>
+                  <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                    Группы
+                  </th>
+                  <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                    Попыток
+                  </th>
+                  <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                    Сдано
+                  </th>
+                  <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                    Средний
+                  </th>
+                  <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                    Тестовый
+                  </th>
+                  <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                    Ср. время
+                  </th>
+                  <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                    Последняя активность
+                  </th>
+                  <th class="px-3 py-2" />
+                </tr>
+              </thead>
+              <tbody>
+                <tr
+                  v-for="row in filteredStudents"
+                  :key="row.student_id"
+                  class="border-t border-default"
+                >
+                  <td class="px-3 py-2 whitespace-nowrap">
+                    <p class="font-medium text-highlighted">
+                      {{ row.username }}
+                    </p>
+                    <p
+                      v-if="!row.is_active"
+                      class="text-xs text-warning"
+                    >
+                      заблокирован
+                    </p>
+                  </td>
+                  <td class="px-3 py-2 text-muted">
+                    {{ row.groups.map(group => group.name).join(', ') || '—' }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-toned">
+                    {{ row.attempts_count }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-toned">
+                    {{ row.finished_attempts }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-toned">
+                    {{ row.average_score ?? '—' }}
+                  </td>
+                  <td
+                    class="px-3 py-2 text-right font-mono"
+                    :class="row.average_test_score == null ? 'text-muted' : 'text-toned'"
+                  >
+                    {{ row.average_test_score ?? '—' }}
+                  </td>
+                  <td class="px-3 py-2 text-right text-muted whitespace-nowrap">
+                    {{ formatMinutes(row.average_execution_time_minutes) }}
+                  </td>
+                  <td class="px-3 py-2 text-muted whitespace-nowrap">
+                    {{ formatDateTime(row.last_activity) }}
+                  </td>
+                  <td class="px-3 py-2 text-right">
+                    <UButton
+                      label="Открыть"
+                      icon="i-lucide-arrow-right"
+                      trailing
+                      color="primary"
+                      variant="ghost"
+                      size="xs"
+                      :to="`/dashboard/students/${row.student_id}`"
+                    />
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </UCard>
+      </template>
     </template>
 
     <UModal
