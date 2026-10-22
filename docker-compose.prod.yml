@@ -148,9 +148,6 @@ services:
     build:
       context: ./nginx
       dockerfile: Dockerfile
-      args:
-        # Зеркало apk для установки openssl. Пусто — официальный CDN.
-        APK_MIRROR: ${APK_MIRROR:-}
     container_name: kege_nginx
     restart: always
     environment:

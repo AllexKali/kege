@@ -1,18 +1,12 @@
 # nginx для продакшн-стека KEGE: HTTPS-реверс-прокси перед frontend и backend.
 #
-# Базовый alpine-образ nginx не содержит CLI openssl, а он нужен для
-# автоматической генерации самоподписанного сертификата при первом запуске.
-FROM nginx:1.27-alpine
-
-# Зеркало пакетов Alpine. По умолчанию используется официальный CDN (как в CI).
-# Если из вашей сети dl-cdn.alpinelinux.org недоступен, переопределите при сборке:
-#   APK_MIRROR=mirror.yandex.ru docker compose -f docker-compose.prod.yml build nginx
-# (в docker-compose.prod.yml значение прокидывается из .env).
-ARG APK_MIRROR=
-RUN if [ -n "$APK_MIRROR" ]; then \
-        sed -i "s|dl-cdn.alpinelinux.org|${APK_MIRROR}|g" /etc/apk/repositories; \
-    fi \
-    && apk add --no-cache openssl
+# Базовый образ намеренно не alpine: CLI openssl нужен для автоматической
+# генерации самоподписанного сертификата при первом запуске, а в alpine-варианте
+# его приходится доставлять через `apk add` — это лишняя зависимость от сети и
+# зеркал Alpine при каждой сборке (в РФ dl-cdn.alpinelinux.org доступен не всегда,
+# а mirror.yandex.ru отдаёт alpine по пути /mirrors/alpine, не /alpine).
+# В Debian-образе nginx openssl уже есть (/usr/bin/openssl).
+FROM nginx:1.27
 
 # Скрипты из /docker-entrypoint.d выполняются автоматически при старте контейнера.
 # Наш скрипт генерирует самоподписанный сертификат, если настоящий ещё не подложен.
