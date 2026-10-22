@@ -224,6 +224,7 @@ docker compose -f docker-compose.prod.yml up -d
 | Нужно чистые данные БД | `docker compose --profile frontend down -v`, затем `up -d` и `seed.py`. |
 | `frontend` не найден в команде | забыли `--profile frontend`. |
 | Контейнеры с именами вида `charming_bose`, `happy_einstein` | Docker сам придумывает имя, когда контейнер запускают без `--name` (например, кнопкой Run в Docker Desktop). Обычно это неудачные разовые запуски: падают, например, с `SECRET_KEY Field required`. Безвредны, удаляются `docker rm <имя>`. |
+| После переключения `npm run dev` → контейнер в старой вкладке сыплются ошибки | Вкладка была загружена dev-сервером и продолжает стучаться в Vite HMR и `/_nuxt/builds/meta/dev.json` (у собранного фронтенда таких путей нет): `404`, `[NUXT_E5002] Could not fetch the app manifest`, `[vite] SendBeforeConnectError`. Достаточно перезагрузить вкладку (`Ctrl+Shift+R`) или закрыть её. |
 | Ошибка прав доступа к `docker.sock` (Alloy) | Docker Desktop → Settings → Resources → File sharing / перезапустить Docker. |
 
 ---
