@@ -50,8 +50,9 @@ docker compose --profile frontend build --pull
 
 - **frontend** — всегда после правок в `frontend/`: код компилируется в образ
   (`npm run build`), исходники в контейнер не монтируются. Сюда же относится
-  обновление версии TinyMCE (`frontend/package.json`) — его файлы копируются в
-  образ скриптом `frontend/scripts/copy-tinymce.mjs`.
+  обновление версий TinyMCE и KaTeX (`frontend/package.json`) — их файлы
+  копируются в образ скриптами `frontend/scripts/copy-tinymce.mjs` и
+  `frontend/scripts/copy-katex.mjs`.
 - **backend** — только если менялись `requirements*.txt`, `Dockerfile` или
   системные зависимости. Python-код смонтирован (`./app` → `/app/app`) и
   подхватывается `uvicorn --reload` без пересборки.
@@ -259,6 +260,10 @@ docker compose exec frontend sh
 
 # Проверить, что TinyMCE отдаётся своим сервером (не CDN)
 Invoke-WebRequest http://localhost:3000/tinymce/tinymce.min.js -UseBasicParsing |
+  Select-Object StatusCode, @{n='Type';e={$_.Headers['Content-Type']}}
+
+# Проверить стили KaTeX для редактора формул
+Invoke-WebRequest http://localhost:3000/katex/katex.min.css -UseBasicParsing |
   Select-Object StatusCode, @{n='Type';e={$_.Headers['Content-Type']}}
 
 # Полная очистка проекта (ОПАСНО: удалит образы и тома)

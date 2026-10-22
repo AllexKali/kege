@@ -35,6 +35,75 @@ function interceptScripts(): HTMLScriptElement[] {
   return added
 }
 
+/** Мини-двойник TinyMCE: запоминает настройки и подменяет содержимое. */
+interface FakeEditorOptions {
+  toolbar: string
+  content_css: string[]
+  setup: (editor: FakeEditor) => void
+}
+
+interface FakeEditor {
+  id: string
+  getContent: () => string
+  setContent: (html: string) => void
+  getBody: () => HTMLElement
+  getDoc: () => Document
+  insertContent: () => void
+  focus: () => void
+  nodeChanged: () => void
+  isDirty: () => boolean
+  undoManager: { transact: (callback: () => void) => void }
+  selection: { getRng: () => Range, setRng: () => void }
+  ui: { registry: { addButton: (name: string) => void } }
+  on: (event: string, handler: () => void) => void
+  mode: { set: () => void }
+}
+
+function stubTinyMce(): {
+  html: string
+  options: FakeEditorOptions | null
+  buttons: string[]
+  fire: (event: string) => void
+} {
+  const state = {
+    html: '',
+    options: null as FakeEditorOptions | null,
+    buttons: [] as string[],
+    handlers: {} as Record<string, () => void>,
+    fire(event: string) {
+      state.handlers[event]?.()
+    }
+  }
+  const body = document.createElement('div')
+  const editor: FakeEditor = {
+    id: 'fake-editor',
+    getContent: () => state.html,
+    setContent: (html) => {
+      state.html = html
+    },
+    getBody: () => body,
+    getDoc: () => document,
+    insertContent: () => {},
+    focus: () => {},
+    nodeChanged: () => {},
+    isDirty: () => false,
+    undoManager: { transact: callback => callback() },
+    selection: { getRng: () => document.createRange(), setRng: () => {} },
+    ui: { registry: { addButton: name => state.buttons.push(name) } },
+    on: (event, handler) => {
+      state.handlers[event] = handler
+    },
+    mode: { set: () => {} }
+  }
+  vi.stubGlobal('tinymce', {
+    init: (options: FakeEditorOptions) => {
+      state.options = options
+      options.setup(editor)
+    }
+  })
+  return state
+}
+
 /** Даёт отработать промисам загрузки SDK и перерисовать компонент. */
 async function flush(wrapper: { vm: { $nextTick: () => Promise<void> } }): Promise<void> {
   await Promise.resolve()
@@ -109,5 +178,36 @@ describe('TinyRichEditor', () => {
     expect(wrapper.text()).not.toContain('Не удалось загрузить TinyMCE')
     expect(added.length).toBeGreaterThanOrEqual(2)
     expect(added.at(-1)!.src).toContain('/tinymce/tinymce.min.js')
+  })
+
+  it('добавляет кнопку формулы и хранит формулы как LaTeX', async () => {
+    const state = stubTinyMce()
+    const wrapper = mount(TinyRichEditor, { props: { modelValue: '<p>Дано \\(x^2\\)</p>' } })
+    await flush(wrapper)
+
+    // Кнопка «∑» есть на панели, а KaTeX подключён к содержимому
+    // (в том числе в окне «Просмотр»).
+    expect(state.options?.toolbar).toContain('kege_math')
+    expect(state.buttons).toContain('kege_math')
+    expect(state.options?.content_css).toContain('/katex/katex.min.css')
+    expect(state.options?.content_css).toContain('default')
+
+    // При инициализации формула показывается отрендеренной...
+    state.fire('init')
+    await flush(wrapper)
+    expect(state.html).toContain('math-formula')
+    expect(state.html).not.toContain('\\(')
+
+    // ...а в модель уходит исходный LaTeX.
+    state.fire('change')
+    expect(wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['<p>Дано \\(x^2\\)</p>'])
+  })
+
+  it('добавляет кнопку формулы и в компактную панель ответов', async () => {
+    const state = stubTinyMce()
+    const wrapper = mount(TinyRichEditor, { props: { modelValue: '', compact: true } })
+    await flush(wrapper)
+
+    expect(state.options?.toolbar).toContain('kege_math')
   })
 })

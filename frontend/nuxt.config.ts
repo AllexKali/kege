@@ -26,6 +26,14 @@ export default defineNuxtConfig({
 
   css: ['~/assets/css/main.css', 'katex/dist/katex.min.css'],
 
+  // MathLive регистрирует кастомный элемент `<math-field>`; Vue не должен
+  // пытаться разрешить его как свой компонент.
+  vue: {
+    compilerOptions: {
+      isCustomElement: (tag: string) => tag === 'math-field'
+    }
+  },
+
   colorMode: {
     preference: 'system',
     fallback: 'light'
@@ -48,6 +56,9 @@ export default defineNuxtConfig({
     optimizeDeps: {
       include: [
         'katex',
+        // MathLive грузится лениво (диалог формулы) — предсобираем, иначе
+        // dev-сервер перезагружает страницу при первом открытии диалога.
+        'mathlive',
         '@nuxt/ui > prosemirror-state',
         '@nuxt/ui > prosemirror-transform',
         '@nuxt/ui > prosemirror-model',
