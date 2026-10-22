@@ -12,5 +12,5 @@ FROM nginx:1.27-alpine
 # Скрипты из /docker-entrypoint.d выполняются автоматически при старте контейнера.
 # Наш скрипт генерирует самоподписанный сертификат, если настоящий ещё не подложен.
 # chmod +x обязателен: nginx запускает только исполняемые .sh (иначе игнорирует).
-# COPY docker-entrypoint.d/10-self-signed-cert.sh /docker-entrypoint.d/10-self-signed-cert.sh
-# RUN chmod +x /docker-entrypoint.d/10-self-signed-cert.sh
+COPY docker-entrypoint.d/10-self-signed-cert.sh /docker-entrypoint.d/10-self-signed-cert.sh
+RUN chmod +x /docker-entrypoint.d/10-self-signed-cert.sh
