@@ -8,6 +8,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /app
 
+RUN sed -i 's/deb.debian.org/mirror.yandex.ru/g'
+
 # System deps (for psycopg2, cryptography, etc.)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     gcc \
