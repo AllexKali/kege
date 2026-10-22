@@ -171,53 +171,53 @@ services:
   # Интерфейс: http://<адрес-сервера>:${GRAFANA_PORT:-3001} (логин admin,
   # пароль — GRAFANA_ADMIN_PASSWORD из .env).
   # ---------------------------------------------------------------------------
-  # loki:
-  #   image: grafana/loki:3.7.8
-  #   container_name: kege_loki
-  #   restart: always
-  #   command: -config.file=/etc/loki/loki-config.yml
-  #   volumes:
-  #     - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
-  #     - kege_loki_data:/loki
+  loki:
+    image: grafana/loki:3.7.8
+    container_name: kege_loki
+    restart: always
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - kege_loki_data:/loki
 
-  # grafana:
-  #   image: grafana/grafana:13.2.4
-  #   container_name: kege_grafana
-  #   restart: always
-  #   environment:
-  #     GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
-  #     GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Задайте GRAFANA_ADMIN_PASSWORD в .env}
-  #     GF_USERS_ALLOW_SIGN_UP: "false"
-  #     GF_ANALYTICS_REPORTING_ENABLED: "false"
-  #     GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-  #   ports:
-  #     - "${GRAFANA_PORT:-3001}:3000"
-  #   volumes:
-  #     - kege_grafana_data:/var/lib/grafana
-  #     - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-  #     - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
-  #   depends_on:
-  #     - loki
+  grafana:
+    image: grafana/grafana:13.2.4
+    container_name: kege_grafana
+    restart: always
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Задайте GRAFANA_ADMIN_PASSWORD в .env}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+    ports:
+      - "${GRAFANA_PORT:-3001}:3000"
+    volumes:
+      - kege_grafana_data:/var/lib/grafana
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      - loki
 
-  # alloy:
-  #   image: grafana/alloy:v1.20.1
-  #   container_name: kege_alloy
-  #   restart: always
-  #   command:
-  #     - run
-  #     - --server.http.listen-addr=0.0.0.0:12345
-  #     - --storage.path=/var/lib/alloy/data
-  #     - /etc/alloy/config.alloy
-  #   volumes:
-  #     - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
-  #     - /var/run/docker.sock:/var/run/docker.sock:ro
-  #     - kege_alloy_data:/var/lib/alloy/data
-  #   depends_on:
-  #     - loki
+  alloy:
+    image: grafana/alloy:v1.20.1
+    container_name: kege_alloy
+    restart: always
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy/config.alloy
+    volumes:
+      - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - kege_alloy_data:/var/lib/alloy/data
+    depends_on:
+      - loki
 
 volumes:
   kege_pgdata:
-  # kege_loki_data:
-  # kege_grafana_data:
-  # kege_alloy_data:
+  kege_loki_data:
+  kege_grafana_data:
+  kege_alloy_data:
   kege_media:
