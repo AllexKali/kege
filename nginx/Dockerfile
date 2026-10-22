@@ -4,6 +4,9 @@
 # автоматической генерации самоподписанного сертификата при первом запуске.
 FROM nginx:1.27-alpine
 
+
+RUN sed -i 's/dl-cdn.alpinelinux.org/mirror.yandex.ru/g' /etc/apk/repositories
+
 RUN apk add --no-cache openssl
 
 # Скрипты из /docker-entrypoint.d выполняются автоматически при старте контейнера.
