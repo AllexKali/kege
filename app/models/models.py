@@ -653,3 +653,28 @@ class ScoreScale(Base):
     # Первичный балл (0..max) и соответствующий ему тестовый балл (0..100).
     primary_score: Mapped[int] = mapped_column(Integer, nullable=False)
     test_score: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+class ScoreScaleSetting(Base):
+    """Настройки шкалы перевода для пары (предмет, год).
+
+    Максимум первичного балла у предметов может отличаться и меняться от года к
+    году, поэтому он хранится рядом со шкалой, а не вычисляется только из
+    профиля. Если настройки нет, API использует максимум из профиля предмета.
+    """
+
+    __tablename__ = "score_scale_settings"
+    __table_args__ = (
+        UniqueConstraint(
+            "subject", "year",
+            name="uq_score_scale_settings_subject_year",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
+    max_primary_score: Mapped[int] = mapped_column(Integer, nullable=False)

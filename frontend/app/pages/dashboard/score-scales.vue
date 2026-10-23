@@ -18,8 +18,11 @@ interface EditableScaleRow {
 }
 
 const rows = ref<EditableScaleRow[]>([])
-const maxPrimary = ref<number | null>(null)
-/** Есть ли сохранённая шкала для выбранной пары (предмет, год). */
+/** Максимум первичного балла для выбранной шкалы (можно изменить и сохранить). */
+const maxPrimary = ref<number | string | undefined>(undefined)
+/** Максимум из профиля предмета — значение по умолчанию. */
+const defaultMaxPrimary = ref<number | null>(null)
+/** Есть ли сохранённые строки шкалы для выбранной пары (предмет, год). */
 const hasScale = ref(false)
 const loading = ref(false)
 const saving = ref(false)
@@ -37,6 +40,20 @@ const yearValid = computed(() => {
   const value = Number(year.value)
   return Number.isInteger(value) && value >= 2000 && value <= 2100
 })
+
+/** Пустое поле означает «взять максимум из профиля предмета». */
+function normalizedMaxPrimary(): number | null {
+  const raw = maxPrimary.value
+  if (raw == null || raw === '') {
+    return null
+  }
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : null
+}
+
+/** Верхняя граница для полей первичного балла в таблице. */
+const rowMaxPrimary = computed(() => normalizedMaxPrimary() ?? 1000)
+
 const canSave = computed(() => subject.value !== '' && yearValid.value && !saving.value && !loading.value)
 
 async function loadSubjects() {
@@ -64,15 +81,20 @@ async function loadScale() {
   convertResult.value = null
   convertFound.value = false
   try {
+    // Максимум по умолчанию берётся из профиля предмета; сохранённое значение
+    // шкалы (если есть) имеет приоритет.
+    const profile = await subjectsApi.profile(subject.value).catch(() => null)
+    defaultMaxPrimary.value = profile ? Math.round(profile.max_primary_score) : null
+
     const list = await api.list(subject.value, Number(year.value))
     const scale = list[0]
     if (scale) {
       rows.value = scale.rows.map(row => ({ primary_score: row.primary_score, test_score: row.test_score }))
-      maxPrimary.value = scale.max_primary_score ?? null
-      hasScale.value = true
+      maxPrimary.value = scale.max_primary_score ?? defaultMaxPrimary.value ?? undefined
+      hasScale.value = scale.rows.length > 0
     } else {
       rows.value = []
-      maxPrimary.value = null
+      maxPrimary.value = defaultMaxPrimary.value ?? undefined
       hasScale.value = false
     }
   } catch (err) {
@@ -143,6 +165,10 @@ function validate():
   if (!rows.value.length) {
     return { ok: false, error: 'Шкала пуста — добавьте хотя бы одну строку (или сохраните, чтобы очистить)' }
   }
+  const max = normalizedMaxPrimary()
+  if (max != null && (!Number.isInteger(max) || max < 0 || max > 1000)) {
+    return { ok: false, error: 'Максимум первичного балла должен быть целым числом от 0 до 1000' }
+  }
   const seen = new Set<number>()
   const normalized: { primary_score: number, test_score: number }[] = []
   for (const row of rows.value) {
@@ -154,8 +180,8 @@ function validate():
     if (!Number.isInteger(test) || test < 0 || test > 100) {
       return { ok: false, error: 'Тестовый балл должен быть целым числом от 0 до 100' }
     }
-    if (maxPrimary.value != null && primary > maxPrimary.value) {
-      return { ok: false, error: `Первичный балл ${primary} превышает максимум предмета (${maxPrimary.value})` }
+    if (max != null && primary > max) {
+      return { ok: false, error: `Первичный балл ${primary} превышает максимум шкалы (${max})` }
     }
     if (seen.has(primary)) {
       return { ok: false, error: `Первичный балл ${primary} повторяется` }
@@ -182,10 +208,15 @@ async function save() {
 
   saving.value = true
   try {
-    const saved = await api.replace(subject.value, Number(year.value), result.rows)
+    const saved = await api.replace(
+      subject.value,
+      Number(year.value),
+      result.rows,
+      normalizedMaxPrimary()
+    )
     rows.value = saved.rows.map(row => ({ primary_score: row.primary_score, test_score: row.test_score }))
-    maxPrimary.value = saved.max_primary_score ?? null
-    hasScale.value = true
+    maxPrimary.value = saved.max_primary_score ?? defaultMaxPrimary.value ?? undefined
+    hasScale.value = saved.rows.length > 0
     toast.add({ title: 'Шкала сохранена', description: `Строк: ${saved.rows.length}`, color: 'success' })
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось сохранить шкалу')
@@ -225,8 +256,10 @@ async function removeScale() {
   deleting.value = true
   errorMessage.value = ''
   try {
-    await api.replace(subject.value, Number(year.value), [])
+    // null сбрасывает и сохранённый максимум: после удаления действует профиль.
+    await api.replace(subject.value, Number(year.value), [], null)
     rows.value = []
+    maxPrimary.value = defaultMaxPrimary.value ?? undefined
     hasScale.value = false
     toast.add({ title: 'Шкала удалена', color: 'success' })
   } catch (err) {
@@ -257,7 +290,8 @@ watch(year, () => {
       </h1>
       <p class="text-sm text-muted">
         Соответствие «первичный балл → тестовый балл» для предмета и года. Шкала
-        задаётся целиком: сохранение полностью заменяет прежний набор.
+        задаётся целиком: сохранение полностью заменяет прежний набор. Максимум
+        первичного балла настраивается здесь же и сохраняется вместе со шкалой.
       </p>
     </div>
 
@@ -299,6 +333,22 @@ watch(year, () => {
           />
         </UFormField>
 
+        <UFormField
+          label="Максимум первичного балла"
+          class="w-full sm:w-56"
+          :hint="defaultMaxPrimary != null ? `по профилю: ${defaultMaxPrimary}` : undefined"
+        >
+          <UInput
+            v-model.number="maxPrimary"
+            type="number"
+            min="0"
+            max="1000"
+            icon="i-lucide-target"
+            :placeholder="defaultMaxPrimary != null ? String(defaultMaxPrimary) : 'из профиля'"
+            class="w-full"
+          />
+        </UFormField>
+
         <UButton
           label="Загрузить"
           icon="i-lucide-refresh-cw"
@@ -310,13 +360,6 @@ watch(year, () => {
       </div>
 
       <div class="mt-4 flex flex-wrap items-center gap-2 text-sm">
-        <UBadge
-          v-if="maxPrimary != null"
-          :label="`Максимум первичного балла: ${maxPrimary}`"
-          color="neutral"
-          variant="subtle"
-          icon="i-lucide-target"
-        />
         <UBadge
           v-if="hasScale"
           label="Шкала задана"
@@ -411,7 +454,7 @@ watch(year, () => {
                   v-model.number="row.primary_score"
                   type="number"
                   min="0"
-                  :max="maxPrimary ?? 1000"
+                  :max="rowMaxPrimary"
                   class="w-28"
                 />
               </td>

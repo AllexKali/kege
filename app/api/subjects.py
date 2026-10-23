@@ -52,6 +52,8 @@ class SubjectProfileResponse(BaseModel):
     name: str
     part1_max: float
     part2_max: float
+    # Максимум первичного балла за полный вариант (значение по умолчанию для шкалы).
+    max_primary_score: float
     manual_review: bool
     default_source: str
     answer_types: List[str]
@@ -137,6 +139,7 @@ async def get_subject_profile(
         name=profile.name,
         part1_max=profile.part1_max,
         part2_max=profile.part2_max,
+        max_primary_score=profile.max_primary_score,
         manual_review=profile.manual_review,
         default_source=profile.default_source,
         answer_types=list(ANSWER_SPEC_SCHEMAS),

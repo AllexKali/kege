@@ -144,6 +144,120 @@ async def test_score_scale_primary_over_subject_max(client, teacher_headers):
     assert resp.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, resp.text
 
 
+async def test_score_scale_history_accepts_full_primary_range(client, admin_headers):
+    """История: максимум 43, хотя максимумы заданий заданы не для всех номеров."""
+    resp = await client.put(
+        "/api/v1/score-scales",
+        headers=admin_headers,
+        json={
+            "subject": "history",
+            "year": 2027,
+            "rows": [
+                {"primary_score": 0, "test_score": 0},
+                {"primary_score": 8, "test_score": 50},
+                {"primary_score": 43, "test_score": 100},
+            ],
+        },
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    body = resp.json()
+    assert body["max_primary_score"] == 43
+    assert [row["primary_score"] for row in body["rows"]] == [0, 8, 43]
+
+    over = await client.put(
+        "/api/v1/score-scales",
+        headers=admin_headers,
+        json={
+            "subject": "history",
+            "year": 2027,
+            "rows": [{"primary_score": 44, "test_score": 100}],
+        },
+    )
+    assert over.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, over.text
+
+
+async def test_score_scale_custom_max_primary(client, teacher_headers):
+    """Максимум первичного балла задаётся в шкале и ограничивает её строки."""
+    resp = await client.put(
+        "/api/v1/score-scales",
+        headers=teacher_headers,
+        json={
+            "subject": "informatics",
+            "year": 2027,
+            "max_primary_score": 40,
+            "rows": [
+                {"primary_score": 0, "test_score": 0},
+                {"primary_score": 40, "test_score": 100},
+            ],
+        },
+    )
+    assert resp.status_code == status.HTTP_200_OK, resp.text
+    assert resp.json()["max_primary_score"] == 40
+
+    listed = await client.get(
+        "/api/v1/score-scales?subject=informatics&year=2027", headers=teacher_headers
+    )
+    assert listed.json()[0]["max_primary_score"] == 40
+
+    # Свой максимум разрешает первичный балл выше профильного (у информатики 29).
+    allowed = await client.put(
+        "/api/v1/score-scales",
+        headers=teacher_headers,
+        json={
+            "subject": "informatics",
+            "year": 2027,
+            "max_primary_score": 40,
+            "rows": [{"primary_score": 35, "test_score": 90}],
+        },
+    )
+    assert allowed.status_code == status.HTTP_200_OK, allowed.text
+
+    # Но не выше сохранённого максимума шкалы.
+    over = await client.put(
+        "/api/v1/score-scales",
+        headers=teacher_headers,
+        json={
+            "subject": "informatics",
+            "year": 2027,
+            "max_primary_score": 40,
+            "rows": [{"primary_score": 41, "test_score": 100}],
+        },
+    )
+    assert over.status_code == status.HTTP_422_UNPROCESSABLE_ENTITY, over.text
+
+
+async def test_score_scale_custom_max_resets_to_profile(client, teacher_headers):
+    """Без поля max_primary_score действует максимум профиля и прежняя настройка сбрасывается."""
+    saved = await client.put(
+        "/api/v1/score-scales",
+        headers=teacher_headers,
+        json={
+            "subject": "informatics",
+            "year": 2027,
+            "max_primary_score": 40,
+            "rows": [{"primary_score": 0, "test_score": 0}],
+        },
+    )
+    assert saved.status_code == status.HTTP_200_OK, saved.text
+
+    reset = await client.put(
+        "/api/v1/score-scales",
+        headers=teacher_headers,
+        json={
+            "subject": "informatics",
+            "year": 2027,
+            "rows": [{"primary_score": 0, "test_score": 0}],
+        },
+    )
+    assert reset.status_code == status.HTTP_200_OK, reset.text
+    assert reset.json()["max_primary_score"] == 29
+
+    listed = await client.get(
+        "/api/v1/score-scales?subject=informatics&year=2027", headers=teacher_headers
+    )
+    assert listed.json()[0]["max_primary_score"] == 29
+
+
 async def test_score_scale_unknown_subject(client, teacher_headers):
     """Неизвестный предмет — 404."""
     resp = await client.put(

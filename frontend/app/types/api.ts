@@ -31,6 +31,8 @@ export interface SubjectProfile {
   name: string
   part1_max: number
   part2_max: number
+  /** Максимум первичного балла за полный вариант (по умолчанию для шкалы). */
+  max_primary_score: number
   manual_review: boolean
   default_source: string
   answer_types: string[]

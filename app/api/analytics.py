@@ -182,9 +182,10 @@ async def _test_score_cached(
     """Тестовый балл попытки по шкале перевода (ТЗ, разделы 12, 18.5).
 
     Результат кэшируется в пределах одного запроса: срез считает балл для
-    множества строк, а шкала задаётся парой (предмет, год).
+    множества строк, а шкала задаётся парой (предмет, год). Для варианта без
+    года используется единственная шкала предмета (см. ``convert_primary_score``).
     """
-    if subject is None or year is None or score is None:
+    if subject is None or score is None:
         return None
     primary = int(round(score))
     key = (subject, year, primary)
@@ -884,7 +885,7 @@ async def get_student_criteria_analytics(
             for attempt, template in attempt_rows:
                 test_score = None
                 attempt_subject = template.subject
-                if attempt.score is not None and template.year is not None:
+                if attempt.score is not None:
                     test_score = await convert_primary_score(
                         session, attempt_subject, template.year, int(round(attempt.score))
                     )
