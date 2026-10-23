@@ -168,23 +168,27 @@ onMounted(() => {
   if (auth.isTeacher.value) {
     loadGroups()
   }
+  refreshTimer = setInterval(() => { void load() }, 5 * 60 * 1000)
 })
 
 // Тикающие часы: статус задания («Ещё не открыто» → «Доступно», «Срок истёк»)
 // пересчитывается сам, чтобы страница обновлялась без ручной перезагрузки.
 const now = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
+let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(() => {
-  clockTimer = setInterval(() => {
-    now.value = Date.now()
-  }, 1000)
+  clockTimer = setInterval(() => { now.value = Date.now() }, 1000)
 })
 
 onBeforeUnmount(() => {
   if (clockTimer) {
     clearInterval(clockTimer)
     clockTimer = null
+  }
+  if (refreshTimer) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
   }
 })
 

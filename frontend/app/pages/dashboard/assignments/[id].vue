@@ -44,8 +44,6 @@ const review = ref<AttemptDetail | null>(null)
 const confirmSubmitOpen = ref(false)
 const downloadingFiles = ref(false)
 
-// Черновик ответов (режим «Проверочная») — сохраняется по ходу решения.
-let draftTimer: ReturnType<typeof setTimeout> | null = null
 const draftSaving = ref(false)
 
 const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer')
@@ -248,12 +246,6 @@ onBeforeUnmount(() => {
     clearInterval(clockTimer)
     clockTimer = null
   }
-  if (draftTimer) {
-    clearTimeout(draftTimer)
-    draftTimer = null
-  }
-  // Последняя попытка сохранить черновик при уходе со страницы.
-  void saveDraft()
 })
 
 watch(assignmentId, () => {
@@ -408,36 +400,12 @@ async function start() {
 }
 
 // ---- Черновик ответов (режим «Проверочная») ----
-// Ответы сохраняются с задержкой по ходу решения, чтобы попытку можно было
-// продолжить без потери введённого. Баллы при этом не начисляются.
-async function saveDraft(): Promise<void> {
-  const current = attempt.value
-  if (!current || isTrainer.value || !isStudent.value || draftSaving.value) {
-    return
-  }
-  const payload = attemptAnswerItems()
-  if (!payload.length) {
-    return
-  }
-  draftSaving.value = true
-  try {
-    await attemptsApi.saveDraft(current.attempt_id, payload)
-  } catch {
-    // Черновик вспомогательный: сбой сохранения не мешает решать задания.
-  } finally {
-    draftSaving.value = false
-  }
-}
-
+// Ответ текущего задания сохраняется только по явному действию ученика.
 async function saveActiveAnswer(): Promise<void> {
   const current = attempt.value
   const task = activeTask.value
   if (!current || !task || isTrainer.value || !isStudent.value || draftSaving.value) {
     return
-  }
-  if (draftTimer) {
-    clearTimeout(draftTimer)
-    draftTimer = null
   }
   draftSaving.value = true
   try {
@@ -470,20 +438,8 @@ async function clearActiveAnswer(): Promise<void> {
   await saveActiveAnswer()
 }
 
-function scheduleDraftSave(): void {
-  if (isTrainer.value || !attempt.value || !isStudent.value) {
-    return
-  }
-  if (draftTimer) {
-    clearTimeout(draftTimer)
-  }
-  draftTimer = setTimeout(() => {
-    draftTimer = null
-    void saveDraft()
-  }, 1500)
-}
-
-watch(answers, () => scheduleDraftSave(), { deep: true })
+// Ответы сохраняются по явному нажатию «Сохранить ответ в поле»;
+// очистка вызывает то же сохранение с пустым значением.
 
 async function checkActive() {
   const task = activeTask.value
@@ -788,7 +744,7 @@ async function submit() {
             v-if="activeIsExtended"
             class="text-xs text-muted"
           >
-            Развёрнутый ответ проверяет преподаватель по критериям. Черновик сохраняется автоматически.
+            Развёрнутый ответ проверяет преподаватель по критериям. Сохраните ответ кнопкой ниже.
           </p>
 
           <p

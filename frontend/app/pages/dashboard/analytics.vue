@@ -217,6 +217,8 @@ onMounted(() => {
   analyticsRefreshTimer = setInterval(() => {
     if (activeTab.value === 'variant' && variantId.value) {
       void loadAnalytics()
+    } else if (activeTab.value === 'students') {
+      void loadStudents()
     }
   }, 5 * 60 * 1000)
 })
@@ -226,6 +228,14 @@ onBeforeUnmount(() => {
     analyticsRefreshTimer = null
   }
 })
+
+function refreshCurrentAnalytics() {
+  if (activeTab.value === 'variant') {
+    void loadAnalytics()
+  } else {
+    void loadStudents()
+  }
+}
 
 // Один watch на оба параметра: смена варианта и группы не порождает два запроса.
 watch([variantId, groupId], () => {
@@ -809,6 +819,7 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
 
 // --- Вкладка «Ученики»: сводка по своим ученикам ---
 const activeTab = ref<'variant' | 'students'>('variant')
+const chartsVisible = ref(false)
 const groups = ref<GroupResponse[]>([])
 const studentGroupId = ref('0')
 const studentSubject = ref('all')
@@ -993,6 +1004,22 @@ onMounted(() => {
           />
         </div>
       </div>
+
+      <UButton
+        label="Обновить"
+        icon="i-lucide-refresh-cw"
+        color="neutral"
+        variant="outline"
+        :loading="activeTab === 'variant' ? loading : studentsLoading"
+        @click="refreshCurrentAnalytics"
+      />
+      <UButton
+        :label="chartsVisible ? 'Свернуть графики' : 'Показать графики'"
+        :icon="chartsVisible ? 'i-lucide-chart-no-axes-column' : 'i-lucide-chart-column'"
+        color="neutral"
+        variant="ghost"
+        @click="chartsVisible = !chartsVisible"
+      />
 
       <div
         v-if="activeTab === 'variant'"
@@ -1295,7 +1322,7 @@ onMounted(() => {
       </div>
 
       <section
-        v-if="chartFinished.length"
+        v-if="chartFinished.length && chartsVisible"
         class="space-y-3"
       >
         <div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -1307,7 +1334,10 @@ onMounted(() => {
           </p>
         </div>
 
-        <div class="grid gap-4 lg:grid-cols-2">
+        <div
+          v-if="chartsVisible"
+          class="grid gap-4 lg:grid-cols-2"
+        >
           <AnalyticsChartCard
             v-if="primaryDistribution.counts.length"
             title="Распределение первичных баллов"
