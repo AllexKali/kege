@@ -743,6 +743,8 @@ export interface AnalyticsSubmission {
   statuses: Record<string, AnswerStatus>
   /** Баллы по позициям варианта: заказ (order) → балл; null — нет оценки. */
   points: Record<string, number | null>
+  /** Последний сохранённый ответ по позиции варианта (для незавершённых попыток). */
+  answers: Record<string, string>
 }
 
 export interface AssignmentAnalytics {

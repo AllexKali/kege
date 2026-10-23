@@ -211,6 +211,22 @@ async function load() {
 onMounted(load)
 onMounted(loadGroups)
 
+// Во время контрольной автоматически обновляем активные попытки раз в 5 минут.
+let analyticsRefreshTimer: ReturnType<typeof setInterval> | null = null
+onMounted(() => {
+  analyticsRefreshTimer = setInterval(() => {
+    if (activeTab.value === 'variant' && variantId.value) {
+      void loadAnalytics()
+    }
+  }, 5 * 60 * 1000)
+})
+onBeforeUnmount(() => {
+  if (analyticsRefreshTimer) {
+    clearInterval(analyticsRefreshTimer)
+    analyticsRefreshTimer = null
+  }
+})
+
 // Один watch на оба параметра: смена варианта и группы не порождает два запроса.
 watch([variantId, groupId], () => {
   // Сбрасываем группу, если она не относится к выбранному варианту.
@@ -653,6 +669,12 @@ function statusColor(status: AnswerStatus | undefined): string {
 }
 
 function statusTitle(order: number, submission: AnalyticsSubmission): string {
+  const savedAnswer = submission.answers?.[String(order)]
+  if (!submission.is_finished && submission.mode === 'exam') {
+    return savedAnswer
+      ? `Задание ${order}: сохранён ответ «${savedAnswer}»`
+      : `Задание ${order}: ответ ещё не сохранён`
+  }
   const status = submission.statuses[String(order)]
   const label = status === 'correct'
     ? 'Верно'
@@ -666,7 +688,7 @@ function statusTitle(order: number, submission: AnalyticsSubmission): string {
   const points = submission.points?.[String(order)]
   const maxPoints = analytics.value?.tasks.find(task => task.order === order)?.max_points
   const score = points != null && maxPoints != null ? ` · ${points}/${maxPoints} б.` : ''
-  return `Задание ${order}: ${label}${score}`
+  return `Задание ${order}: ${label}${score}${savedAnswer ? ` · Ответ: ${savedAnswer}` : ''}`
 }
 
 const reviewOpen = ref(false)
@@ -1432,6 +1454,15 @@ onMounted(() => {
                 size="sm"
                 class="w-full sm:w-52"
               />
+              <UButton
+                label="Обновить"
+                icon="i-lucide-refresh-cw"
+                color="neutral"
+                variant="soft"
+                size="sm"
+                :loading="loading"
+                @click="loadAnalytics"
+              />
               <div class="flex flex-wrap items-center gap-3 text-xs text-muted">
                 <span class="inline-flex items-center gap-1.5">
                   <span class="size-3 rounded-xs bg-success" /> верно
@@ -1562,13 +1593,22 @@ onMounted(() => {
                     :key="task.order"
                     class="px-1 py-2"
                   >
-                    <span
-                      class="block h-5 w-5 rounded-xs"
-                      role="img"
-                      :class="statusColor(submission.statuses[String(task.order)])"
-                      :title="statusTitle(task.order, submission)"
-                      :aria-label="statusTitle(task.order, submission)"
-                    />
+                    <div class="flex min-w-12 flex-col items-center gap-1">
+                      <span
+                        class="block h-5 w-5 rounded-xs"
+                        role="img"
+                        :class="statusColor(submission.statuses[String(task.order)])"
+                        :title="statusTitle(task.order, submission)"
+                        :aria-label="statusTitle(task.order, submission)"
+                      />
+                      <span
+                        v-if="!submission.is_finished && submission.mode === 'exam' && submission.answers?.[String(task.order)]"
+                        class="max-w-24 truncate text-[10px] text-muted"
+                        :title="submission.answers[String(task.order)]"
+                      >
+                        {{ submission.answers[String(task.order)] }}
+                      </span>
+                    </div>
                   </td>
                   <td class="px-3 py-2 text-right">
                     <div class="flex items-center justify-end gap-1">

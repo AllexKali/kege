@@ -55,12 +55,12 @@ const loading = ref(false)
 const errorMessage = ref('')
 
 const variantItems = computed(() => variants.value.map(v => ({
-  label: v.external_kim ? `${v.title} (КИМ ${v.external_kim})` : v.title,
+  label: `${v.title} · КИМ ${v.external_kim ?? '—'} · №${v.id}`,
   value: v.id
 })))
 
-const groupItems = computed(() => groups.value.map(g => ({ label: g.name, value: g.id })))
-const studentItems = computed(() => students.value.map(s => ({ label: s.username, value: s.id })))
+const groupItems = computed(() => groups.value.map(g => ({ label: `${g.name} · №${g.id}`, value: g.id })))
+const studentItems = computed(() => students.value.map(s => ({ label: `${s.username} · ${s.id}`, value: s.id })))
 
 const targetLabel = computed(() => {
   const a = props.assignment
@@ -242,12 +242,14 @@ async function save() {
             name="variant"
             required
           >
-            <USelect
+            <USelectMenu
               v-model="variantId"
               :items="variantItems"
+              value-key="value"
               :loading="metaLoading"
               placeholder="Выберите вариант"
               icon="i-lucide-file-stack"
+              :search-input="{ placeholder: 'Название или номер варианта…', variant: 'none' }"
               class="w-full"
             />
           </UFormField>
@@ -277,12 +279,14 @@ async function save() {
             name="group"
             required
           >
-            <USelect
+            <USelectMenu
               v-model="groupId"
               :items="groupItems"
+              value-key="value"
               :loading="metaLoading"
               placeholder="Выберите группу"
               icon="i-lucide-users-round"
+              :search-input="{ placeholder: 'Название или номер группы…', variant: 'none' }"
               class="w-full"
             />
           </UFormField>
@@ -293,12 +297,14 @@ async function save() {
             name="student"
             required
           >
-            <USelect
+            <USelectMenu
               v-model="studentId"
               :items="studentItems"
+              value-key="value"
               :loading="metaLoading"
               placeholder="Выберите ученика"
               icon="i-lucide-user"
+              :search-input="{ placeholder: 'Имя или номер ученика…', variant: 'none' }"
               class="w-full"
             />
           </UFormField>

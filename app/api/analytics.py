@@ -279,6 +279,14 @@ def _submission(
         delta = attempt.finished_at - attempt.started_at
         execution_time_minutes = round(delta.total_seconds() / 60, 1)
 
+    statuses = _statuses_for(answer_map, orders_by_task)
+    points = _points_for(answer_map, orders_by_task)
+    # Черновой ответ в проверочной ещё не оценён. Не показываем сохранённые
+    # черновики как ошибочные до завершения попытки.
+    if attempt is not None and attempt.finished_at is None and mode == "exam":
+        statuses = {}
+        points = {}
+
     return {
         "attempt_id": attempt.id if attempt is not None else None,
         "assignment_id": assignment_id,
@@ -295,8 +303,15 @@ def _submission(
         "has_attempt": attempt is not None,
         "attempts_count": attempts_count,
         "execution_time_minutes": execution_time_minutes,
-        "statuses": _statuses_for(answer_map, orders_by_task),
-        "points": _points_for(answer_map, orders_by_task),
+        "statuses": statuses,
+        "points": points,
+        # Последние сохранённые ответы нужны учителю для наблюдения за текущей
+        # попыткой. Ключ — номер позиции в варианте, а не task_id.
+        "answers": {
+            str(order): answer.user_answer
+            for task_id, answer in answer_map.items()
+            for order in orders_by_task.get(task_id, [])
+        },
     }
 
 

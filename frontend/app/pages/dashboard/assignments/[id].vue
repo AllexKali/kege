@@ -46,7 +46,7 @@ const downloadingFiles = ref(false)
 
 // Черновик ответов (режим «Проверочная») — сохраняется по ходу решения.
 let draftTimer: ReturnType<typeof setTimeout> | null = null
-let draftSaving = false
+const draftSaving = ref(false)
 
 const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer')
 const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
@@ -412,21 +412,60 @@ async function start() {
 // продолжить без потери введённого. Баллы при этом не начисляются.
 async function saveDraft(): Promise<void> {
   const current = attempt.value
-  if (!current || isTrainer.value || !isStudent.value || draftSaving) {
+  if (!current || isTrainer.value || !isStudent.value || draftSaving.value) {
     return
   }
   const payload = attemptAnswerItems()
   if (!payload.length) {
     return
   }
-  draftSaving = true
+  draftSaving.value = true
   try {
     await attemptsApi.saveDraft(current.attempt_id, payload)
   } catch {
     // Черновик вспомогательный: сбой сохранения не мешает решать задания.
   } finally {
-    draftSaving = false
+    draftSaving.value = false
   }
+}
+
+async function saveActiveAnswer(): Promise<void> {
+  const current = attempt.value
+  const task = activeTask.value
+  if (!current || !task || isTrainer.value || !isStudent.value || draftSaving.value) {
+    return
+  }
+  if (draftTimer) {
+    clearTimeout(draftTimer)
+    draftTimer = null
+  }
+  draftSaving.value = true
+  try {
+    await attemptsApi.saveDraft(current.attempt_id, [{
+      task_id: task.task_id,
+      user_answer: answerOf(task.task_id),
+      payload: payloads.value[task.task_id] ?? undefined
+    }])
+    toast.add({ title: 'Ответ сохранён', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось сохранить ответ',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    draftSaving.value = false
+  }
+}
+
+async function clearActiveAnswer(): Promise<void> {
+  const task = activeTask.value
+  if (!task) {
+    return
+  }
+  answers.value[task.task_id] = ''
+  delete payloads.value[task.task_id]
+  await saveActiveAnswer()
 }
 
 function scheduleDraftSave(): void {
@@ -723,6 +762,24 @@ async function submit() {
               :loading="checking"
               @click="checkActive"
             />
+            <UButton
+              v-if="!isTrainer && isStudent"
+              label="Сохранить ответ в поле"
+              icon="i-lucide-save"
+              color="primary"
+              variant="soft"
+              :loading="draftSaving"
+              @click="saveActiveAnswer"
+            />
+            <UButton
+              v-if="!isTrainer && isStudent"
+              label="Очистить поле ответа"
+              icon="i-lucide-eraser"
+              color="neutral"
+              variant="outline"
+              :disabled="draftSaving"
+              @click="clearActiveAnswer"
+            />
           </div>
 
           <p
@@ -773,7 +830,7 @@ async function submit() {
               />
             </div>
             <UButton
-              :label="isTrainer ? 'Завершить тренировку' : 'Отправить ответы'"
+              :label="isTrainer ? 'Завершить тренировку' : 'Завершить попытку'"
               :icon="isTrainer ? 'i-lucide-flag' : 'i-lucide-send'"
               color="primary"
               :loading="submitting"
@@ -1106,11 +1163,11 @@ async function submit() {
 
     <ConfirmModal
       v-model:open="confirmSubmitOpen"
-      :title="isTrainer ? 'Завершить тренировку?' : 'Отправить ответы?'"
+      :title="isTrainer ? 'Завершить тренировку?' : 'Завершить попытку?'"
       :description="isTrainer
         ? 'За тренировку будет выставлен итоговый балл. После завершения изменить ответы нельзя.'
         : 'После отправки изменить ответы нельзя. Пустые задания не принесут баллов.'"
-      :confirm-label="isTrainer ? 'Завершить' : 'Отправить ответы'"
+      :confirm-label="isTrainer ? 'Завершить' : 'Завершить попытку'"
       confirm-color="primary"
       :loading="submitting"
       @confirm="submit"
