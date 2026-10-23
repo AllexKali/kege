@@ -34,6 +34,9 @@ const subjectCatalog = ref<Subject[]>([])
 const loading = ref(false)
 const errorMessage = ref('')
 const selectedSubject = ref('all')
+const chartsVisible = ref(false)
+// Автообновление активной попытки во время контрольной: раз в 5 минут.
+let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 const reviewOpen = ref(false)
 const reviewLoading = ref(false)
@@ -264,11 +267,26 @@ const hasSolvedData = computed(
   () => (taskStats.value?.tasks.length ?? 0) > 0
 )
 
-async function load() {
+/** Есть ли данные хотя бы для одного графика по ученику. */
+const hasChartData = computed(
+  () => scoredAttempts.value.length > 0 || hasSolvedData.value
+)
+
+function toggleCharts() {
+  chartsVisible.value = !chartsVisible.value
+}
+
+function showCharts() {
+  chartsVisible.value = true
+}
+
+async function load(silent = false) {
   if (!studentId.value) {
     return
   }
-  loading.value = true
+  if (!silent) {
+    loading.value = true
+  }
   errorMessage.value = ''
   try {
     const [studentData, tasksData] = await Promise.all([
@@ -318,6 +336,16 @@ async function openReview(attempt: StudentAnalyticsAttempt) {
 onMounted(() => {
   void loadSubjects()
   void load()
+  refreshTimer = setInterval(() => {
+    void load(true)
+  }, 5 * 60 * 1000)
+})
+
+onBeforeUnmount(() => {
+  if (refreshTimer) {
+    clearInterval(refreshTimer)
+    refreshTimer = null
+  }
 })
 
 watch(studentId, () => {
@@ -381,7 +409,14 @@ watch(studentId, () => {
           color="neutral"
           variant="soft"
           :loading="loading"
-          @click="load"
+          @click="load()"
+        />
+        <UButton
+          :label="chartsVisible ? 'Свернуть графики' : 'Показать графики'"
+          :icon="chartsVisible ? 'i-lucide-chart-no-axes-column' : 'i-lucide-chart-column'"
+          color="neutral"
+          variant="ghost"
+          @click="toggleCharts"
         />
       </div>
     </div>
@@ -392,7 +427,7 @@ watch(studentId, () => {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
-      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: () => load() }]"
     />
 
     <div
@@ -453,7 +488,7 @@ watch(studentId, () => {
       </div>
 
       <section
-        v-if="scoredAttempts.length || hasSolvedData"
+        v-if="chartsVisible && hasChartData"
         class="space-y-3"
       >
         <div class="flex flex-wrap items-baseline justify-between gap-2">
@@ -520,6 +555,16 @@ watch(studentId, () => {
           </AnalyticsChartCard>
         </div>
       </section>
+
+      <UAlert
+        v-else-if="hasChartData"
+        color="neutral"
+        variant="subtle"
+        icon="i-lucide-chart-column"
+        title="Графики скрыты"
+        description="Разверните графики, чтобы увидеть динамику баллов и разбор заданий."
+        :actions="[{ label: 'Показать графики', icon: 'i-lucide-chart-column', onClick: showCharts }]"
+      />
 
       <UAlert
         v-else

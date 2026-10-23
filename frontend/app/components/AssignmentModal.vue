@@ -60,7 +60,7 @@ const variantItems = computed(() => variants.value.map(v => ({
 })))
 
 const groupItems = computed(() => groups.value.map(g => ({ label: `${g.name} · №${g.id}`, value: g.id })))
-const studentItems = computed(() => students.value.map(s => ({ label: `${s.username} · ${s.id}`, value: s.id })))
+const studentItems = computed(() => students.value.map(s => ({ label: `${s.username} · №${s.id}`, value: s.id })))
 
 const targetLabel = computed(() => {
   const a = props.assignment

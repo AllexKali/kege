@@ -140,8 +140,10 @@ const studentSorted = computed(() => [...studentVisible.value].sort((a, b) => {
   return a.id - b.id
 }))
 
-async function load() {
-  loading.value = true
+async function load(silent = false) {
+  if (!silent) {
+    loading.value = true
+  }
   errorMessage.value = ''
   try {
     items.value = await api.list()
@@ -151,7 +153,9 @@ async function load() {
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить назначения')
   } finally {
-    loading.value = false
+    if (!silent) {
+      loading.value = false
+    }
   }
 }
 
@@ -163,16 +167,6 @@ async function loadGroups() {
   }
 }
 
-onMounted(() => {
-  load()
-  if (auth.isTeacher.value) {
-    loadGroups()
-  }
-  refreshTimer = setInterval(() => {
-    void load()
-  }, 5 * 60 * 1000)
-})
-
 // Тикающие часы: статус задания («Ещё не открыто» → «Доступно», «Срок истёк»)
 // пересчитывается сам, чтобы страница обновлялась без ручной перезагрузки.
 const now = ref(Date.now())
@@ -180,6 +174,14 @@ let clockTimer: ReturnType<typeof setInterval> | null = null
 let refreshTimer: ReturnType<typeof setInterval> | null = null
 
 onMounted(() => {
+  void load()
+  if (auth.isTeacher.value) {
+    void loadGroups()
+  }
+  // Во время контрольной список попыток обновляется автоматически.
+  refreshTimer = setInterval(() => {
+    void load(true)
+  }, 5 * 60 * 1000)
   clockTimer = setInterval(() => {
     now.value = Date.now()
   }, 1000)
@@ -351,6 +353,14 @@ function openAssignment(assignment: AssignmentResponse) {
           class="w-full sm:w-64"
         />
         <UButton
+          label="Обновить"
+          icon="i-lucide-refresh-cw"
+          color="neutral"
+          variant="outline"
+          :loading="loading"
+          @click="load()"
+        />
+        <UButton
           v-if="auth.isTeacher.value"
           label="Назначить вариант"
           icon="i-lucide-plus"
@@ -366,7 +376,7 @@ function openAssignment(assignment: AssignmentResponse) {
       variant="subtle"
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
-      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: () => load() }]"
     />
 
     <div
@@ -379,7 +389,6 @@ function openAssignment(assignment: AssignmentResponse) {
       />
     </div>
 
-    <!-- Учитель/админ: таблица с управлением -->
     <!-- Учитель/админ: таблица с управлением -->
     <template v-else-if="!errorMessage && auth.isTeacher.value">
       <div
@@ -645,7 +654,7 @@ function openAssignment(assignment: AssignmentResponse) {
     <AssignmentModal
       v-model:open="formOpen"
       :assignment="editing"
-      @saved="load"
+      @saved="load()"
     />
 
     <ConfirmModal

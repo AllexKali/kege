@@ -137,13 +137,15 @@ const showGroupColumn = computed(
   () => focusedAssignmentId.value == null && groupId.value === '0' && groupItems.value.length > 2
 )
 
-async function loadAnalytics() {
+async function loadAnalytics(silent = false) {
   if (variantId.value == null || variantId.value === '') {
     analytics.value = null
     return
   }
   const requestId = ++analyticsRequest
-  loading.value = true
+  if (!silent) {
+    loading.value = true
+  }
   errorMessage.value = ''
   try {
     const selectedGroup = groupId.value === '0' ? undefined : Number(groupId.value)
@@ -216,9 +218,9 @@ let analyticsRefreshTimer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
   analyticsRefreshTimer = setInterval(() => {
     if (activeTab.value === 'variant' && variantId.value) {
-      void loadAnalytics()
+      void loadAnalytics(true)
     } else if (activeTab.value === 'students') {
-      void loadStudents()
+      void loadStudents(true)
     }
   }, 5 * 60 * 1000)
 })
@@ -235,6 +237,14 @@ function refreshCurrentAnalytics() {
   } else {
     void loadStudents()
   }
+}
+
+function toggleCharts() {
+  chartsVisible.value = !chartsVisible.value
+}
+
+function showCharts() {
+  chartsVisible.value = true
 }
 
 // Один watch на оба параметра: смена варианта и группы не порождает два запроса.
@@ -849,6 +859,11 @@ const studentsWithAttempts = computed(
   () => (studentsData.value?.students ?? []).filter(row => row.attempts_count > 0)
 )
 
+/** Есть ли по вкладке «Ученики» данные хотя бы для одного графика. */
+const hasStudentsCharts = computed(
+  () => (studentsData.value?.students.length ?? 0) > 0
+)
+
 const studentsAverageScore = computed(() => {
   const values = studentsWithAttempts.value
     .map(row => row.average_score)
@@ -928,9 +943,11 @@ async function loadGroups() {
   }
 }
 
-async function loadStudents() {
+async function loadStudents(silent = false) {
   const requestId = ++studentsRequest
-  studentsLoading.value = true
+  if (!silent) {
+    studentsLoading.value = true
+  }
   studentsError.value = ''
   try {
     const result = await analyticsApi.students({
@@ -1018,7 +1035,7 @@ onMounted(() => {
         :icon="chartsVisible ? 'i-lucide-chart-no-axes-column' : 'i-lucide-chart-column'"
         color="neutral"
         variant="ghost"
-        @click="chartsVisible = !chartsVisible"
+        @click="toggleCharts"
       />
 
       <div
@@ -1200,7 +1217,7 @@ onMounted(() => {
           color="neutral"
           variant="soft"
           :loading="studentsLoading"
-          @click="loadStudents"
+          @click="loadStudents()"
         />
       </div>
     </div>
@@ -1334,10 +1351,7 @@ onMounted(() => {
           </p>
         </div>
 
-        <div
-          v-if="chartsVisible"
-          class="grid gap-4 lg:grid-cols-2"
-        >
+        <div class="grid gap-4 lg:grid-cols-2">
           <AnalyticsChartCard
             v-if="primaryDistribution.counts.length"
             title="Распределение первичных баллов"
@@ -1446,12 +1460,21 @@ onMounted(() => {
       </section>
 
       <UAlert
-        v-else
+        v-else-if="!chartFinished.length"
         color="neutral"
         variant="subtle"
         icon="i-lucide-chart-column"
         title="Графики появятся после первой сдачи"
         description="Как только ученики завершат попытки, здесь появятся распределение баллов, выполнение заданий и динамика."
+      />
+      <UAlert
+        v-else
+        color="neutral"
+        variant="subtle"
+        icon="i-lucide-chart-column"
+        title="Графики скрыты"
+        description="Разверните графики, чтобы увидеть распределение баллов, выполнение заданий и динамику."
+        :actions="[{ label: 'Показать графики', icon: 'i-lucide-chart-column', onClick: showCharts }]"
       />
 
       <UCard>
@@ -1491,7 +1514,7 @@ onMounted(() => {
                 variant="soft"
                 size="sm"
                 :loading="loading"
-                @click="loadAnalytics"
+                @click="loadAnalytics()"
               />
               <div class="flex flex-wrap items-center gap-3 text-xs text-muted">
                 <span class="inline-flex items-center gap-1.5">
@@ -1866,37 +1889,69 @@ onMounted(() => {
         variant="subtle"
         icon="i-lucide-triangle-alert"
         :description="studentsError"
-        :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: loadStudents }]"
+        :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: () => loadStudents() }]"
       />
 
       <template v-else>
-        <div class="grid gap-4 lg:grid-cols-2">
-          <AnalyticsChartCard
-            v-if="topStudents.length"
-            title="Средний балл учеников"
-            subtitle="Топ-12 по среднему первичному баллу за завершённые попытки."
-            icon="i-lucide-chart-no-axes-column-increasing"
-          >
-            <AnalyticsBarChart
-              :data="topStudentsData"
-              :options="barChartOptions({ horizontal: true, showLegend: false, integerTicks: false })"
-              :height="topStudentsChartHeight"
-            />
-          </AnalyticsChartCard>
+        <section
+          v-if="chartsVisible && hasStudentsCharts"
+          class="space-y-3"
+        >
+          <div class="flex flex-wrap items-baseline justify-between gap-2">
+            <h2 class="text-lg font-semibold text-highlighted">
+              Графики
+            </h2>
+            <p class="text-xs text-muted">
+              Средние баллы и активность учеников по выбранному срезу.
+            </p>
+          </div>
 
-          <AnalyticsChartCard
-            v-if="studentsData?.students.length"
-            title="Кто уже приступил"
-            subtitle="Ученики с хотя бы одной попыткой и без попыток."
-            icon="i-lucide-pie-chart"
-          >
-            <AnalyticsDoughnutChart
-              :data="studentsActivityData"
-              :options="doughnutChartOptions()"
-              :height="270"
-            />
-          </AnalyticsChartCard>
-        </div>
+          <div class="grid gap-4 lg:grid-cols-2">
+            <AnalyticsChartCard
+              v-if="topStudents.length"
+              title="Средний балл учеников"
+              subtitle="Топ-12 по среднему первичному баллу за завершённые попытки."
+              icon="i-lucide-chart-no-axes-column-increasing"
+            >
+              <AnalyticsBarChart
+                :data="topStudentsData"
+                :options="barChartOptions({ horizontal: true, showLegend: false, integerTicks: false })"
+                :height="topStudentsChartHeight"
+              />
+            </AnalyticsChartCard>
+
+            <AnalyticsChartCard
+              v-if="studentsData?.students.length"
+              title="Кто уже приступил"
+              subtitle="Ученики с хотя бы одной попыткой и без попыток."
+              icon="i-lucide-pie-chart"
+            >
+              <AnalyticsDoughnutChart
+                :data="studentsActivityData"
+                :options="doughnutChartOptions()"
+                :height="270"
+              />
+            </AnalyticsChartCard>
+          </div>
+        </section>
+
+        <UAlert
+          v-else-if="chartsVisible"
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-chart-column"
+          title="Данных для графиков пока нет"
+          description="Графики появятся, когда в выбранном срезе будут ученики."
+        />
+        <UAlert
+          v-else-if="hasStudentsCharts"
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-chart-column"
+          title="Графики скрыты"
+          description="Разверните графики, чтобы увидеть средние баллы и активность учеников."
+          :actions="[{ label: 'Показать графики', icon: 'i-lucide-chart-column', onClick: showCharts }]"
+        />
 
         <UCard>
           <template #header>

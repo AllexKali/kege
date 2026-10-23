@@ -139,6 +139,38 @@ async def test_draft_saved_and_restored_on_resume(client, student_headers, enrol
     assert restored["user_answer"] == "42"
 
 
+async def test_draft_clearing_answer_removes_payload(client, student_headers, enrolled_assignment):
+    """Очистка ответа в черновике убирает и структурированный payload."""
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+    task_id = started["tasks"][0]["task_id"]
+    payload = {"fields": {"1": "развёрнутый ответ"}}
+
+    save = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": task_id, "user_answer": "42", "payload": payload}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 200, save.text
+
+    resumed = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    stored = next(t for t in resumed["tasks"] if t["task_id"] == task_id)
+    assert stored["user_answer"] == "42"
+    assert stored["payload"] == payload
+
+    clear = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": task_id, "user_answer": "", "payload": None}]},
+        headers=student_headers,
+    )
+    assert clear.status_code == 200, clear.text
+
+    resumed_after = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    cleared = next(t for t in resumed_after["tasks"] if t["task_id"] == task_id)
+    assert cleared["user_answer"] == ""
+    assert cleared["payload"] is None
+
+
 async def test_resume_does_not_consume_limit(client, teacher_headers, student_headers, enrolled_assignment):
     """Возобновление незавершённой попытки не упирается в лимит."""
     resp = await client.post(

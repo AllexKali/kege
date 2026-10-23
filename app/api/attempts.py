@@ -643,8 +643,12 @@ async def save_attempt_answers(
             answers_by_task[ans.task_id] = row
         else:
             row.user_answer = (ans.user_answer or "")[:255]
+            # payload — часть ответа: очистка поля должна убрать и структуру
+            # развёрнутого ответа, иначе при возобновлении вернулся бы старый.
             if ans.payload is not None:
                 row.payload = ans.payload
+            elif not (ans.user_answer or "").strip():
+                row.payload = None
 
         if resubmit and _is_manual_review(task):
             # Старая проверка устарела: снимаем итог, требуем проверку заново.
