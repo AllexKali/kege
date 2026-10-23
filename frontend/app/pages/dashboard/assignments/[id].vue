@@ -464,7 +464,9 @@ async function clearActiveAnswer(): Promise<void> {
     return
   }
   answers.value[task.task_id] = ''
-  delete payloads.value[task.task_id]
+  payloads.value = Object.fromEntries(
+    Object.entries(payloads.value).filter(([taskId]) => taskId !== task.task_id)
+  )
   await saveActiveAnswer()
 }
 
