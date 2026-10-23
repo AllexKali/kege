@@ -36,14 +36,48 @@ interface MathfieldLike extends HTMLElement {
   value: string
   focus: () => void
   executeCommand: (command: string) => void
+  mathVirtualKeyboardPolicy: 'auto' | 'manual' | 'sandboxed'
+}
+
+/**
+ * Виртуальная клавиатура MathLive живёт в `document.body`, а не внутри
+ * модалки, поэтому состоянием её видимости управляем вручную.
+ */
+interface VirtualKeyboardLike extends EventTarget {
+  visible: boolean
+  show: (options?: { animate?: boolean }) => void
+  hide: (options?: { animate?: boolean }) => void
 }
 
 const field = ref<HTMLElement | null>(null)
 const latexText = ref(props.latex)
 const display = ref(props.display)
 const error = ref('')
+const keyboardVisible = ref(false)
 
 const fieldElement = (): MathfieldLike | null => field.value as MathfieldLike | null
+
+function virtualKeyboard(): VirtualKeyboardLike | null {
+  const kbd = (window as unknown as { mathVirtualKeyboard?: VirtualKeyboardLike }).mathVirtualKeyboard
+  return kbd ?? null
+}
+
+function onKeyboardToggle(): void {
+  keyboardVisible.value = Boolean(virtualKeyboard()?.visible)
+}
+
+/**
+ * Клик по виртуальной клавиатуре не должен закрывать модалку: клавиатура
+ * MathLive живёт в `document.body`, а Nuxt UI закрывает окно по `pointerdown`
+ * (и по `click` на сенсорных экранах) вне содержимого окна. Останавливаем
+ * всплытие события — до `document` оно не дойдёт.
+ */
+function stopKeyboardEvent(event: Event): void {
+  const target = event.target as Element | null
+  if (target?.closest?.('.ML__keyboard')) {
+    event.stopPropagation()
+  }
+}
 
 onMounted(async () => {
   await nextTick()
@@ -51,8 +85,30 @@ onMounted(async () => {
   if (!mathfield) {
     return
   }
+  // Политика 'manual' — иначе MathLive прячет клавиатуру, как только фокус
+  // уходит из поля (например, на кнопку «Клавиатура» или на поле LaTeX).
+  mathfield.mathVirtualKeyboardPolicy = 'manual'
   mathfield.value = props.latex
   mathfield.focus()
+  const kbd = virtualKeyboard()
+  kbd?.addEventListener('virtual-keyboard-toggle', onKeyboardToggle)
+  document.body.addEventListener('pointerdown', stopKeyboardEvent)
+  document.body.addEventListener('click', stopKeyboardEvent)
+  keyboardVisible.value = Boolean(kbd?.visible)
+  // На сенсорных устройствах клавиатура раньше появлялась сама (политика
+  // 'auto') — показываем её при открытии диалога.
+  if (window.matchMedia?.('(pointer: coarse)').matches) {
+    showKeyboard()
+  }
+})
+
+onBeforeUnmount(() => {
+  const kbd = virtualKeyboard()
+  kbd?.removeEventListener('virtual-keyboard-toggle', onKeyboardToggle)
+  document.body.removeEventListener('pointerdown', stopKeyboardEvent)
+  document.body.removeEventListener('click', stopKeyboardEvent)
+  // Клавиатура остаётся в DOM после закрытия модалки — гасим её.
+  kbd?.hide()
 })
 
 /** Ввод в MathLive обновляет текстовое поле LaTeX (обратной петли нет). */
@@ -73,8 +129,24 @@ function onLatexChange(value: string): void {
   error.value = ''
 }
 
+function showKeyboard(): void {
+  fieldElement()?.executeCommand('showVirtualKeyboard')
+}
+
 function toggleKeyboard(): void {
-  fieldElement()?.executeCommand('toggleVirtualKeyboard')
+  const mathfield = fieldElement()
+  if (!mathfield) {
+    return
+  }
+  if (virtualKeyboard()?.visible) {
+    virtualKeyboard()?.hide({ animate: true })
+    keyboardVisible.value = false
+  } else {
+    showKeyboard()
+  }
+  // Фокус должен остаться в поле: MathLive отправляет нажатия виртуальных
+  // клавиш в сфокусированное поле.
+  mathfield.focus()
 }
 
 function toggleDisplay(): void {
@@ -114,6 +186,7 @@ function onOpenChange(open: boolean): void {
         <math-field
           ref="field"
           class="math-field w-full rounded-md border border-default px-2 py-1"
+          math-virtual-keyboard-policy="manual"
           @input="onFieldInput"
         />
 
@@ -129,9 +202,10 @@ function onOpenChange(open: boolean): void {
           <UButton
             size="xs"
             color="neutral"
-            variant="outline"
+            :variant="keyboardVisible ? 'solid' : 'outline'"
             icon="i-lucide-keyboard"
-            label="Клавиатура"
+            :label="keyboardVisible ? 'Скрыть клавиатуру' : 'Клавиатура'"
+            :aria-pressed="keyboardVisible"
             @click="toggleKeyboard"
           />
           <span class="text-xs text-muted">

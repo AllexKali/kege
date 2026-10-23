@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "tinymce-setup": {
+      "source": "tinymce/tinymce-ai-skills",
+      "sourceType": "github",
+      "skillPath": "skills/tinymce-setup/SKILL.md",
+      "computedHash": "bacb4f179aa3bdade8f4bfdadfbc24934442dbb29b8e09b0b8cf5bb0b7a06465"
+    }
+  }
+}

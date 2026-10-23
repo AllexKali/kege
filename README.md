@@ -366,16 +366,16 @@ docker-compose exec web python -m pytest -q
 - [`docker-compose.prod.yml`](docker-compose.prod.yml) — продакшн-стек (PostgreSQL + backend + frontend + nginx + мониторинг + бэкапы БД);
 - [`.env.prod.example`](.env.prod.example) — образец настроек (секреты, адреса, HTTPS, CORS);
 - [`frontend/Dockerfile`](frontend/Dockerfile) — сборка фронтенда в отдельный образ (multi-stage);
-- [`nginx/`](nginx/) — HTTPS-реверс-прокси: единая точка входа (443), фронтенд и API на одном origin; самоподписанный сертификат генерируется при первом запуске;
+- [`nginx/`](nginx/) — HTTPS-реверс-прокси: единая точка входа (443), фронтенд и API на одном origin, редирект `www` → apex; сертификат Let's Encrypt выпускается и продлевается автоматически (без него — самоподписанный);
 - [`.github/workflows/deploy.yml`](.github/workflows/deploy.yml) — автоматический деплой по тегу `v*`
   через self-hosted runner, установленный на интранет-сервере.
 
 Ручной запуск продакшн-стека на сервере:
 
 ```bash
-cp .env.prod.example .env    # заполнить SECRET_KEY, пароль БД, SERVER_NAME
+cp .env.prod.example .env    # заполнить SECRET_KEY, пароль БД, SERVER_NAME и TLS
 docker compose -f docker-compose.prod.yml up -d --build
-# открыть https://<SERVER_NAME>  (сертификат по умолчанию самоподписанный)
+# открыть https://<SERVER_NAME>  (сертификат Let's Encrypt — при LETSENCRYPT_ENABLED=true)
 ```
 
 ---
