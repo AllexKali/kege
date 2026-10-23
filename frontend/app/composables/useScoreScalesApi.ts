@@ -20,11 +20,21 @@ export function useScoreScalesApi() {
         }
       }),
 
-    /** Полная замена шкалы для (предмет, год). */
-    replace: (subject: string, year: number, rows: ScoreScaleRow[]) =>
+    /**
+     * Полная замена шкалы для (предмет, год).
+     *
+     * `maxPrimaryScore` сохраняется вместе со шкалой; `null` сбрасывает
+     * настройку и возвращает максимум из профиля предмета.
+     */
+    replace: (
+      subject: string,
+      year: number,
+      rows: ScoreScaleRow[],
+      maxPrimaryScore: number | null = null
+    ) =>
       request<ScoreScale>('/api/v1/score-scales', {
         method: 'PUT',
-        body: { subject, year, rows }
+        body: { subject, year, rows, max_primary_score: maxPrimaryScore }
       }),
 
     /** Перевод одного первичного балла в тестовый (null, если шкала не задана). */

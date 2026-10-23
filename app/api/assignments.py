@@ -37,6 +37,10 @@ class AssignmentCreate(BaseModel):
         "exam",
         description="Режим прохождения: trainer — проверка после каждого задания, exam — сдача ответов в конце",
     )
+    show_intro: bool = Field(
+        True,
+        description="Показывать ли ученику вводный слайд с соглашениями об обозначениях",
+    )
 
     @model_validator(mode="after")
     def _exactly_one_target(self):
@@ -57,6 +61,34 @@ class AssignmentUpdate(BaseModel):
     show_review: Optional[bool] = Field(None, description="Показывать ли результаты проверки Части 2")
     allow_resubmit_part2: Optional[bool] = Field(None, description="Разрешить менять ответы Части 2")
     mode: Optional[Literal["trainer", "exam"]] = Field(None, description="Режим прохождения")
+    show_intro: Optional[bool] = Field(None, description="Показывать ли вводный слайд")
+
+
+class AssignmentBulkCreate(BaseModel):
+    """Назначение одного варианта сразу нескольким группам и/или ученикам."""
+
+    test_template_id: int = Field(..., description="ID варианта (TestTemplate) для назначения")
+    group_ids: List[int] = Field(default_factory=list, description="ID групп")
+    student_ids: List[uuid.UUID] = Field(default_factory=list, description="ID учеников")
+    start_time: Optional[datetime] = Field(None, description="Когда вариант открывается для учеников")
+    deadline: Optional[datetime] = Field(None, description="Срок выполнения (дедлайн)")
+    max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
+    show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
+    show_review: bool = Field(True, description="Показывать ли результаты ручной проверки Части 2")
+    allow_resubmit_part2: bool = Field(False, description="Разрешить менять ответы Части 2 после сдачи")
+    mode: Literal["trainer", "exam"] = Field("exam", description="Режим прохождения")
+    show_intro: bool = Field(True, description="Показывать ли вводный слайд")
+
+    @model_validator(mode="after")
+    def _validate_targets(self):
+        # Убираем дубли, сохраняя порядок; пустые цели запрещены.
+        self.group_ids = list(dict.fromkeys(self.group_ids))
+        self.student_ids = list(dict.fromkeys(self.student_ids))
+        if not self.group_ids and not self.student_ids:
+            raise ValueError("Укажите хотя бы одну группу или ученика")
+        if self.start_time and self.deadline and self.start_time >= self.deadline:
+            raise ValueError("Время открытия должно быть раньше дедлайна")
+        return self
 
 
 class AssignmentResponse(BaseModel):
@@ -75,9 +107,17 @@ class AssignmentResponse(BaseModel):
     show_review: bool = True
     allow_resubmit_part2: bool = False
     mode: str
+    show_intro: bool = True
     created_at: Optional[datetime] = None
     # Предмет варианта — для цветовой индикации на экране аналитики.
     subject: Optional[str] = None
+
+
+class AssignmentBulkResponse(BaseModel):
+    """Результат массового назначения."""
+
+    count: int
+    assignments: List[AssignmentResponse]
 
 
 async def _serialize_assignments(
@@ -135,6 +175,7 @@ async def _serialize_assignments(
             show_review=a.show_review,
             allow_resubmit_part2=a.allow_resubmit_part2,
             mode=a.mode,
+            show_intro=a.show_intro,
             created_at=getattr(a, "created_at", None),
             subject=subject_map.get(a.test_template_id),
         )
@@ -228,6 +269,7 @@ async def create_assignment(
         show_review=assignment_in.show_review,
         allow_resubmit_part2=assignment_in.allow_resubmit_part2,
         mode=assignment_in.mode,
+        show_intro=assignment_in.show_intro,
     )
 
     session.add(new_assignment)
@@ -235,6 +277,158 @@ async def create_assignment(
     await session.refresh(new_assignment)
 
     return (await _serialize_assignments(session, [new_assignment]))[0]
+
+
+async def _load_assignable_template(
+    session: AsyncSession, current_user: User, template_id: int
+) -> TestTemplate:
+    """Вариант для назначения с проверкой личного доступа и предмета."""
+    template = (
+        await session.execute(select(TestTemplate).where(TestTemplate.id == template_id))
+    ).scalar_one_or_none()
+    if not template:
+        raise HTTPException(status_code=404, detail="Вариант (TestTemplate) не найден")
+
+    user_roles = [role.name for role in current_user.roles]
+    is_admin_user = "admin" in user_roles
+    if not is_admin_user and not template.is_public and template.author_id != current_user.id:
+        raise HTTPException(
+            status_code=403,
+            detail="Вариант недоступен: он личный и принадлежит другому учителю",
+        )
+    if not await has_subject(session, current_user, template.subject):
+        codes = await teacher_subject_codes(session, current_user)
+        if not codes:
+            raise HTTPException(
+                status_code=403,
+                detail="Нет доступных предметов. Обратитесь к администратору",
+            )
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету варианта")
+    return template
+
+
+async def _validate_assignment_targets(
+    session: AsyncSession,
+    current_user: User,
+    *,
+    group_ids: List[int],
+    student_ids: List[uuid.UUID],
+) -> None:
+    """Проверяет, что все цели существуют и доступны текущему учителю."""
+    is_admin_user = "admin" in [role.name for role in current_user.roles]
+
+    if group_ids:
+        groups = (
+            await session.execute(select(Group).where(Group.id.in_(group_ids)))
+        ).scalars().all()
+        found = {group.id: group for group in groups}
+        missing = [gid for gid in group_ids if gid not in found]
+        if missing:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Группы не найдены: {', '.join(str(gid) for gid in missing)}",
+            )
+        if not is_admin_user:
+            foreign = [gid for gid in group_ids if found[gid].teacher_id != current_user.id]
+            if foreign:
+                raise HTTPException(
+                    status_code=403, detail="Вы не можете назначать тесты на чужие группы"
+                )
+
+    if student_ids:
+        students = (
+            await session.execute(select(User).where(User.id.in_(student_ids)))
+        ).scalars().all()
+        found_students = {student.id: student for student in students}
+        missing_students = [sid for sid in student_ids if sid not in found_students]
+        if missing_students:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Ученики не найдены: {', '.join(str(sid) for sid in missing_students)}",
+            )
+        if not is_admin_user:
+            allowed = set(
+                (
+                    await session.execute(
+                        select(group_students.c.student_id)
+                        .join(Group, Group.id == group_students.c.group_id)
+                        .where(
+                            group_students.c.student_id.in_(student_ids),
+                            Group.teacher_id == current_user.id,
+                        )
+                    )
+                ).scalars().all()
+            )
+            foreign_students = [sid for sid in student_ids if sid not in allowed]
+            if foreign_students:
+                raise HTTPException(
+                    status_code=403,
+                    detail="Некоторые ученики не состоят в ваших группах",
+                )
+
+
+@router.post(
+    "/bulk",
+    response_model=AssignmentBulkResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_assignments_bulk(
+    assignment_in: AssignmentBulkCreate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Назначает один вариант нескольким группам и/или ученикам сразу."""
+    await _load_assignable_template(session, current_user, assignment_in.test_template_id)
+    await _validate_assignment_targets(
+        session,
+        current_user,
+        group_ids=assignment_in.group_ids,
+        student_ids=assignment_in.student_ids,
+    )
+
+    created: List[Assignment] = []
+    for group_id in assignment_in.group_ids:
+        created.append(
+            Assignment(
+                test_template_id=assignment_in.test_template_id,
+                group_id=group_id,
+                student_id=None,
+                assigned_by=current_user.id,
+                start_time=assignment_in.start_time,
+                deadline=assignment_in.deadline,
+                max_attempts=assignment_in.max_attempts,
+                show_answers=assignment_in.show_answers,
+                show_review=assignment_in.show_review,
+                allow_resubmit_part2=assignment_in.allow_resubmit_part2,
+                mode=assignment_in.mode,
+                show_intro=assignment_in.show_intro,
+            )
+        )
+    for student_id in assignment_in.student_ids:
+        created.append(
+            Assignment(
+                test_template_id=assignment_in.test_template_id,
+                group_id=None,
+                student_id=student_id,
+                assigned_by=current_user.id,
+                start_time=assignment_in.start_time,
+                deadline=assignment_in.deadline,
+                max_attempts=assignment_in.max_attempts,
+                show_answers=assignment_in.show_answers,
+                show_review=assignment_in.show_review,
+                allow_resubmit_part2=assignment_in.allow_resubmit_part2,
+                mode=assignment_in.mode,
+                show_intro=assignment_in.show_intro,
+            )
+        )
+
+    session.add_all(created)
+    await session.commit()
+    for assignment in created:
+        await session.refresh(assignment)
+
+    serialized = await _serialize_assignments(session, created)
+    return AssignmentBulkResponse(count=len(serialized), assignments=serialized)
 
 
 @router.get("/", response_model=List[AssignmentResponse])
@@ -350,6 +544,8 @@ async def update_assignment(
         assignment.allow_resubmit_part2 = data.allow_resubmit_part2
     if "mode" in fields and data.mode is not None:
         assignment.mode = data.mode
+    if "show_intro" in fields and data.show_intro is not None:
+        assignment.show_intro = data.show_intro
 
     if assignment.start_time and assignment.deadline and assignment.start_time >= assignment.deadline:
         raise HTTPException(status_code=400, detail="Время открытия должно быть раньше дедлайна")

@@ -25,12 +25,36 @@ export interface SubjectTaskSpec {
   group?: string | null
 }
 
+/** Номер задания при создании нового предмета. */
+export interface SubjectTaskSpecInput {
+  exam_number: number
+  part: number
+  max_score?: number | null
+  answer_types: string[]
+  group?: string | null
+}
+
+/** Создание предмета администратором (POST /api/v1/subjects). */
+export interface SubjectCreate {
+  code: string
+  name: string
+  /** Скопировать структуру у существующего предмета. */
+  copy_from?: string | null
+  part1_max?: number | null
+  part2_max?: number | null
+  default_source?: 'kompege' | 'manual' | 'json_import'
+  manual_review?: boolean
+  tasks?: SubjectTaskSpecInput[]
+}
+
 /** Профиль предмета из GET /api/v1/subjects/{code}/profile. */
 export interface SubjectProfile {
   code: string
   name: string
   part1_max: number
   part2_max: number
+  /** Максимум первичного балла за полный вариант (по умолчанию для шкалы). */
+  max_primary_score: number
   manual_review: boolean
   default_source: string
   answer_types: string[]
@@ -413,6 +437,8 @@ export interface AssignmentResponse {
   /** Разрешить менять ответы Части 2 после сдачи (ТЗ, 11). */
   allow_resubmit_part2: boolean
   mode: AssignmentMode
+  /** Показывать ли вводный слайд с соглашениями. */
+  show_intro: boolean
   created_at: string | null
   /** Предмет варианта — для цветовой индикации в аналитике. */
   subject?: string | null
@@ -432,6 +458,27 @@ export interface AssignmentCreate {
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
+  show_intro?: boolean
+}
+
+/** Массовое назначение одного варианта нескольким целям. */
+export interface AssignmentBulkCreate {
+  test_template_id: number
+  group_ids?: number[]
+  student_ids?: string[]
+  start_time?: string | null
+  deadline?: string | null
+  max_attempts?: number | null
+  show_answers?: boolean
+  show_review?: boolean
+  allow_resubmit_part2?: boolean
+  mode?: AssignmentMode
+  show_intro?: boolean
+}
+
+export interface AssignmentBulkResponse {
+  count: number
+  assignments: AssignmentResponse[]
 }
 
 export interface AssignmentUpdate {
@@ -442,6 +489,7 @@ export interface AssignmentUpdate {
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
+  show_intro?: boolean
 }
 
 export interface AttemptFile {

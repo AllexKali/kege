@@ -3,8 +3,10 @@
 Шкала перевода задаёт для предмета и года соответствие «первичный балл →
 тестовый балл». Настраивается целиком через ``PUT /api/v1/score-scales``:
 переданный набор строк полностью заменяет прежний для пары (``subject``,
-``year``). Валидация — Pydantic: баллы в диапазонах, первичные баллы уникальны,
-тестовый балл не убывает с ростом первичного.
+``year``). Максимум первичного балла задаётся здесь же (``max_primary_score``):
+если поле не передано, используется значение из профиля предмета. Валидация —
+Pydantic: баллы в диапазонах, первичные баллы уникальны, тестовый балл не
+убывает с ростом первичного.
 """
 from __future__ import annotations
 
@@ -29,6 +31,15 @@ class ScoreScaleIn(BaseModel):
 
     subject: str = Field(..., min_length=1, max_length=50, description="Код предмета")
     year: int = Field(..., ge=2000, le=2100, description="Год экзамена")
+    max_primary_score: Optional[int] = Field(
+        None,
+        ge=0,
+        le=1000,
+        description=(
+            "Максимум первичного балла для этой шкалы. None — использовать "
+            "максимум из профиля предмета"
+        ),
+    )
     rows: list[ScoreScaleRow] = Field(
         default_factory=list, description="Пары «первичный → тестовый» (пусто — очистить шкалу)"
     )
@@ -55,7 +66,7 @@ class ScoreScaleOut(BaseModel):
 
     subject: str
     year: int
-    # Максимум первичного балла по профилю предмета (если профиль известен).
+    # Максимум первичного балла из настроек шкалы или профиля предмета.
     max_primary_score: Optional[int] = None
     rows: list[ScoreScaleRow] = Field(default_factory=list)
 

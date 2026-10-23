@@ -1,4 +1,6 @@
 import type {
+  AssignmentBulkCreate,
+  AssignmentBulkResponse,
   AssignmentCreate,
   AssignmentResponse,
   AssignmentUpdate,
@@ -21,6 +23,10 @@ export function useAssignmentsApi() {
     /** Назначить вариант группе или ученику (ровно одна цель). */
     create: (body: AssignmentCreate) =>
       request<AssignmentResponse>('/api/v1/assignments/', { method: 'POST', body }),
+
+    /** Назначить вариант сразу нескольким группам и/или ученикам. */
+    createBulk: (body: AssignmentBulkCreate) =>
+      request<AssignmentBulkResponse>('/api/v1/assignments/bulk', { method: 'POST', body }),
 
     /** Изменить настройки: открытие, дедлайн, лимит попыток, показ ответов. */
     update: (id: number, body: AssignmentUpdate) =>

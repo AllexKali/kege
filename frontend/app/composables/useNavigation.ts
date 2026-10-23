@@ -24,7 +24,10 @@ export function useDashboardNav() {
         { label: 'Шкала перевода', icon: 'i-lucide-scale', to: '/dashboard/score-scales' }
       )
       if (auth.isAdmin.value) {
-        main.push({ label: 'Пользователи', icon: 'i-lucide-shield-check', to: '/dashboard/users' })
+        main.push(
+          { label: 'Пользователи', icon: 'i-lucide-shield-check', to: '/dashboard/users' },
+          { label: 'Предметы', icon: 'i-lucide-library-big', to: '/dashboard/subjects' }
+        )
       }
     } else {
       main.push(

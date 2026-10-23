@@ -13,6 +13,7 @@ def test_informatics_matches_current_behavior():
     profile = get_profile("informatics")
     assert profile is not None
     assert profile.exam_task_count == 27
+    assert profile.max_primary_score == 29
     assert profile.manual_review is False
     # 26 и 27 весят 2 балла, остальные — 1.
     assert profile.task_spec(26).max_score == 2
@@ -27,6 +28,8 @@ def test_history_structure_from_tz():
     assert profile.exam_task_count == 22
     assert profile.manual_review is True
     assert profile.part2_max == 23
+    # Итог задан по частям: максимумы известны не для всех номеров.
+    assert profile.max_primary_score == 43
     assert profile.task_spec(1).answer_types == ("matching",)
     assert profile.task_spec(1).max_score == 2
     assert profile.task_spec(4).answer_types == ("matching", "gap_table")
@@ -41,6 +44,7 @@ def test_history_structure_from_tz():
 def test_social_studies_structure_from_tz():
     profile = get_profile("social_studies")
     assert profile.exam_task_count == 25
+    assert profile.max_primary_score == 58
     assert profile.manual_review is True
     assert profile.task_spec(3).answer_types == ("matching",)
     assert profile.task_spec(1).answer_types == ("multi_select",)

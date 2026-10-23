@@ -1,10 +1,13 @@
+import logging
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import get_db
+from app.core.database import AsyncSessionLocal, get_db
 from app.api.files import router as files_router
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
@@ -21,6 +24,23 @@ from app.api.media import router as media_router
 from app.api.rubrics import router as rubrics_router
 from app.api.reviews import router as reviews_router
 from app.api.score_scales import router as score_scales_router
+from app.subjects import load_profiles_from_db
+
+logger = logging.getLogger(__name__)
+
+
+@asynccontextmanager
+async def _lifespan(app: FastAPI):
+    """Загружает профили предметов из БД (новые предметы и переопределения).
+
+    Ошибка чтения не должна мешать запуску: остаются встроенные профили.
+    """
+    try:
+        async with AsyncSessionLocal() as session:
+            await load_profiles_from_db(session)
+    except Exception:  # pragma: no cover - зависит от состояния БД при старте
+        logger.exception("Не удалось загрузить профили предметов из БД")
+    yield
 
 
 def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
@@ -39,6 +59,7 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
         docs_url="/docs" if docs_enabled else None,
         redoc_url="/redoc" if docs_enabled else None,
         openapi_url="/openapi.json" if docs_enabled else None,
+        lifespan=_lifespan,
     )
 
     app.add_middleware(

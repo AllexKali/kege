@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type {
+  AssignmentBulkCreate,
   AssignmentCreate,
   AssignmentMode,
   AssignmentResponse,
@@ -12,8 +13,8 @@ import type {
 /**
  * Модалка назначения варианта (создание) или изменения настроек (редактирование).
  *
- * При создании: выбор варианта + ровно одной цели (группа ИЛИ ученик).
- * Всегда: время открытия, дедлайн, лимит попыток, показ правильных ответов.
+ * При создании: выбор варианта + одной или нескольких целей (группы ИЛИ
+ * ученики). Всегда: сроки, лимит попыток, показ ответов и вводного слайда.
  */
 const open = defineModel<boolean>('open', { default: false })
 
@@ -39,8 +40,9 @@ const metaLoading = ref(false)
 
 const variantId = ref<number | undefined>(undefined)
 const targetType = ref<'group' | 'student'>('group')
-const groupId = ref<number | undefined>(undefined)
-const studentId = ref<string | undefined>(undefined)
+// Можно выбрать несколько групп или учеников сразу — вариант назначается всем.
+const groupIds = ref<number[]>([])
+const studentIds = ref<string[]>([])
 
 const startTime = ref('')
 const deadline = ref('')
@@ -49,6 +51,7 @@ const maxAttempts = ref(1)
 const showAnswers = ref(true)
 const showReview = ref(true)
 const allowResubmitPart2 = ref(false)
+const showIntro = ref(true)
 const mode = ref<AssignmentMode>('exam')
 
 const loading = ref(false)
@@ -97,8 +100,8 @@ watch(open, (value) => {
   if (a) {
     variantId.value = a.test_template_id
     targetType.value = a.group_id != null ? 'group' : 'student'
-    groupId.value = a.group_id ?? undefined
-    studentId.value = a.student_id ?? undefined
+    groupIds.value = a.group_id != null ? [a.group_id] : []
+    studentIds.value = a.student_id != null ? [a.student_id] : []
     startTime.value = utcToLocalInput(a.start_time)
     deadline.value = utcToLocalInput(a.deadline)
     limitAttempts.value = a.max_attempts != null
@@ -106,12 +109,13 @@ watch(open, (value) => {
     showAnswers.value = a.show_answers
     showReview.value = a.show_review
     allowResubmitPart2.value = a.allow_resubmit_part2
+    showIntro.value = a.show_intro !== false
     mode.value = a.mode
   } else {
     variantId.value = props.initialVariantId ?? undefined
     targetType.value = 'group'
-    groupId.value = undefined
-    studentId.value = undefined
+    groupIds.value = []
+    studentIds.value = []
     startTime.value = ''
     deadline.value = ''
     limitAttempts.value = false
@@ -119,6 +123,7 @@ watch(open, (value) => {
     showAnswers.value = true
     showReview.value = true
     allowResubmitPart2.value = false
+    showIntro.value = true
     mode.value = 'exam'
     loadMeta()
   }
@@ -129,11 +134,11 @@ function validate(startIso: string | null, deadlineIso: string | null): string |
     if (variantId.value == null) {
       return 'Выберите вариант'
     }
-    if (targetType.value === 'group' && groupId.value == null) {
-      return 'Выберите группу'
+    if (targetType.value === 'group' && !groupIds.value.length) {
+      return 'Выберите хотя бы одну группу'
     }
-    if (targetType.value === 'student' && !studentId.value) {
-      return 'Выберите ученика'
+    if (targetType.value === 'student' && !studentIds.value.length) {
+      return 'Выберите хотя бы одного ученика'
     }
     if (!groups.value.length && !students.value.length) {
       return 'Сначала создайте группу или ученика'
@@ -168,7 +173,8 @@ async function save() {
         show_answers: showAnswers.value,
         show_review: showReview.value,
         allow_resubmit_part2: allowResubmitPart2.value,
-        mode: mode.value
+        mode: mode.value,
+        show_intro: showIntro.value
       }
       result = await assignmentsApi.update(a.id, body)
     } else {
@@ -180,17 +186,43 @@ async function save() {
         show_answers: showAnswers.value,
         show_review: showReview.value,
         allow_resubmit_part2: allowResubmitPart2.value,
-        mode: mode.value
+        mode: mode.value,
+        show_intro: showIntro.value
       }
       if (targetType.value === 'group') {
-        body.group_id = groupId.value
+        body.group_id = groupIds.value[0]
       } else {
-        body.student_id = studentId.value
+        body.student_id = studentIds.value[0]
       }
-      result = await assignmentsApi.create(body)
+
+      const targetsCount = targetType.value === 'group'
+        ? groupIds.value.length
+        : studentIds.value.length
+      if (targetsCount > 1) {
+        const bulk: AssignmentBulkCreate = {
+          test_template_id: variantId.value as number,
+          group_ids: targetType.value === 'group' ? groupIds.value : [],
+          student_ids: targetType.value === 'student' ? studentIds.value : [],
+          start_time: startIso,
+          deadline: deadlineIso,
+          max_attempts: limitAttempts.value ? maxAttempts.value : null,
+          show_answers: showAnswers.value,
+          show_review: showReview.value,
+          allow_resubmit_part2: allowResubmitPart2.value,
+          mode: mode.value,
+          show_intro: showIntro.value
+        }
+        const bulkResult = await assignmentsApi.createBulk(bulk)
+        result = bulkResult.assignments[0]!
+      } else {
+        result = await assignmentsApi.create(body)
+      }
     }
+    const count = targetType.value === 'group' ? groupIds.value.length : studentIds.value.length
     toast.add({
-      title: a ? 'Настройки сохранены' : 'Вариант назначен',
+      title: a
+        ? 'Настройки сохранены'
+        : (count > 1 ? `Вариант назначен (${count})` : 'Вариант назначен'),
       color: 'success'
     })
     emit('saved', result)
@@ -275,16 +307,18 @@ async function save() {
 
           <UFormField
             v-if="targetType === 'group'"
-            label="Группа"
+            label="Группы"
             name="group"
             required
+            help="Можно выбрать несколько групп — вариант будет назначен каждой."
           >
             <USelectMenu
-              v-model="groupId"
+              v-model="groupIds"
               :items="groupItems"
+              multiple
               value-key="value"
               :loading="metaLoading"
-              placeholder="Выберите группу"
+              placeholder="Выберите группы"
               icon="i-lucide-users-round"
               :search-input="{ placeholder: 'Название или номер группы…', variant: 'none' }"
               class="w-full"
@@ -293,16 +327,18 @@ async function save() {
 
           <UFormField
             v-else
-            label="Ученик"
+            label="Ученики"
             name="student"
             required
+            help="Можно выбрать нескольких учеников — вариант будет назначен каждому."
           >
             <USelectMenu
-              v-model="studentId"
+              v-model="studentIds"
               :items="studentItems"
+              multiple
               value-key="value"
               :loading="metaLoading"
-              placeholder="Выберите ученика"
+              placeholder="Выберите учеников"
               icon="i-lucide-user"
               :search-input="{ placeholder: 'Имя или номер ученика…', variant: 'none' }"
               class="w-full"
@@ -367,6 +403,12 @@ async function save() {
             class="w-32"
           />
         </div>
+
+        <USwitch
+          v-model="showIntro"
+          label="Показывать вводный слайд"
+          description="Сообщение «Перед началом работы» с соглашениями об обозначениях перед заданиями."
+        />
 
         <USwitch
           v-model="showAnswers"

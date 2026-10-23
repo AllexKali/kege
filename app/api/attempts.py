@@ -252,10 +252,11 @@ async def _test_score_for(
 ) -> Optional[int]:
     """Тестовый балл по шкале перевода (ТЗ, разделы 12, 18.5).
 
-    Возвращает ``None``, если шкала для (предмет, год) не настроена или у
-    варианта не задан год. Кэш действует в пределах одного запроса.
+    Возвращает ``None``, если шкала не настроена или у варианта не задан год,
+    а для предмета настроено несколько шкал. Если шкала одна, она применяется
+    и к варианту без года. Кэш действует в пределах одного запроса.
     """
-    if template is None or template.subject is None or template.year is None:
+    if template is None or template.subject is None:
         return None
     if score is None:
         return None

@@ -54,12 +54,20 @@ def _informatics_task_fields(number, key) -> dict:
     Используется и при импорте, и в миграции бэкфилла: тип ответа «таблица» —
     задания 25–27, максимум баллов — 2 для заданий 26/27 с ответом из двух частей.
     """
+    profile = get_profile("informatics")
+    spec = profile.task_spec(number) if profile is not None else None
+    # Администратор может переопределить максимум номера в настройках
+    # предмета — тогда используем значение профиля, иначе прежнюю логику.
+    max_score = (
+        spec.max_score if spec is not None and spec.max_score is not None
+        else task_max_points(number, key)
+    )
     return {
         "subject": "informatics",
         "exam_number": number,
-        "part": 1,
+        "part": spec.part if spec is not None else 1,
         "answer_type": "table" if number in (25, 26, 27) else "text",
-        "max_score": task_max_points(number, key),
+        "max_score": max_score,
     }
 
 

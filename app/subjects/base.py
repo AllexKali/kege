@@ -56,6 +56,19 @@ class SubjectProfile:
         """Число номеров заданий в полном варианте."""
         return len(self.task_specs)
 
+    @property
+    def max_primary_score(self) -> float:
+        """Максимум первичного балла за полный вариант.
+
+        У части предметов максимумы известны не для всех номеров
+        (``TaskSpec.max_score is None``), поэтому сумма по заданиям может быть
+        меньше официального итога. Берём наибольшее из суммы по частям и суммы
+        известных максимумов заданий.
+        """
+        by_parts = float(self.part1_max) + float(self.part2_max)
+        by_tasks = sum(float(spec.max_score or 0) for spec in self.task_specs.values())
+        return max(by_parts, by_tasks)
+
     def task_spec(self, exam_number: int) -> Optional[TaskSpec]:
         return self.task_specs.get(exam_number)
 

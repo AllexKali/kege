@@ -489,6 +489,7 @@ async def test_subject_profile_for_teacher_own(client, teacher_headers):
     body = resp.json()
     assert body["code"] == "informatics"
     assert body["name"] == "Информатика"
+    assert body["max_primary_score"] == 29
     by_number = {t["exam_number"]: t for t in body["tasks"]}
     assert set(by_number) == set(range(1, 28))
     assert by_number[26]["max_score"] == 2
@@ -511,6 +512,7 @@ async def test_subject_profile_admin_history(client, admin_headers):
     assert by_number[1]["max_score"] == 2
     assert by_number[4]["answer_types"] == ["matching", "gap_table"]
     assert body["part2_max"] == 23
+    assert body["max_primary_score"] == 43
 
 
 async def test_subject_profile_unknown_profile(client, admin_headers):

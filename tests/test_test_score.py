@@ -104,6 +104,46 @@ async def test_test_score_none_without_scale(
     assert result["test_score"] is None
 
 
+async def test_test_score_without_variant_year_uses_single_scale(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """Если у варианта нет года, применяется единственная шкала предмета."""
+    await _put_scale(client, teacher_headers, 2027)
+
+    result = await _submit_one_correct(
+        client, student_headers, enrolled_assignment["assignment_id"]
+    )
+    assert result["test_score"] == 60
+
+    matrix = await client.get(
+        f"/api/v1/analytics/assignments/{enrolled_assignment['assignment_id']}",
+        headers=teacher_headers,
+    )
+    student_id = next(
+        row["student_id"]
+        for row in matrix.json()["submissions"]
+        if row["username"] == "student"
+    )
+    card = await client.get(
+        f"/api/v1/analytics/students/{student_id}", headers=teacher_headers
+    )
+    assert card.status_code == status.HTTP_200_OK, card.text
+    assert card.json()["attempts"][0]["test_score"] == 60
+
+
+async def test_test_score_without_variant_year_is_ambiguous_with_multiple_scales(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """При нескольких шкалах предмета год варианта обязателен для перевода."""
+    await _put_scale(client, teacher_headers, 2027)
+    await _put_scale(client, teacher_headers, 2028)
+
+    result = await _submit_one_correct(
+        client, student_headers, enrolled_assignment["assignment_id"]
+    )
+    assert result["test_score"] is None
+
+
 async def test_test_score_in_assignment_analytics(
     client, teacher_headers, student_headers, enrolled_assignment
 ):
