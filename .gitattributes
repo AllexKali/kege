@@ -1,5 +1,11 @@
-# Shell-скрипты должны иметь LF-переводы строк: CRLF ломает shebang и `set -e`
-# при запуске внутри Linux-контейнеров (например, в /docker-entrypoint.d nginx).
+# <<<<<<< HEAD
+# # Shell-скрипты должны иметь LF-переводы строк: CRLF ломает shebang и `set -e`
+# # при запуске внутри Linux-контейнеров (например, в /docker-entrypoint.d nginx).
+# *.sh text eol=lf
+# # Dockerfile тоже храним с LF: так парсер не спотыкается на продолжениях строк.
+# *Dockerfile text eol=lf
+# =======
+# Shell-скрипты запускаются в Linux-контейнерах: CRLF ломает shebang
+# (`#!/bin/sh\r`) и приводит к ошибке "not found" при старте.
 *.sh text eol=lf
-# Dockerfile тоже храним с LF: так парсер не спотыкается на продолжениях строк.
-*Dockerfile text eol=lf
+# >>>>>>> feature/letsencrypt-www

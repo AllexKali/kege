@@ -182,7 +182,8 @@ npm run dev                      # http://localhost:3000
 # 1. Один раз: конфигурация
 Copy-Item .env.prod.example .env
 #    заполнить в .env: POSTGRES_PASSWORD, SECRET_KEY, GRAFANA_ADMIN_PASSWORD,
-#    NUXT_PUBLIC_API_BASE=https://<SERVER_NAME>, SERVER_NAME, CORS_ORIGINS
+#    NUXT_PUBLIC_API_BASE=https://<домен>, SERVER_NAME, CORS_ORIGINS,
+#    LETSENCRYPT_ENABLED=true и LETSENCRYPT_EMAIL (для сертификата без предупреждений)
 
 # 2. Собрать и запустить
 docker compose -f docker-compose.prod.yml up -d --build

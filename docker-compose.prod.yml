@@ -102,8 +102,8 @@ services:
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
       # Origin'ы фронтенда для CORS (через запятую). Через nginx фронтенд и API
       # живут на одном origin, поэтому CORS для обычной работы не нужен; значение
-      # оставлено на случай прямого доступа к backend.
-      CORS_ORIGINS: ${CORS_ORIGINS:-https://localhost}
+      # оставлено на случай прямого доступа к backend. По умолчанию — SERVER_NAME.
+      CORS_ORIGINS: ${CORS_ORIGINS:-https://${SERVER_NAME:-localhost}}
       # Интерактивная документация API (/docs, /redoc, /openapi.json).
       # В продакшене по умолчанию выключена.
       DOCS_ENABLED: ${DOCS_ENABLED:-false}
@@ -127,9 +127,10 @@ services:
     restart: always
     environment:
       # Адрес, по которому БРАУЗЕР открывает платформу (через nginx, HTTPS).
-      # Должен совпадать с SERVER_NAME. Вшивается в сборку фронтенда, поэтому при
-      # смене адреса нужна пересборка (docker compose ... up -d --build frontend).
-      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-https://localhost}
+      # По умолчанию берётся из SERVER_NAME — так адрес API всегда совпадает с
+      # адресом сайта (один origin, CORS не нужен). Если в .env задать явно,
+      # значение должно указывать на тот же домен, что и SERVER_NAME.
+      NUXT_PUBLIC_API_BASE: ${NUXT_PUBLIC_API_BASE:-https://${SERVER_NAME:-localhost}}
     # Frontend тоже доступен только через nginx; на localhost — для отладки.
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
@@ -139,10 +140,12 @@ services:
   # ---------------------------------------------------------------------------
   # nginx: единая точка входа по HTTPS (порт 443), HTTP (80) редиректит на HTTPS.
   # Проксирует /api/ на backend, всё остальное — на frontend, поэтому фронтенд и
-  # API живут на одном origin и CORS не нужен.
-  # Сертификат: положите свои fullchain.pem/privkey.pem в ./nginx/certs, иначе при
-  # первом запуске сгенерируется самоподписанный (браузер покажет предупреждение —
-  # для интранета это нормально; для боевого домена лучше настоящий сертификат).
+  # API живут на одном origin и CORS не нужен. www.<домен> редиректит на <домен>.
+  # Сертификат: при LETSENCRYPT_ENABLED=true контейнер сам получает и продлевает
+  # сертификат Let's Encrypt (нужен публичный домен и открытый порт 80). Иначе
+  # генерируется самоподписанный (браузер покажет предупреждение). Свои
+  # fullchain.pem/privkey.pem можно положить в ./nginx/certs при выключенном
+  # Let's Encrypt — тогда скрипт существующие файлы не трогает.
   # ---------------------------------------------------------------------------
   nginx:
     build:
@@ -153,12 +156,30 @@ services:
     environment:
       # Имя (или IP) сервера — попадает в самоподписанный сертификат.
       SERVER_NAME: ${SERVER_NAME:-localhost}
+      # --- Let's Encrypt: автоматическая выдача и продление сертификата ---
+      # Включайте только для публичного домена, который резолвится в этот
+      # сервер и открыт снаружи по порту 80. Для локального имени/IP — false
+      # (останется самоподписанный сертификат).
+      LETSENCRYPT_ENABLED: ${LETSENCRYPT_ENABLED:-false}
+      # E-mail для регистрации в Let's Encrypt (письма об истечении).
+      LETSENCRYPT_EMAIL: ${LETSENCRYPT_EMAIL:-}
+      # Домены через запятую. По умолчанию SERVER_NAME и www.SERVER_NAME —
+      # сертификат покроет оба имени, чтобы редирект www → apex работал без
+      # предупреждений браузера.
+      LETSENCRYPT_DOMAINS: ${LETSENCRYPT_DOMAINS:-${SERVER_NAME:-localhost},www.${SERVER_NAME:-localhost}}
+      # Тестовый CA (сертификат НЕдоверенный) — чтобы проверить выдачу, не
+      # расходуя лимиты боевого Let's Encrypt.
+      LETSENCRYPT_STAGING: ${LETSENCRYPT_STAGING:-false}
     ports:
       - "${HTTP_PORT:-80}:80"
       - "${HTTPS_PORT:-443}:443"
     volumes:
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
       - ./nginx/certs:/etc/nginx/certs
+      # Состояние certbot (аккаунт, выданные сертификаты, renewal-конфиги).
+      # Переживает пересоздание контейнера; без него сертификат пришлось бы
+      # выпускать заново (и упираться в лимиты ACME).
+      - kege_letsencrypt:/etc/letsencrypt
     depends_on:
       - web
       - frontend
@@ -221,3 +242,4 @@ volumes:
   kege_grafana_data:
   kege_alloy_data:
   kege_media:
+  kege_letsencrypt:
