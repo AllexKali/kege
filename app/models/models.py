@@ -79,6 +79,63 @@ class Subject(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
 
 
+class SubjectProfileRecord(Base):
+    """Профиль предмета, созданного администратором (структура экзамена в БД).
+
+    Встроенные предметы (информатика, история, обществознание) описаны в коде
+    (``app.subjects``). Для новых предметов структура хранится здесь: части,
+    максимумы и список номеров заданий. При старте приложения записи
+    регистрируются в общем реестре профилей.
+    """
+
+    __tablename__ = "subject_profiles"
+
+    code: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="CASCADE"), primary_key=True
+    )
+    part1_max: Mapped[float] = mapped_column(Float, default=0, server_default="0", nullable=False)
+    part2_max: Mapped[float] = mapped_column(Float, default=0, server_default="0", nullable=False)
+    default_source: Mapped[str] = mapped_column(
+        String(16), default="manual", server_default="manual", nullable=False
+    )
+    manual_review: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # [{"exam_number": 1, "part": 1, "max_score": 2, "answer_types": ["text"], "group": null}]
+    task_specs: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    subject: Mapped["Subject"] = relationship("Subject", lazy="joined")
+
+
+class SubjectTaskSetting(Base):
+    """Переопределение максимума баллов за номер задания (администратор).
+
+    Хранится отдельно от профиля, чтобы встроенные профили в коде оставались
+    значениями по умолчанию. Если записи нет — действует ``TaskSpec.max_score``
+    профиля; если есть — значение переопределяет его для новых и существующих
+    заданий этого номера.
+    """
+
+    __tablename__ = "subject_task_settings"
+    __table_args__ = (
+        UniqueConstraint(
+            "subject", "exam_number",
+            name="uq_subject_task_settings_subject_exam_number",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    subject: Mapped[str] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    exam_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_score: Mapped[float] = mapped_column(Float, nullable=False)
+
+
 class UserSubject(Base):
     """Предмет, назначенный учителю администратором.
 
@@ -471,6 +528,10 @@ class Assignment(Base):
     )
     # Режим прохождения: "trainer" (проверка после каждого задания) или "exam" (ответы в конце)
     mode: Mapped[str] = mapped_column(String(16), default="exam", server_default="exam", nullable=False)
+    # Показывать ли ученику вводный слайд с соглашениями об обозначениях.
+    show_intro: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
 
 
 class TestAttempt(Base):

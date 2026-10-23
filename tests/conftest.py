@@ -34,6 +34,7 @@ from app.core.database import AsyncSessionLocal, engine
 from app.core.login_throttle import ip_throttle, login_throttle
 from app.core.security import get_password_hash
 from app.models.models import Base, Role, Subject, User, UserSubject
+from app.subjects import reset_profiles
 
 # На Windows asyncpg несовместим с ProactorEventLoop — переключаемся на Selector.
 import asyncio
@@ -91,6 +92,10 @@ async def reset_db():
         for code, name in SUBJECTS:
             session.add(Subject(code=code, name=name, is_active=True))
         await session.commit()
+
+    # Реестр профилей — процессный кэш: между тестами возвращаем встроенные
+    # профили, чтобы переопределения из предыдущего теста не протекали.
+    reset_profiles()
 
     yield
 

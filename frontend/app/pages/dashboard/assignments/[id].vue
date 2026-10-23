@@ -50,9 +50,12 @@ const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer
 const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
 
 // Слайд 0 — информационный (соглашения), далее задания. Палитра и навигация
-// работают по общему индексу, поэтому activeIndex === 0 — это инфо-слайд.
-const taskIndex = computed(() => activeIndex.value - 1)
-const onIntro = computed(() => activeIndex.value === 0)
+// работают по общему индексу. Преподаватель может отключить вводный слайд —
+// тогда activeIndex === 0 сразу соответствует первому заданию.
+const showIntro = computed(() => assignment.value?.show_intro !== false)
+const introOffset = computed(() => (showIntro.value ? 1 : 0))
+const taskIndex = computed(() => activeIndex.value - introOffset.value)
+const onIntro = computed(() => showIntro.value && activeIndex.value === 0)
 const activeTask = computed<AttemptTask | null>(
   () => (taskIndex.value >= 0 ? tasks.value[taskIndex.value] ?? null : null)
 )
@@ -135,10 +138,8 @@ const palette = computed<PaletteItem[]>(() => {
     status: null,
     answered: false
   }
-  if (review.value) {
-    return [
-      intro,
-      ...review.value.tasks.map(task => ({
+  const items: PaletteItem[] = review.value
+    ? review.value.tasks.map(task => ({
         kind: 'task' as const,
         taskId: task.task_id,
         label: task.order,
@@ -146,18 +147,14 @@ const palette = computed<PaletteItem[]>(() => {
         answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
           || !isExtendedAnswerEmpty(task.payload)
       }))
-    ]
-  }
-  return [
-    intro,
-    ...tasks.value.map(task => ({
-      kind: 'task' as const,
-      taskId: task.task_id,
-      label: task.order,
-      status: statuses.value[task.task_id] ?? null,
-      answered: hasAnswer(task.task_id)
-    }))
-  ]
+    : tasks.value.map(task => ({
+        kind: 'task' as const,
+        taskId: task.task_id,
+        label: task.order,
+        status: statuses.value[task.task_id] ?? null,
+        answered: hasAnswer(task.task_id)
+      }))
+  return showIntro.value ? [intro, ...items] : items
 })
 
 interface StatusMeta {
@@ -730,7 +727,7 @@ async function submit() {
               @click="saveActiveAnswer"
             />
             <UButton
-              v-if="!isTrainer && isStudent"
+              v-if="isStudent"
               label="Очистить поле ответа"
               icon="i-lucide-eraser"
               color="neutral"
