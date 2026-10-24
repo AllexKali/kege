@@ -285,10 +285,10 @@ function submit() {
     </UFormField>
 
     <UFormField label="Решение">
-      <UTextarea
+      <TinyRichEditor
         v-model="draft.solve_text"
-        :rows="3"
-        placeholder="Решение / пояснение (необязательно)"
+        placeholder="Авторское решение…"
+        class="w-full"
       />
     </UFormField>
 
