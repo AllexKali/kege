@@ -23,8 +23,8 @@ class AssignmentCreate(BaseModel):
     test_template_id: int = Field(..., description="ID варианта (TestTemplate) для назначения")
     group_id: Optional[int] = Field(None, description="ID группы, которой назначается вариант")
     student_id: Optional[uuid.UUID] = Field(None, description="ID ученика, которому назначается вариант")
-    start_time: Optional[datetime] = Field(None, description="Когда вариант открывается для учеников")
-    deadline: Optional[datetime] = Field(None, description="Срок выполнения (дедлайн)")
+    start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается для учеников")
+    deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
     show_review: bool = Field(
@@ -47,15 +47,15 @@ class AssignmentCreate(BaseModel):
         if (self.group_id is None) == (self.student_id is None):
             raise ValueError("Укажите ровно одно из полей: group_id или student_id")
         if self.start_time and self.deadline and self.start_time >= self.deadline:
-            raise ValueError("Время открытия должно быть раньше дедлайна")
+            raise ValueError("Время начала доступа должно быть раньше времени окончания")
         return self
 
 
 class AssignmentUpdate(BaseModel):
     """Частичное изменение настроек назначения."""
 
-    start_time: Optional[datetime] = Field(None, description="Когда вариант открывается")
-    deadline: Optional[datetime] = Field(None, description="Срок выполнения")
+    start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается")
+    deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено")
     show_answers: Optional[bool] = Field(None, description="Показывать ли правильные ответы")
     show_review: Optional[bool] = Field(None, description="Показывать ли результаты проверки Части 2")
@@ -70,8 +70,8 @@ class AssignmentBulkCreate(BaseModel):
     test_template_id: int = Field(..., description="ID варианта (TestTemplate) для назначения")
     group_ids: List[int] = Field(default_factory=list, description="ID групп")
     student_ids: List[uuid.UUID] = Field(default_factory=list, description="ID учеников")
-    start_time: Optional[datetime] = Field(None, description="Когда вариант открывается для учеников")
-    deadline: Optional[datetime] = Field(None, description="Срок выполнения (дедлайн)")
+    start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается для учеников")
+    deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
     show_review: bool = Field(True, description="Показывать ли результаты ручной проверки Части 2")
@@ -87,7 +87,7 @@ class AssignmentBulkCreate(BaseModel):
         if not self.group_ids and not self.student_ids:
             raise ValueError("Укажите хотя бы одну группу или ученика")
         if self.start_time and self.deadline and self.start_time >= self.deadline:
-            raise ValueError("Время открытия должно быть раньше дедлайна")
+            raise ValueError("Время начала доступа должно быть раньше времени окончания")
         return self
 
 
@@ -520,7 +520,7 @@ async def update_assignment(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Изменение настроек назначения (открытие, дедлайн, попытки, показ ответов)."""
+    """Изменение настроек назначения (доступен с, время окончания, попытки, показ ответов)."""
     assignment = (
         await session.execute(select(Assignment).where(Assignment.id == assignment_id))
     ).scalar_one_or_none()
@@ -548,7 +548,10 @@ async def update_assignment(
         assignment.show_intro = data.show_intro
 
     if assignment.start_time and assignment.deadline and assignment.start_time >= assignment.deadline:
-        raise HTTPException(status_code=400, detail="Время открытия должно быть раньше дедлайна")
+        raise HTTPException(
+            status_code=400,
+            detail="Время начала доступа должно быть раньше времени окончания",
+        )
 
     await session.commit()
     await session.refresh(assignment)

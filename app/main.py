@@ -1,5 +1,6 @@
+import asyncio
 import logging
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -25,8 +26,20 @@ from app.api.rubrics import router as rubrics_router
 from app.api.reviews import router as reviews_router
 from app.api.score_scales import router as score_scales_router
 from app.subjects import load_profiles_from_db
+from app.services.attempt_finalizer import finalize_expired_attempts
 
 logger = logging.getLogger(__name__)
+
+
+async def _monitor_expired_attempts() -> None:
+    """Закрывает просроченные попытки независимо от активности пользователей."""
+    while True:
+        try:
+            async with AsyncSessionLocal() as session:
+                await finalize_expired_attempts(session)
+        except Exception:
+            logger.exception("Не удалось завершить просроченные попытки")
+        await asyncio.sleep(5)
 
 
 @asynccontextmanager
@@ -40,7 +53,13 @@ async def _lifespan(app: FastAPI):
             await load_profiles_from_db(session)
     except Exception:  # pragma: no cover - зависит от состояния БД при старте
         logger.exception("Не удалось загрузить профили предметов из БД")
-    yield
+    monitor = asyncio.create_task(_monitor_expired_attempts())
+    try:
+        yield
+    finally:
+        monitor.cancel()
+        with suppress(asyncio.CancelledError):
+            await monitor
 
 
 def create_app(*, docs_enabled: bool | None = None) -> FastAPI:

@@ -28,7 +28,7 @@ export function useAssignmentsApi() {
     createBulk: (body: AssignmentBulkCreate) =>
       request<AssignmentBulkResponse>('/api/v1/assignments/bulk', { method: 'POST', body }),
 
-    /** Изменить настройки: открытие, дедлайн, лимит попыток, показ ответов. */
+    /** Изменить настройки: доступен с, время окончания, лимит попыток, показ ответов. */
     update: (id: number, body: AssignmentUpdate) =>
       request<AssignmentResponse>(`/api/v1/assignments/${id}`, { method: 'PATCH', body }),
 

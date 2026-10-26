@@ -46,6 +46,13 @@ const downloadingFiles = ref(false)
 
 const draftSaving = ref(false)
 
+// Принудительное завершение по времени окончания.
+const expiredModalOpen = ref(false)
+const expiredSubmitted = ref(false)
+const expiredError = ref('')
+// Для какой попытки уже показали окно: защита от повторной отправки на каждом тике.
+let expiredAttemptId: string | null = null
+
 const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer')
 const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
 
@@ -223,11 +230,15 @@ function resetRun() {
   attemptScore.value = 0
   result.value = null
   review.value = null
+  expiredModalOpen.value = false
+  expiredSubmitted.value = false
+  expiredError.value = ''
+  expiredAttemptId = null
 }
 
 onMounted(load)
 
-// Тикающие часы: статус назначения (открытие/дедлайн) пересчитывается сам,
+// Тикающие часы: статус назначения (доступен с / время окончания) пересчитывается сам,
 // поэтому страница становится доступной без ручного обновления.
 const now = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -244,6 +255,47 @@ onBeforeUnmount(() => {
     clockTimer = null
   }
 })
+
+const deadlineMs = computed(() => parseUtc(assignment.value?.deadline)?.getTime() ?? null)
+const remainingMs = computed(() =>
+  deadlineMs.value == null ? null : deadlineMs.value - now.value
+)
+// Предупреждение появляется за 15 минут до времени окончания.
+const deadlineWarningText = computed(() => {
+  if (remainingMs.value == null || remainingMs.value <= 0) {
+    return ''
+  }
+  if (remainingMs.value > 15 * 60 * 1000) {
+    return ''
+  }
+  return `До окончания варианта ${formatRemaining(remainingMs.value)}. Введённые ответы отправятся автоматически.`
+})
+const timerLabel = computed(() => {
+  if (remainingMs.value == null) {
+    return ''
+  }
+  return remainingMs.value <= 0
+    ? 'Время истекло'
+    : `До окончания: ${formatRemaining(remainingMs.value)}`
+})
+const timerColor = computed<'error' | 'warning' | 'neutral'>(() => {
+  if (remainingMs.value == null || remainingMs.value > 15 * 60 * 1000) {
+    return 'neutral'
+  }
+  return remainingMs.value <= 0 ? 'error' : 'warning'
+})
+
+/** Остаток времени в формате «ЧЧ:ММ:СС» (или «Ч ч ММ мин» для больших сроков). */
+function formatRemaining(ms: number): string {
+  const total = Math.max(0, Math.ceil(ms / 1000))
+  const hours = Math.floor(total / 3600)
+  const minutes = Math.floor((total % 3600) / 60)
+  const seconds = total % 60
+  if (hours > 0) {
+    return `${hours} ч ${String(minutes).padStart(2, '0')} мин`
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+}
 
 watch(assignmentId, () => {
   resetRun()
@@ -279,12 +331,26 @@ const status = computed<RunStatus>(() => {
     return { label: 'Ещё не открыто', color: 'warning', canStart: false }
   }
   if (deadline && current > deadline) {
-    return { label: 'Срок истёк', color: 'error', canStart: false }
+    return { label: 'Время истекло', color: 'error', canStart: false }
   }
   if (a.max_attempts != null && attemptsUsed.value >= a.max_attempts && !unfinishedAttempt.value) {
     return { label: 'Попытки исчерпаны', color: 'neutral', canStart: false }
   }
   return { label: 'Доступно', color: 'success', canStart: true }
+})
+
+// Как только время окончания наступило, показываем окно и сразу отправляем
+// текущее содержимое всех полей (включая ещё не сохранённые черновики).
+watch([attempt, now], () => {
+  const current = attempt.value
+  if (!current || !isStudent.value || deadlineMs.value == null) {
+    return
+  }
+  if (now.value < deadlineMs.value || expiredAttemptId === current.attempt_id) {
+    return
+  }
+  expiredAttemptId = current.attempt_id
+  void openExpiredModal()
 })
 
 function setAnswer(taskId: string, value: string | number): void {
@@ -301,15 +367,18 @@ function answerOf(taskId: string): string {
   return answers.value[taskId] ?? ''
 }
 
-/** Ответы к отправке/черновику: текст + структура Части 2 (если есть). */
+/**
+ * Все поля варианта для завершения попытки: текст + структура Части 2.
+ *
+ * Пустые значения тоже отправляются, чтобы backend удалил ранее сохранённый
+ * черновик, если ученик очистил поле и не нажал «Сохранить ответ в поле».
+ */
 function attemptAnswerItems(): AttemptSubmitItem[] {
-  return tasks.value
-    .filter(task => hasAnswer(task.task_id))
-    .map(task => ({
-      task_id: task.task_id,
-      user_answer: answerOf(task.task_id),
-      payload: payloads.value[task.task_id] ?? undefined
-    }))
+  return tasks.value.map(task => ({
+    task_id: task.task_id,
+    user_answer: answerOf(task.task_id),
+    payload: payloads.value[task.task_id] ?? undefined
+  }))
 }
 
 function selectTask(index: number): void {
@@ -467,15 +536,18 @@ async function checkActive() {
   }
 }
 
-async function submit() {
-  if (!attempt.value) {
-    return
+/**
+ * Отправляет все ответы и переводит страницу к итогам.
+ * Возвращает текст ошибки или null при успехе.
+ */
+async function sendAttempt(showErrorToast = true): Promise<string | null> {
+  const current = attempt.value
+  if (!current) {
+    return null
   }
-  confirmSubmitOpen.value = false
   submitting.value = true
   try {
-    const payload = attemptAnswerItems()
-    const res = await attemptsApi.submit(attempt.value.attempt_id, payload)
+    const res = await attemptsApi.submit(current.attempt_id, attemptAnswerItems())
     result.value = res
     attempt.value = null
     if (isStudent.value) {
@@ -495,15 +567,60 @@ async function submit() {
       review.value = null
     }
     toast.add({ title: res.message, color: 'success' })
+    return null
   } catch (err) {
-    toast.add({
-      title: 'Не удалось сдать работу',
-      description: apiErrorMessage(err),
-      color: 'error'
-    })
+    const message = apiErrorMessage(err, 'Не удалось сдать работу')
+    if (showErrorToast) {
+      toast.add({
+        title: 'Не удалось сдать работу',
+        description: message,
+        color: 'error'
+      })
+    }
+    return message
   } finally {
     submitting.value = false
   }
+}
+
+async function submit() {
+  if (!attempt.value) {
+    return
+  }
+  confirmSubmitOpen.value = false
+  await sendAttempt()
+}
+
+async function openExpiredModal() {
+  if (!attempt.value) {
+    return
+  }
+  expiredModalOpen.value = true
+  expiredSubmitted.value = false
+  expiredError.value = ''
+  const error = await sendAttempt(false)
+  if (error) {
+    expiredError.value = error
+    return
+  }
+  expiredSubmitted.value = true
+}
+
+async function finishExpiredModal() {
+  if (submitting.value) {
+    return
+  }
+  if (expiredSubmitted.value) {
+    expiredModalOpen.value = false
+    return
+  }
+  expiredError.value = ''
+  const error = await sendAttempt(false)
+  if (error) {
+    expiredError.value = error
+    return
+  }
+  expiredSubmitted.value = true
 }
 </script>
 
@@ -569,14 +686,32 @@ async function submit() {
                 Отвечено: {{ answeredCount }} из {{ tasks.length }}
               </span>
             </div>
-            <span
-              v-if="isTrainer"
-              class="text-sm text-toned"
-            >
-              Баллов: <span class="font-semibold text-highlighted">{{ attemptScore }}</span>
-            </span>
+            <div class="flex flex-wrap items-center gap-2">
+              <UBadge
+                v-if="remainingMs != null"
+                :label="timerLabel"
+                :color="timerColor"
+                icon="i-lucide-timer"
+                variant="subtle"
+              />
+              <span
+                v-if="isTrainer"
+                class="text-sm text-toned"
+              >
+                Баллов: <span class="font-semibold text-highlighted">{{ attemptScore }}</span>
+              </span>
+            </div>
           </div>
         </template>
+
+        <UAlert
+          v-if="deadlineWarningText"
+          class="mb-4"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-timer"
+          :description="deadlineWarningText"
+        />
 
         <!-- Палитра: первый элемент — информационный слайд, далее задания -->
         <div class="flex flex-wrap gap-2">
@@ -1034,14 +1169,27 @@ async function submit() {
                 name="i-lucide-calendar-clock"
                 class="size-4 text-muted shrink-0"
               />
-              <span>Открытие: {{ formatDateTime(assignment.start_time) }}</span>
+              <span>Доступен с: {{ formatDateTime(assignment.start_time) }}</span>
             </div>
             <div class="flex items-center gap-2 text-toned">
               <UIcon
                 name="i-lucide-calendar-x"
                 class="size-4 text-muted shrink-0"
               />
-              <span>Дедлайн: {{ formatDateTime(assignment.deadline) }}</span>
+              <span>Время окончания: {{ formatDateTime(assignment.deadline) }}</span>
+            </div>
+            <div
+              v-if="isStudent && remainingMs != null"
+              class="flex items-center gap-2"
+              :class="timerColor === 'error'
+                ? 'text-error'
+                : (timerColor === 'warning' ? 'text-warning' : 'text-toned')"
+            >
+              <UIcon
+                name="i-lucide-timer"
+                class="size-4 shrink-0"
+              />
+              <span>{{ timerLabel }}</span>
             </div>
             <div class="flex items-center gap-2 text-toned">
               <UIcon
@@ -1127,5 +1275,51 @@ async function submit() {
       :loading="submitting"
       @confirm="submit"
     />
+
+    <!-- Время на вариант истекло: ответы отправляются сразу при открытии окна. -->
+    <UModal
+      v-model:open="expiredModalOpen"
+      title="Время на попытку истекло"
+      :close="false"
+      :dismissible="false"
+      :ui="{ content: 'sm:max-w-md' }"
+    >
+      <template #body>
+        <div class="space-y-3">
+          <p class="text-sm text-toned">
+            {{ expiredSubmitted
+              ? 'Все ответы, что вы ввели, сохранены и отправлены на проверку.'
+              : 'Время на выполнение варианта истекло. Сохраняем введённые ответы и отправляем их на проверку.' }}
+          </p>
+          <div
+            v-if="submitting"
+            class="flex items-center gap-2 text-sm text-muted"
+          >
+            <UIcon
+              name="i-lucide-loader-circle"
+              class="size-4 animate-spin"
+            />
+            <span>Отправляем ответы…</span>
+          </div>
+          <UAlert
+            v-if="expiredError"
+            color="error"
+            variant="subtle"
+            icon="i-lucide-triangle-alert"
+            :description="expiredError"
+          />
+        </div>
+      </template>
+      <template #footer>
+        <UButton
+          label="Завершить попытку"
+          color="primary"
+          class="w-full justify-center"
+          :loading="submitting"
+          :disabled="submitting"
+          @click="finishExpiredModal"
+        />
+      </template>
+    </UModal>
   </div>
 </template>

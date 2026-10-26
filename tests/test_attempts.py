@@ -29,7 +29,7 @@ async def test_start_attempt_unknown_assignment(client, student_headers):
 
 
 async def test_start_attempt_after_deadline(client, teacher_headers, student_headers, enrolled_assignment):
-    # Создаём назначение с прошедшим дедлайном
+    # Создаём назначение с прошедшим временем окончания
     resp = await client.post(
         "/api/v1/assignments/",
         json={
@@ -207,3 +207,73 @@ async def test_draft_rejected_for_finished_attempt(client, student_headers, enro
         headers=student_headers,
     )
     assert save.status_code == 400
+
+
+async def test_submit_sends_all_fields_and_clears_emptied_draft(
+    client, student_headers, enrolled_assignment
+):
+    """При завершении отправляются все поля, а очищенный черновик удаляется."""
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+
+    save = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 200, save.text
+
+    # Ученик очистил первое поле, не нажимая «Сохранить», и заполнил второе.
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={
+            "answers": [
+                {"task_id": t1, "user_answer": ""},
+                {"task_id": t2, "user_answer": "ABC"},
+            ]
+        },
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+    body = submit.json()
+    assert body["correct_answers"] == 1
+    assert body["score"] == 1.0
+
+    detail = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
+    assert detail.status_code == 200, detail.text
+    by_order = {task["order"]: task for task in detail.json()["tasks"]}
+    assert by_order[1]["user_answer"] is None
+    assert by_order[2]["user_answer"] == "ABC"
+    assert by_order[2]["status"] == "correct"
+
+
+async def test_expired_attempt_is_finalized_from_history(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """После времени окончания сохранённый черновик закрывается автоматически."""
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+
+    save = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 200, save.text
+
+    deadline = datetime.utcnow() - timedelta(minutes=1)
+    patched = await client.patch(
+        f"/api/v1/assignments/{enrolled_assignment['assignment_id']}",
+        json={"deadline": deadline.isoformat()},
+        headers=teacher_headers,
+    )
+    assert patched.status_code == 200, patched.text
+
+    history = await client.get("/api/v1/attempts/", headers=student_headers)
+    assert history.status_code == 200, history.text
+    row = next(item for item in history.json() if item["attempt_id"] == attempt_id)
+    assert row["is_finished"] is True
+    assert row["score"] == 1.0
+    assert row["finished_at"] is not None

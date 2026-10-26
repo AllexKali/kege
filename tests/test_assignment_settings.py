@@ -1,6 +1,6 @@
 """Тесты назначения варианта конкретному ученику и настроек назначения:
 - group_id ИЛИ student_id (ровно один);
-- start_time (время открытия), дедлайн, max_attempts, show_answers;
+- start_time (доступен с), время окончания, max_attempts, show_answers;
 - ученик видит персональные назначения;
 - правила доступа.
 """
@@ -92,7 +92,7 @@ async def test_assignment_requires_exactly_one_target(client, teacher_headers, s
 
 
 # =====================================================================
-# Время открытия и дедлайн
+# Время начала доступа и время окончания
 # =====================================================================
 
 async def test_start_blocked_before_start_time(client, teacher_headers, student_headers, enrolled_assignment):

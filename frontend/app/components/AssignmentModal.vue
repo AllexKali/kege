@@ -145,7 +145,7 @@ function validate(startIso: string | null, deadlineIso: string | null): string |
     }
   }
   if (startIso && deadlineIso && startIso >= deadlineIso) {
-    return 'Время открытия должно быть раньше дедлайна'
+    return 'Время начала доступа должно быть раньше времени окончания'
   }
   return null
 }
@@ -371,7 +371,7 @@ async function save() {
         </UFormField>
 
         <div class="grid gap-4 sm:grid-cols-2">
-          <UFormField label="Открыть с">
+          <UFormField label="Доступен с">
             <UInput
               v-model="startTime"
               type="datetime-local"
@@ -379,7 +379,7 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField label="Дедлайн">
+          <UFormField label="Время окончания">
             <UInput
               v-model="deadline"
               type="datetime-local"

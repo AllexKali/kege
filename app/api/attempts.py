@@ -17,6 +17,10 @@ from app.core.grading import (
     grade_task_answer,
     task_max_points_for,
 )
+from app.services.attempt_finalizer import (
+    answer_has_content,
+    finalize_expired_attempts,
+)
 from app.models.models import (
     Assignment,
     Review,
@@ -361,9 +365,18 @@ async def start_test_attempt(
     if assignment.start_time and datetime.utcnow() < assignment.start_time:
         raise HTTPException(status_code=400, detail="Этот вариант ещё не открыт для прохождения")
 
-    # 4. Проверяем дедлайн, если он задан
+    # 4. Если время окончания уже прошло, сначала закрываем незавершённую
+    #    попытку ученика (если она есть), затем не даём начать новую.
+    await finalize_expired_attempts(
+        session,
+        assignment_ids=[assignment.id],
+        student_ids=[current_user.id],
+    )
     if assignment.deadline and datetime.utcnow() > assignment.deadline:
-        raise HTTPException(status_code=400, detail="Срок сдачи этого теста уже истек")
+        raise HTTPException(
+            status_code=400,
+            detail="Время окончания этого варианта уже истекло",
+        )
 
     # 5. Получаем задачи варианта (TestTemplateTask) вместе с самими задачами (Task), отсортированные по порядку
     tasks_stmt = (
@@ -506,13 +519,21 @@ async def submit_test_attempt(
     ).scalars().all()
     answers_by_task = {row.task_id: row for row in existing_rows}
 
-    # 4. Обрабатываем каждый присланный ответ (обновляем или создаём)
+    # 4. Обрабатываем каждый присланный ответ (обновляем, создаём или удаляем).
+    #    Фронтенд при завершении отправляет все поля, включая пустые: так
+    #    очищенный ответ не останется в БД от предыдущего черновика.
     for ans in data.answers:
         task = tasks.get(ans.task_id)
         if task is None:
             continue  # Пропускаем чужие/несуществующие задачи
 
         row = answers_by_task.get(ans.task_id)
+        if not answer_has_content(ans.user_answer, ans.payload):
+            if row is not None:
+                await session.delete(row)
+                answers_by_task.pop(ans.task_id, None)
+            continue
+
         if row is None:
             row = StudentAnswer(
                 attempt_id=attempt.id,
@@ -783,6 +804,9 @@ async def list_my_attempts(
     current_user: User = Depends(get_current_user),
 ):
     """История попыток текущего пользователя (новые сверху)."""
+    # Закрываем попытки, время на которые уже истекло, чтобы после
+    # перезагрузки страницы ученик увидел сданную работу, а не «вечный» черновик.
+    await finalize_expired_attempts(session, student_ids=[current_user.id])
     rows = (
         await session.execute(
             select(TestAttempt)
@@ -906,6 +930,11 @@ async def get_attempt_details(
     ).scalar_one_or_none()
     if not attempt:
         raise HTTPException(status_code=404, detail="Попытка не найдена")
+
+    # Если время на вариант уже истекло, попытка должна считаться сданной
+    # даже при прямом открытии разбора (без предварительного списка попыток).
+    await finalize_expired_attempts(session, student_ids=[attempt.student_id])
+    await session.refresh(attempt)
 
     user_roles = [role.name for role in current_user.roles]
     is_staff = ("teacher" in user_roles) or ("admin" in user_roles)

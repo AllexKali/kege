@@ -17,6 +17,7 @@ from app.api.access import (
 from app.api.deps import get_current_user, require_role
 from app.api.score_scales import convert_primary_score
 from app.core.grading import task_max_points_for
+from app.services.attempt_finalizer import finalize_expired_attempts
 from app.models.models import (
     Assignment,
     Group,
@@ -584,6 +585,10 @@ async def get_students_analytics(
     ).scalars().unique().all()
     student_ids = [user.id for user in users]
 
+    # Истёкшие попытки закрываем до расчёта средних, иначе они не попадут
+    # в статистику как завершённые.
+    await finalize_expired_attempts(session, student_ids=student_ids)
+
     groups_by_student = await _groups_for_students(session, student_ids, current_user)
 
     stats: Dict[uuid.UUID, dict] = {}
@@ -735,6 +740,8 @@ async def get_student_tasks_analytics(
     ).scalar_one_or_none()
     if student is None:
         raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    await finalize_expired_attempts(session, student_ids=[student_id])
 
     stmt = (
         select(StudentAnswer, Task)
@@ -940,7 +947,11 @@ async def get_assignment_analytics(
         if group is None or group.teacher_id != current_user.id:
             raise HTTPException(status_code=403, detail="Доступ запрещен")
 
-    # 2. Метаданные варианта: название и список заданий по порядку.
+    # 2. Просроченные попытки закрываем до чтения матрицы: учитель сразу
+    #    видит их как сданные, с проверенными сохранёнными ответами.
+    await finalize_expired_attempts(session, assignment_ids=[assignment_id])
+
+    # 3. Метаданные варианта: название и список заданий по порядку.
     template = (
         await session.execute(
             select(TestTemplate).where(TestTemplate.id == assignment.test_template_id)
@@ -951,7 +962,7 @@ async def get_assignment_analytics(
         session, assignment.test_template_id
     )
 
-    # 3. Кому назначен вариант: вся группа либо конкретный ученик.
+    # 4. Кому назначен вариант: вся группа либо конкретный ученик.
     if assignment.group_id is not None:
         members_by_group = await _collect_group_members(session, [assignment.group_id])
         student_ids = members_by_group.get(assignment.group_id, [])
@@ -962,7 +973,7 @@ async def get_assignment_analytics(
 
     usernames = await _usernames_for(session, set(student_ids))
 
-    # 4. Только последняя попытка каждого ученика по этому назначению.
+    # 5. Только последняя попытка каждого ученика по этому назначению.
     last, counts = await _last_attempts(session, [assignment_id])
     answers_by_attempt = await _answers_by_attempt(
         session, [attempt.id for attempt in last.values()]
@@ -1060,6 +1071,8 @@ async def get_variant_analytics(
     assignment_ids = [item.id for item in assignments]
     group_ids = {item.group_id for item in assignments if item.group_id is not None}
 
+    await finalize_expired_attempts(session, assignment_ids=assignment_ids)
+
     tasks_meta, orders_by_task, max_score = await _load_tasks_meta(session, test_template_id)
     members_by_group = await _collect_group_members(session, list(group_ids))
 
@@ -1154,6 +1167,10 @@ async def get_student_analytics(
     student = student_res.scalar_one_or_none()
     if not student:
         raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    # Просроченные попытки закрываем, чтобы карточка ученика показывала
+    # актуальные завершённые работы и средний балл.
+    await finalize_expired_attempts(session, student_ids=[student_id])
 
     # Получаем все попытки ученика
     attempts_stmt = select(TestAttempt).where(TestAttempt.student_id == student_id).order_by(TestAttempt.started_at.desc())
@@ -1323,7 +1340,11 @@ async def get_attempt_details(
     if not await can_access_student(session, current_user, attempt.student_id):
         raise HTTPException(status_code=403, detail="Доступ запрещен")
 
-    # 3. Получаем ответы ученика по этой попытке вместе с данными задач
+    # 3. Если время на вариант истекло, попытка должна быть уже завершена.
+    await finalize_expired_attempts(session, student_ids=[attempt.student_id])
+    await session.refresh(attempt)
+
+    # 4. Получаем ответы ученика по этой попытке вместе с данными задач
     answers_stmt = (
         select(StudentAnswer, Task)
         .join(Task, Task.id == StudentAnswer.task_id)

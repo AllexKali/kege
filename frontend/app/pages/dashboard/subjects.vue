@@ -14,7 +14,7 @@ const profileLoading = ref(false)
 const errorMessage = ref('')
 
 /** Редактируемые максимумы баллов по номерам заданий. */
-const maxEdits = ref<Record<number, number | string>>({})
+const maxEdits = ref<Record<number, number | undefined>>({})
 const savingTask = ref<number | null>(null)
 const resettingTask = ref<number | null>(null)
 
@@ -38,9 +38,9 @@ const copyFromItems = computed(() => subjects.value.map(item => ({
 })))
 
 function syncMaxEdits() {
-  const values: Record<number, number | string> = {}
+  const values: Record<number, number | undefined> = {}
   for (const task of profile.value?.tasks ?? []) {
-    values[task.exam_number] = task.max_score ?? ''
+    values[task.exam_number] = task.max_score ?? undefined
   }
   maxEdits.value = values
 }

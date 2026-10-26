@@ -147,7 +147,7 @@ Backend пишет их с машиночитаемым полем `event` (`app
 | Assignments | `GET /api/v1/assignments/{id}` | участники | Карточка назначения |
 | Assignments | `PATCH /api/v1/assignments/{id}` | автор/admin | Изменить `mode`, `start_time`, `deadline`, `max_attempts`, `show_answers`, `allow_resubmit_part2` |
 | Assignments | `DELETE /api/v1/assignments/{id}` | автор/admin | Отменить назначение (история попыток сохраняется) |
-| Attempts | `POST /api/v1/attempts/start` | авторизованные | Начать прохождение (проверяются время открытия, дедлайн, лимит попыток, членство); в ответе — `mode` |
+| Attempts | `POST /api/v1/attempts/start` | авторизованные | Начать прохождение (проверяются время начала доступа, время окончания, лимит попыток, членство); в ответе — `mode` |
 | Attempts | `POST /api/v1/attempts/{id}/submit` | авторизованные | Отправить ответы (upsert); возвращает балл, число верных и частичных ответов, `max_score` и `test_score` (тестовый балл по шкале перевода; `null`, если шкала не задана) |
 | Attempts | `PUT /api/v1/attempts/{id}/answers` | авторизованные | Черновик без проверки. Для завершённой попытки при `allow_resubmit_part2` — дописать/переписать **только Часть 2**: прежняя проверка снимается, ответ снова уходит на проверку (`resubmitted: true`) |
 | Attempts | `POST /api/v1/attempts/{id}/check` | авторизованные | Проверить **одно** задание (только `mode: trainer`) и сразу сохранить ответ в статистику; поддержан частичный балл (задания 26/27) |

@@ -56,7 +56,7 @@ const columns: TableColumn<AssignmentResponse>[] = [
   { id: 'target', header: 'Кому', enableSorting: true, accessorFn: row => targetLabel(row) },
   {
     id: 'window',
-    header: 'Открытие / дедлайн',
+    header: 'Доступен с / время окончания',
     enableSorting: true,
     accessorFn: row => parseUtc(row.start_time)?.getTime() ?? 0
   },
@@ -95,7 +95,7 @@ const teacherFiltered = computed(() => filtered.value.filter((item) => {
 // Ученик: вкладки, чтобы отделить доступное от завершённого и недоступного.
 function studentBucket(assignment: AssignmentResponse): Exclude<StudentTab, 'all'> {
   const status = statusOf(assignment)
-  if (status.label === 'Срок истёк') {
+  if (status.label === 'Время истекло') {
     return 'unavailable'
   }
   if (status.label === 'Попытки исчерпаны') {
@@ -167,7 +167,7 @@ async function loadGroups() {
   }
 }
 
-// Тикающие часы: статус задания («Ещё не открыто» → «Доступно», «Срок истёк»)
+// Тикающие часы: статус задания («Ещё не открыто» → «Доступно», «Время истекло»)
 // пересчитывается сам, чтобы страница обновлялась без ручной перезагрузки.
 const now = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
@@ -302,7 +302,7 @@ function statusOf(assignment: AssignmentResponse): AssignmentStatus {
     return { label: 'Ещё не открыто', color: 'warning', canStart: false }
   }
   if (deadline && current > deadline) {
-    return { label: 'Срок истёк', color: 'error', canStart: false }
+    return { label: 'Время истекло', color: 'error', canStart: false }
   }
   if (assignment.max_attempts != null && attemptsUsed(assignment) >= assignment.max_attempts) {
     return { label: 'Попытки исчерпаны', color: 'neutral', canStart: false }
@@ -466,10 +466,10 @@ function openAssignment(assignment: AssignmentResponse) {
           <template #window-cell="{ row }">
             <div class="text-sm">
               <p class="text-toned">
-                Открытие: {{ formatDateTime(row.original.start_time) }}
+                Доступен с: {{ formatDateTime(row.original.start_time) }}
               </p>
               <p class="text-muted">
-                Дедлайн: {{ formatDateTime(row.original.deadline) }}
+                Время окончания: {{ formatDateTime(row.original.deadline) }}
               </p>
             </div>
           </template>
@@ -608,14 +608,14 @@ function openAssignment(assignment: AssignmentResponse) {
                 name="i-lucide-calendar-clock"
                 class="size-4 text-muted shrink-0"
               />
-              <span>Открытие: {{ formatDateTime(assignment.start_time) }}</span>
+              <span>Доступен с: {{ formatDateTime(assignment.start_time) }}</span>
             </div>
             <div class="flex items-center gap-2 text-toned">
               <UIcon
                 name="i-lucide-calendar-x"
                 class="size-4 text-muted shrink-0"
               />
-              <span>Дедлайн: {{ formatDateTime(assignment.deadline) }}</span>
+              <span>Время окончания: {{ formatDateTime(assignment.deadline) }}</span>
             </div>
             <div class="flex items-center gap-2 text-toned">
               <UIcon

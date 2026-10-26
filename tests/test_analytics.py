@@ -1,4 +1,6 @@
 """Тесты аналитики: /api/v1/analytics/*"""
+from datetime import datetime, timedelta
+
 from tests.conftest import (
     create_assignment,
     create_group,
@@ -66,6 +68,48 @@ async def test_assignment_analytics(client, student_headers, teacher_headers, en
     assert sub["statuses"] == {"1": "correct", "2": "correct"}
     # Баллы по позициям нужны диаграммам «средний балл по заданиям».
     assert sub["points"] == {"1": 1.0, "2": 1.0}
+
+
+async def test_saved_draft_visible_and_auto_finished_for_teacher(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Сохранённый ответ виден учителю сразу, а после срока попытка закрывается."""
+    aid = enrolled_assignment["assignment_id"]
+    started = (
+        await client.post("/api/v1/attempts/start", json={"assignment_id": aid}, headers=student_headers)
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+
+    save = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 200, save.text
+
+    # Учитель видит черновик до завершения попытки.
+    before = await client.get(f"/api/v1/analytics/assignments/{aid}", headers=teacher_headers)
+    assert before.status_code == 200, before.text
+    draft = before.json()["submissions"][0]
+    assert draft["is_finished"] is False
+    assert draft["answers"] == {"1": "42"}
+
+    # Время окончания прошло — аналитика закрывает попытку и проверяет ответ.
+    deadline = datetime.utcnow() - timedelta(minutes=1)
+    patched = await client.patch(
+        f"/api/v1/assignments/{aid}",
+        json={"deadline": deadline.isoformat()},
+        headers=teacher_headers,
+    )
+    assert patched.status_code == 200, patched.text
+
+    after = await client.get(f"/api/v1/analytics/assignments/{aid}", headers=teacher_headers)
+    assert after.status_code == 200, after.text
+    finished = after.json()["submissions"][0]
+    assert finished["is_finished"] is True
+    assert finished["score"] == 1.0
+    assert finished["statuses"] == {"1": "correct"}
 
 
 async def test_student_analytics(client, student_headers, teacher_headers, enrolled_assignment):

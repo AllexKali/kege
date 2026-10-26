@@ -260,7 +260,7 @@ async def test_patch_assignment_keeps_deadline_when_omitted(client, teacher_head
         f"/api/v1/assignments/{aid}", json={"deadline": "2030-01-01T12:00:00"}, headers=teacher_headers
     )
 
-    # Пустое тело — дедлайн не должен меняться
+    # Пустое тело — время окончания не должно меняться
     resp = await client.patch(f"/api/v1/assignments/{aid}", json={}, headers=teacher_headers)
     assert resp.status_code == 200, resp.text
     assert resp.json()["deadline"].startswith("2030-01-01T12:00:00")

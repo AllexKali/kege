@@ -30,7 +30,7 @@ const allLinks: QuickLink[] = [
   },
   {
     label: 'Назначения',
-    description: 'Выдача вариантов группам и ученикам, дедлайны, попытки',
+    description: 'Выдача вариантов группам и ученикам, время окончания, попытки',
     icon: 'i-lucide-calendar-clock',
     to: '/dashboard/assignments',
     roles: ['teacher', 'admin']
