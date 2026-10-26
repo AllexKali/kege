@@ -283,12 +283,7 @@ def _submission(
 
     statuses = _statuses_for(answer_map, orders_by_task)
     points = _points_for(answer_map, orders_by_task)
-    # Черновой ответ в проверочной ещё не оценён. Не показываем сохранённые
-    # черновики как ошибочные до завершения попытки.
-    if attempt is not None and attempt.finished_at is None and mode == "exam":
-        statuses = {}
-        points = {}
-
+    # Сохранённые черновики проверяются сразу; незаполненные задания остаются без статуса.
     return {
         "attempt_id": attempt.id if attempt is not None else None,
         "assignment_id": assignment_id,

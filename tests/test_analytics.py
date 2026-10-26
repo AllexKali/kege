@@ -94,6 +94,25 @@ async def test_saved_draft_visible_and_auto_finished_for_teacher(
     draft = before.json()["submissions"][0]
     assert draft["is_finished"] is False
     assert draft["answers"] == {"1": "42"}
+    assert draft["statuses"] == {"1": "correct"}
+    assert draft["points"] == {"1": 1.0}
+
+    # Оценка меняется в аналитике сразу после повторного сохранения ответа.
+    save_wrong = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "неверно"}]},
+        headers=student_headers,
+    )
+    assert save_wrong.status_code == 200, save_wrong.text
+    changed = await client.get(f"/api/v1/analytics/assignments/{aid}", headers=teacher_headers)
+    assert changed.json()["submissions"][0]["statuses"] == {"1": "incorrect"}
+
+    save_correct = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save_correct.status_code == 200, save_correct.text
 
     # Время окончания прошло — аналитика закрывает попытку и проверяет ответ.
     deadline = datetime.utcnow() - timedelta(minutes=1)

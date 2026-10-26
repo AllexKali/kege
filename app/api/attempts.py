@@ -678,6 +678,9 @@ async def save_attempt_answers(
             row.status = STATUS_PENDING_REVIEW
             row.points = 0.0
             row.is_correct = False
+        else:
+            # Сразу оцениваем черновик, чтобы учитель видел результат в аналитике.
+            _apply_answer(row, task, ans.user_answer, ans.payload)
         saved += 1
 
     if resubmit:

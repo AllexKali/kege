@@ -690,11 +690,6 @@ function statusColor(status: AnswerStatus | undefined): string {
 
 function statusTitle(order: number, submission: AnalyticsSubmission): string {
   const savedAnswer = submission.answers?.[String(order)]
-  if (!submission.is_finished && submission.mode === 'exam') {
-    return savedAnswer
-      ? `Задание ${order}: сохранён ответ «${savedAnswer}»`
-      : `Задание ${order}: ответ ещё не сохранён`
-  }
   const status = submission.statuses[String(order)]
   const label = status === 'correct'
     ? 'Верно'
@@ -704,11 +699,31 @@ function statusTitle(order: number, submission: AnalyticsSubmission): string {
         ? 'Неверно'
         : status === 'pending_review'
           ? 'На проверке'
-          : 'Нет ответа'
+          : 'Нет оценки'
   const points = submission.points?.[String(order)]
   const maxPoints = analytics.value?.tasks.find(task => task.order === order)?.max_points
   const score = points != null && maxPoints != null ? ` · ${points}/${maxPoints} б.` : ''
+  if (!submission.is_finished && submission.mode === 'exam') {
+    return savedAnswer
+      ? `Задание ${order}: ${label}${score} · Ответ: ${savedAnswer}`
+      : `Задание ${order}: ответ ещё не сохранён`
+  }
   return `Задание ${order}: ${label}${score}${savedAnswer ? ` · Ответ: ${savedAnswer}` : ''}`
+}
+
+function statusLabel(status: AnswerStatus | undefined): string {
+  if (status === 'correct') return 'Верно'
+  if (status === 'partial') return 'Частично верно'
+  if (status === 'incorrect') return 'Неверно'
+  if (status === 'pending_review') return 'На проверке'
+  return ''
+}
+
+function statusTextColor(status: AnswerStatus | undefined): string {
+  if (status === 'correct') return 'text-success'
+  if (status === 'partial' || status === 'pending_review') return 'text-warning'
+  if (status === 'incorrect') return 'text-error'
+  return 'text-muted'
 }
 
 const reviewOpen = ref(false)
@@ -1660,6 +1675,13 @@ onMounted(() => {
                         :title="submission.answers[String(task.order)]"
                       >
                         {{ submission.answers[String(task.order)] }}
+                      </span>
+                      <span
+                        v-if="!submission.is_finished && submission.mode === 'exam' && submission.statuses[String(task.order)]"
+                        class="text-[10px] font-medium"
+                        :class="statusTextColor(submission.statuses[String(task.order)])"
+                      >
+                        {{ statusLabel(submission.statuses[String(task.order)]) }}
                       </span>
                     </div>
                   </td>
