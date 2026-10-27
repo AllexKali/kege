@@ -774,7 +774,9 @@ async def check_task_answer(
         "is_correct": status == "correct",
         "points": points,
         "max_points": _task_max_points(task),
-        "correct_key": task.key if assignment.show_answers else None,
+        # Проверка сообщает только результат. Эталон доступен в разборе
+        # завершённой попытки, если show_answers включён.
+        "correct_key": None,
         "attempt_score": attempt.score,
     }
 

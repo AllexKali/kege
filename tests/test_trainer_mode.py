@@ -120,7 +120,7 @@ async def test_trainer_check_immediate_feedback(
     assert good.status_code == 200, good.text
     assert good.json()["status"] == "correct"
     assert good.json()["points"] == 1.0
-    assert good.json()["correct_key"] == "42"
+    assert good.json()["correct_key"] is None
     assert good.json()["attempt_score"] == 1.0
 
     # Второе задание — верно
@@ -152,6 +152,9 @@ async def test_trainer_check_immediate_feedback(
     assert done.status_code == 200, done.text
     assert done.json()["correct_answers"] == 2
     assert done.json()["score"] == 2.0
+    review = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
+    assert review.status_code == 200, review.text
+    assert {task["key"] for task in review.json()["tasks"]} == {"42", "ABC"}
 
 
 async def test_trainer_check_unknown_task(
