@@ -27,9 +27,9 @@ const search = ref('')
 // Фильтры учителя по цели назначения и режиму.
 const groupFilter = ref('all')
 const modeFilter = ref('all')
-// Вкладки ученика: активные / пройденные / все.
-type StudentTab = 'active' | 'passed' | 'all'
-const studentTab = ref<StudentTab>('active')
+// Вкладки ученика: назначенные / в процессе / законченные / все.
+type StudentTab = 'assigned' | 'in_progress' | 'finished' | 'all'
+const studentTab = ref<StudentTab>('assigned')
 const studentSortDescending = ref(false)
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
 const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'variant', desc: false }])
@@ -105,15 +105,19 @@ const teacherFiltered = computed(() => filtered.value.filter((item) => {
   return true
 }))
 
-// Пройденным считается назначение, по которому есть хотя бы одна завершённая попытка.
+// Завершённые попытки и истёкший дедлайн относятся к законченным; остальные
+// делятся на назначенные (без попыток) и те, что уже в процессе.
 function studentBucket(assignment: AssignmentResponse): Exclude<StudentTab, 'all'> {
-  return attempts.value.some(item => item.assignment_id === assignment.id && item.is_finished)
-    ? 'passed'
-    : 'active'
+  const assignmentAttempts = attempts.value.filter(item => item.assignment_id === assignment.id)
+  const deadline = parseUtc(assignment.deadline)?.getTime()
+  if (assignmentAttempts.some(item => item.is_finished) || (deadline != null && now.value > deadline)) {
+    return 'finished'
+  }
+  return assignmentAttempts.length > 0 ? 'in_progress' : 'assigned'
 }
 
 const studentCounts = computed(() => {
-  const counts = { active: 0, passed: 0, all: filtered.value.length }
+  const counts = { assigned: 0, in_progress: 0, finished: 0, all: filtered.value.length }
   for (const assignment of filtered.value) {
     counts[studentBucket(assignment)] += 1
   }
@@ -121,8 +125,9 @@ const studentCounts = computed(() => {
 })
 
 const studentTabs = computed(() => [
-  { label: 'Активные', value: 'active', badge: studentCounts.value.active },
-  { label: 'Пройденные', value: 'passed', badge: studentCounts.value.passed },
+  { label: 'Назначены', value: 'assigned', badge: studentCounts.value.assigned },
+  { label: 'В процессе', value: 'in_progress', badge: studentCounts.value.in_progress },
+  { label: 'Законченные', value: 'finished', badge: studentCounts.value.finished },
   { label: 'Все', value: 'all', badge: studentCounts.value.all }
 ])
 
