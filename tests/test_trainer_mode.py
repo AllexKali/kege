@@ -218,7 +218,7 @@ async def test_two_point_partial_scoring(
     assert body["is_correct"] is False
     assert body["points"] == 1.0
     assert body["max_points"] == 2
-    assert body["correct_key"] == "7040 52204"
+    assert body["correct_key"] is None
 
     # Оба значения — полный балл
     full = await client.post(
@@ -252,6 +252,10 @@ async def test_two_point_partial_scoring(
     assert body["partial_answers"] == 1
     assert body["score"] == 3.0
     assert body["max_score"] == 4
+    detail = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
+    assert detail.status_code == 200, detail.text
+    keys = {task["task_id"]: task["key"] for task in detail.json()["tasks"]}
+    assert keys[t26] == "7040 52204"
 
 
 async def test_two_point_variant_hides_key_when_show_answers_disabled(
