@@ -30,6 +30,7 @@ const modeFilter = ref('all')
 // Вкладки ученика: активные / завершённые / недоступные / все.
 type StudentTab = 'active' | 'finished' | 'unavailable' | 'all'
 const studentTab = ref<StudentTab>('active')
+const studentSortDescending = ref(false)
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
 const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'variant', desc: false }])
 
@@ -143,7 +144,7 @@ const studentSorted = computed(() => [...studentVisible.value].sort((a, b) => {
   const aAccess = parseUtc(a.start_time)?.getTime() ?? Number.NEGATIVE_INFINITY
   const bAccess = parseUtc(b.start_time)?.getTime() ?? Number.NEGATIVE_INFINITY
   if (aAccess !== bAccess) {
-    return aAccess - bAccess
+    return studentSortDescending.value ? bAccess - aAccess : aAccess - bAccess
   }
   const byAvailable = Number(statusOf(b).canStart) - Number(statusOf(a).canStart)
   if (byAvailable !== 0) return byAvailable
@@ -557,15 +558,26 @@ function openAssignment(assignment: AssignmentResponse) {
 
     <template v-else-if="!errorMessage">
       <!-- Ученик: карточки назначенных заданий -->
-      <UTabs
-        v-if="filtered.length"
-        :model-value="studentTab"
-        :items="studentTabs"
-        :content="false"
-        color="primary"
-        variant="pill"
-        @update:model-value="value => studentTab = value as StudentTab"
-      />
+      <div v-if="filtered.length" class="flex flex-wrap items-center justify-between gap-3">
+        <UTabs
+          :model-value="studentTab"
+          :items="studentTabs"
+          :content="false"
+          color="primary"
+          variant="pill"
+          @update:model-value="value => studentTab = value as StudentTab"
+        />
+        <UButton
+          v-if="studentVisible.length"
+          :label="studentSortDescending ? 'Сначала поздние' : 'Сначала ранние'"
+          :icon="studentSortDescending ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-wide-narrow'"
+          :aria-label="`Сортировка по дате доступа: ${studentSortDescending ? 'сначала поздние' : 'сначала ранние'}`"
+          color="neutral"
+          variant="outline"
+          size="sm"
+          @click="studentSortDescending = !studentSortDescending"
+        />
+      </div>
 
       <div
         v-if="!filtered.length"
