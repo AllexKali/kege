@@ -54,7 +54,11 @@ jobs:
             echo "Попытка $i/30: backend ещё не готов..."
             sleep 3
           done
-          echo "::error::Backend не поднялся за отведённое время. Логи: docker compose -f docker-compose.prod.yml logs web"
+          echo "Backend не поднялся. Состояние контейнеров:"
+          docker compose -f docker-compose.prod.yml ps -a || true
+          echo "Последние логи backend:"
+          docker compose -f docker-compose.prod.yml logs --tail=200 web || true
+          echo "::error::Backend не поднялся за отведённое время. Причина указана выше."
           exit 1
 
       - name: Ожидание HTTPS через nginx
