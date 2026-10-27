@@ -15,6 +15,29 @@ class Settings(BaseSettings):
             f"@{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 
+    # Пул соединений SQLAlchemy. pool_pre_ping и pool_recycle переживают
+    # перезапуск PostgreSQL, не отдавая приложению «мёртвые» соединения.
+    DB_POOL_SIZE: int = 5
+    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_TIMEOUT: int = 10
+    DB_POOL_RECYCLE: int = 1800
+
+    # Защита от «вечной» загрузки на уровне PostgreSQL. Если запрос ждёт
+    # строковую блокировку дольше DB_LOCK_TIMEOUT_MS, он завершается ошибкой,
+    # а не держит HTTP-запрос и соединение до таймаута nginx.
+    # statement_timeout ограничивает отдельный SQL-запрос, а
+    # idle_in_transaction_session_timeout закрывает забытые транзакции.
+    DB_LOCK_TIMEOUT_MS: int = 5000
+    DB_STATEMENT_TIMEOUT_MS: int = 120000
+    DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: int = 60000
+
+    # Фоновое закрытие попыток, у которых истекло время окончания.
+    # Обрабатываем небольшими пачками, чтобы не держать блокировки строк
+    # на сотнях попыток одновременно (иначе «Завершить попытку» зависает).
+    EXPIRED_ATTEMPTS_CHECK_SECONDS: int = 10
+    EXPIRED_ATTEMPTS_BATCH_SIZE: int = 50
+    EXPIRED_ATTEMPTS_MAX_PER_RUN: int = 200
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

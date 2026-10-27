@@ -537,6 +537,44 @@ async function checkActive() {
 }
 
 /**
+ * Обновляет историю и разбор после сдачи в фоне.
+ *
+ * Раньше submit ждал ещё list() и detail(); если на сервере в этот момент
+ * закрывались чужие просроченные попытки, кнопка «Завершить» оставалась в
+ * загрузке, хотя работа уже была сдана. Теперь результат показывается сразу.
+ */
+async function refreshAfterSubmit(attemptId: string): Promise<void> {
+  const jobs: Promise<void>[] = []
+  if (isStudent.value) {
+    jobs.push(
+      attemptsApi.list()
+        .then((items) => {
+          myAttempts.value = items
+        })
+        .catch(() => {})
+    )
+  }
+  jobs.push(
+    attemptsApi.detail(attemptId)
+      .then((detail) => {
+        review.value = detail
+        for (const task of detail.tasks) {
+          if (task.status) {
+            statuses.value[task.task_id] = task.status
+          }
+          if (task.key != null) {
+            correctKeys.value[task.task_id] = task.key
+          }
+        }
+      })
+      .catch(() => {
+        review.value = null
+      })
+  )
+  await Promise.allSettled(jobs)
+}
+
+/**
  * Отправляет все ответы и переводит страницу к итогам.
  * Возвращает текст ошибки или null при успехе.
  */
@@ -550,22 +588,10 @@ async function sendAttempt(showErrorToast = true): Promise<string | null> {
     const res = await attemptsApi.submit(current.attempt_id, attemptAnswerItems())
     result.value = res
     attempt.value = null
-    if (isStudent.value) {
-      myAttempts.value = await attemptsApi.list()
-    }
-    try {
-      review.value = await attemptsApi.detail(res.attempt_id)
-      for (const task of review.value.tasks) {
-        if (task.status) {
-          statuses.value[task.task_id] = task.status
-        }
-        if (task.key != null) {
-          correctKeys.value[task.task_id] = task.key
-        }
-      }
-    } catch {
-      review.value = null
-    }
+    review.value = null
+    // Не блокируем итоговый экран повторными запросами: они могут ждать
+    // фоновое закрытие просроченных попыток на сервере.
+    void refreshAfterSubmit(res.attempt_id)
     toast.add({ title: res.message, color: 'success' })
     return null
   } catch (err) {

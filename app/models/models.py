@@ -5,7 +5,7 @@ from enum import Enum as PyEnum
 
 from sqlalchemy import (
     String, Text, Integer, Boolean, DateTime, ForeignKey, Enum, Float, Table, Column,
-    ForeignKeyConstraint, UniqueConstraint, func,
+    ForeignKeyConstraint, UniqueConstraint, Index, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -516,7 +516,9 @@ class Assignment(Base):
     assigned_by: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False)
     start_time: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    # Индекс нужен фоновому закрытию попыток: оно ищет назначения с истёкшим
+    # сроком. Без него каждый тик сканировал всю таблицу назначений.
+    deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     # Сколько попыток разрешено ученику (None — без ограничений)
     max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Показывать ли ученику правильные ответы после сдачи
@@ -537,6 +539,27 @@ class Assignment(Base):
 
 class TestAttempt(Base):
     __tablename__ = "test_attempts"
+    # Индексы под реальные запросы прохождения:
+    #   * продолжить/посчитать попытки ученика по назначению;
+    #   * история попыток ученика (новые сверху);
+    #   * фоновое закрытие только незавершённых попыток.
+    # Без них при росте числа попыток каждый save/submit и каждая проверка
+    # дедлайна делали полный скан таблицы.
+    __table_args__ = (
+        Index(
+            "ix_test_attempts_assignment_student_finished",
+            "assignment_id",
+            "student_id",
+            "finished_at",
+            "started_at",
+        ),
+        Index("ix_test_attempts_student_started", "student_id", "started_at"),
+        Index(
+            "ix_test_attempts_unfinished_assignment",
+            "assignment_id",
+            postgresql_where=text("finished_at IS NULL"),
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     assignment_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("assignments.id", ondelete="SET NULL"), nullable=True)
@@ -551,6 +574,12 @@ class TestAttempt(Base):
 
 class StudentAnswer(Base):
     __tablename__ = "student_answers"
+    # Все запросы ответов идут парой (attempt_id, task_id): загрузка черновика,
+    # подсчёт баллов, проверка одного задания. Составной индекс закрывает их
+    # и заодно служит индексом по attempt_id (левый префикс).
+    __table_args__ = (
+        Index("ix_student_answers_attempt_task", "attempt_id", "task_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     attempt_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("test_attempts.id", ondelete="CASCADE"), nullable=False)

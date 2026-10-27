@@ -59,12 +59,12 @@ jobs:
         run: |
           # подтягиваем переменные из .env, чтобы учесть изменённый BACKEND_PORT
           set -a; [ -f .env ] && . ./.env; set +a
-          for i in $(seq 1 30); do
+          for i in $(seq 1 90); do
             if curl -fsS "http://localhost:${BACKEND_PORT:-8000}/health" >/dev/null; then
               echo "Backend отвечает."
               exit 0
             fi
-            echo "Попытка $i/30: backend ещё не готов..."
+            echo "Попытка $i/90: backend ещё не готов..."
             sleep 3
           done
           echo "Backend не поднялся. Состояние контейнеров:"
@@ -78,12 +78,12 @@ jobs:
         run: |
           set -a; [ -f .env ] && . ./.env; set +a
           # -k: сертификат может быть самоподписанным
-          for i in $(seq 1 30); do
+          for i in $(seq 1 90); do
             if curl -kfsS "https://localhost:${HTTPS_PORT:-443}/health" >/dev/null; then
               echo "nginx отвечает по HTTPS."
               exit 0
             fi
-            echo "Попытка $i/30: nginx ещё не готов..."
+            echo "Попытка $i/90: nginx ещё не готов..."
             sleep 3
           done
           echo "::error::nginx не отдаёт /health по HTTPS. Логи: docker compose -f docker-compose.prod.yml logs nginx"

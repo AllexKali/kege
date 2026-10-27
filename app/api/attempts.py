@@ -64,10 +64,23 @@ class SaveAnswersRequest(BaseModel):
 
 # --- Вспомогательные функции ---
 
-async def _load_attempt(session: AsyncSession, attempt_id: uuid.UUID) -> TestAttempt:
-    attempt = (
-        await session.execute(select(TestAttempt).where(TestAttempt.id == attempt_id))
-    ).scalar_one_or_none()
+async def _load_attempt(
+    session: AsyncSession,
+    attempt_id: uuid.UUID,
+    *,
+    for_update: bool = False,
+) -> TestAttempt:
+    """Загружает попытку; для изменения — с блокировкой строки.
+
+    ``FOR UPDATE`` важен на дедлайне: фоновая задача закрывает попытку с
+    ``FOR UPDATE SKIP LOCKED``, а сохранение/сдача берут ту же строку. Пока
+    ученик сдаёт работу, автоматический финализатор её пропустит, и наоборот:
+    сдача не перезапишет уже выставленный автоматический итог.
+    """
+    stmt = select(TestAttempt).where(TestAttempt.id == attempt_id)
+    if for_update:
+        stmt = stmt.with_for_update()
+    attempt = (await session.execute(stmt)).scalar_one_or_none()
     if not attempt:
         raise HTTPException(status_code=404, detail="Попытка не найдена")
     return attempt
@@ -99,6 +112,31 @@ async def _attempt_score(session: AsyncSession, attempt_id: uuid.UUID) -> float:
 def _task_max_points(task: Task) -> float:
     """Максимум баллов задания: явный ``max_score`` или легаси-логика."""
     return task_max_points_for(task.number, task.key, task.max_score)
+
+
+async def _submit_result_payload(
+    session: AsyncSession,
+    attempt: TestAttempt,
+    tasks: Dict[uuid.UUID, Task],
+    answers: List[StudentAnswer],
+    *,
+    message: str,
+) -> dict:
+    """Единый формат ответа на сдачу (в т.ч. идемпотентный повтор)."""
+    statuses = [row.status for row in answers]
+    max_score = sum(_task_max_points(task) for task in tasks.values())
+    return {
+        "message": message,
+        "attempt_id": attempt.id,
+        "correct_answers": statuses.count("correct"),
+        "partial_answers": statuses.count("partial"),
+        "total_tasks": len(tasks),
+        "score": attempt.score,
+        "max_score": max_score,
+        # Тестовый балл по шкале перевода (ТЗ, раздел 12); None — шкалы нет.
+        "test_score": await _test_score_for_attempt(session, attempt),
+        "finished_at": attempt.finished_at,
+    }
 
 
 def _is_manual_review(task: Task) -> bool:
@@ -499,14 +537,13 @@ async def submit_test_attempt(
 ):
     """Отправка ответов, автоматическая проверка и завершение попытки"""
     
-    # 1. Ищем попытку
-    attempt = await _load_attempt(session, attempt_id)
+    # 1. Ищем попытку и фиксируем строку на время проверки. Благодаря этому
+    #    фоновый финализатор не закроет её посередине, а повторная сдача после
+    #    потери ответа сети не перезапишет уже выставленный итог.
+    attempt = await _load_attempt(session, attempt_id, for_update=True)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
-
-    if attempt.finished_at:
-        raise HTTPException(status_code=400, detail="Эта попытка уже завершена и сдана")
 
     # 2. Задачи варианта (нужны ключ и номер для проверки, в т.ч. частичной)
     tasks = await _variant_tasks(session, attempt.test_template_id)
@@ -518,6 +555,18 @@ async def submit_test_attempt(
         )
     ).scalars().all()
     answers_by_task = {row.task_id: row for row in existing_rows}
+
+    if attempt.finished_at:
+        # Идемпотентность: если браузер не получил ответ на первый submit
+        # (или ученик нажал кнопку дважды), возвращаем уже сохранённый итог,
+        # а не ошибку «попытка уже завершена».
+        return await _submit_result_payload(
+            session,
+            attempt,
+            tasks,
+            existing_rows,
+            message="Тест уже был сдан",
+        )
 
     # 4. Обрабатываем каждый присланный ответ (обновляем, создаём или удаляем).
     #    Фронтенд при завершении отправляет все поля, включая пустые: так
@@ -557,8 +606,13 @@ async def submit_test_attempt(
     await session.commit()
     await session.refresh(attempt)
 
-    statuses = [row.status for row in answers_by_task.values()]
-    max_score = sum(_task_max_points(task) for task in tasks.values())
+    payload = await _submit_result_payload(
+        session,
+        attempt,
+        tasks,
+        list(answers_by_task.values()),
+        message="Тест успешно сдан",
+    )
 
     log_event(
         "attempt_submitted",
@@ -568,25 +622,14 @@ async def submit_test_attempt(
         test_template_id=attempt.test_template_id,
         student_id=str(current_user.id),
         username=current_user.username,
-        correct_answers=statuses.count("correct"),
-        partial_answers=statuses.count("partial"),
-        total_tasks=len(tasks),
+        correct_answers=payload["correct_answers"],
+        partial_answers=payload["partial_answers"],
+        total_tasks=payload["total_tasks"],
         score=attempt.score,
-        max_score=max_score,
+        max_score=payload["max_score"],
     )
 
-    return {
-        "message": "Тест успешно сдан",
-        "attempt_id": attempt.id,
-        "correct_answers": statuses.count("correct"),
-        "partial_answers": statuses.count("partial"),
-        "total_tasks": len(tasks),
-        "score": attempt.score,
-        "max_score": max_score,
-        # Тестовый балл по шкале перевода (ТЗ, раздел 12); None — шкалы нет.
-        "test_score": await _test_score_for_attempt(session, attempt),
-        "finished_at": attempt.finished_at
-    }
+    return payload
 
 
 @router.put("/{attempt_id}/answers")
@@ -608,7 +651,7 @@ async def save_attempt_answers(
     принимаются только развёрнутые ответы, их старые проверки удаляются, а ответ
     снова помечается как ``pending_review`` (ТЗ, раздел 11).
     """
-    attempt = await _load_attempt(session, attempt_id)
+    attempt = await _load_attempt(session, attempt_id, for_update=True)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
@@ -705,7 +748,7 @@ async def check_task_answer(
     решения учеником заданий (красный → зелёный). Ученик может менять ответ и
     отвечать заново — засчитывается последний вариант.
     """
-    attempt = await _load_attempt(session, attempt_id)
+    attempt = await _load_attempt(session, attempt_id, for_update=True)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
@@ -938,8 +981,11 @@ async def get_attempt_details(
 
     # Если время на вариант уже истекло, попытка должна считаться сданной
     # даже при прямом открытии разбора (без предварительного списка попыток).
-    await finalize_expired_attempts(session, student_ids=[attempt.student_id])
-    await session.refresh(attempt)
+    # Для уже завершённой попытки повторно ничего не закрываем: страница разбора
+    # после сдачи не должна ждать фоновую обработку чужих дедлайнов.
+    if attempt.finished_at is None:
+        await finalize_expired_attempts(session, student_ids=[attempt.student_id])
+        await session.refresh(attempt)
 
     user_roles = [role.name for role in current_user.roles]
     is_staff = ("teacher" in user_roles) or ("admin" in user_roles)

@@ -66,7 +66,9 @@ async def test_submit_attempt_scores_correctly(client, student_headers, enrolled
     assert body["score"] == 1.0
 
 
-async def test_submit_twice_fails(client, student_headers, enrolled_assignment):
+async def test_submit_twice_is_idempotent(client, student_headers, enrolled_assignment):
+    """Повторная сдача (двойной клик, retry после обрыва сети) не перепроверяет
+    работу: возвращается уже сохранённый итог, баллы не меняются."""
     started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
     attempt_id = started["attempt_id"]
     t1 = started["tasks"][0]["task_id"]
@@ -75,8 +77,15 @@ async def test_submit_twice_fails(client, student_headers, enrolled_assignment):
     first = await client.post(f"/api/v1/attempts/{attempt_id}/submit", json=payload, headers=student_headers)
     assert first.status_code == 200
 
-    second = await client.post(f"/api/v1/attempts/{attempt_id}/submit", json=payload, headers=student_headers)
-    assert second.status_code == 400
+    second = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": t1, "user_answer": "wrong"}]},
+        headers=student_headers,
+    )
+    assert second.status_code == 200, second.text
+    assert second.json()["attempt_id"] == first.json()["attempt_id"]
+    assert second.json()["score"] == first.json()["score"]
+    assert second.json()["message"] == "Тест уже был сдан"
 
 
 async def test_submit_foreign_attempt_forbidden(client, student_headers, make_user, auth_headers, enrolled_assignment):
@@ -277,3 +286,57 @@ async def test_expired_attempt_is_finalized_from_history(
     assert row["is_finished"] is True
     assert row["score"] == 1.0
     assert row["finished_at"] is not None
+
+
+async def test_finalize_expired_attempts_is_batched(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """Просроченные попытки закрываются пачками, а не все в одной транзакции."""
+    from app.core.database import AsyncSessionLocal
+    from app.services.attempt_finalizer import finalize_expired_attempts
+
+    assignment_ids = []
+    for offset in range(3):
+        created = await client.post(
+            "/api/v1/assignments/",
+            json={
+                "test_template_id": enrolled_assignment["test_template_id"],
+                "group_id": enrolled_assignment["group_id"],
+            },
+            headers=teacher_headers,
+        )
+        assert created.status_code == 201, created.text
+        assignment_id = created.json()["id"]
+        assignment_ids.append(assignment_id)
+
+        started = await _start(client, student_headers, assignment_id)
+        saved = await client.put(
+            f"/api/v1/attempts/{started['attempt_id']}/answers",
+            json={
+                "answers": [
+                    {"task_id": started["tasks"][0]["task_id"], "user_answer": "42"}
+                ]
+            },
+            headers=student_headers,
+        )
+        assert saved.status_code == 200, saved.text
+
+        deadline = datetime.utcnow() - timedelta(minutes=3 - offset)
+        patched = await client.patch(
+            f"/api/v1/assignments/{assignment_id}",
+            json={"deadline": deadline.isoformat()},
+            headers=teacher_headers,
+        )
+        assert patched.status_code == 200, patched.text
+
+    async with AsyncSessionLocal() as session:
+        first = await finalize_expired_attempts(
+            session, assignment_ids=assignment_ids, limit=2
+        )
+    assert first == 2
+
+    async with AsyncSessionLocal() as session:
+        second = await finalize_expired_attempts(
+            session, assignment_ids=assignment_ids, limit=2
+        )
+    assert second == 1

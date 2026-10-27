@@ -2,9 +2,12 @@ import asyncio
 import logging
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import Depends, FastAPI, HTTPException
+import asyncpg
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -31,16 +34,48 @@ from app.services.attempt_finalizer import finalize_expired_attempts
 
 logger = logging.getLogger(__name__)
 
+# Ключ сессионной advisory-блокировки PostgreSQL. Монитор запускается в каждом
+# процессе uvicorn; без блокировки два воркера одновременно разбирали бы одни
+# и те же просроченные попытки и удваивали нагрузку на БД.
+_FINALIZE_ADVISORY_LOCK_KEY = 0x4B4547455F415454  # "KEGE_ATT"
+
 
 async def _monitor_expired_attempts() -> None:
     """Закрывает просроченные попытки независимо от активности пользователей."""
     while True:
         try:
             async with AsyncSessionLocal() as session:
-                await finalize_expired_attempts(session)
+                acquired = await session.scalar(
+                    text("SELECT pg_try_advisory_lock(:key)"),
+                    {"key": _FINALIZE_ADVISORY_LOCK_KEY},
+                )
+                if acquired:
+                    try:
+                        processed = 0
+                        # Ограничиваем работу одного тика: лучше чаще просыпаться,
+                        # чем держать блокировки строк сотнями попыток подряд.
+                        while processed < settings.EXPIRED_ATTEMPTS_MAX_PER_RUN:
+                            finalized = await finalize_expired_attempts(
+                                session,
+                                limit=settings.EXPIRED_ATTEMPTS_BATCH_SIZE,
+                            )
+                            processed += finalized
+                            if finalized < settings.EXPIRED_ATTEMPTS_BATCH_SIZE:
+                                break
+                    finally:
+                        # rollback нужен, если пачка упала: иначе следующий
+                        # запрос в этой сессии не выполнится.
+                        with suppress(Exception):
+                            await session.rollback()
+                        with suppress(Exception):
+                            await session.execute(
+                                text("SELECT pg_advisory_unlock(:key)"),
+                                {"key": _FINALIZE_ADVISORY_LOCK_KEY},
+                            )
+                            await session.commit()
         except Exception:
             logger.exception("Не удалось завершить просроченные попытки")
-        await asyncio.sleep(5)
+        await asyncio.sleep(settings.EXPIRED_ATTEMPTS_CHECK_SECONDS)
 
 
 @asynccontextmanager
@@ -100,6 +135,41 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
         allow_methods=["*"],
         allow_headers=["*"],
     )
+
+    @app.exception_handler(DBAPIError)
+    async def _db_busy_error_handler(request: Request, exc: DBAPIError):
+        """Понятный ответ вместо 500, если PostgreSQL не дождался блокировки.
+
+        ``lock_timeout`` и ``statement_timeout`` (см. app/core/database.py)
+        превращают потенциально бесконечное ожидание в ошибку. Для клиента это
+        временная проблема: 503 + Retry-After, а не «сайт завис».
+        """
+        original = getattr(exc, "orig", None)
+        if isinstance(
+            original,
+            (
+                asyncpg.exceptions.LockNotAvailableError,
+                asyncpg.exceptions.DeadlockDetectedError,
+            ),
+        ):
+            logger.warning("База данных занята: %s", original)
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "База данных занята, повторите попытку"},
+                headers={"Retry-After": "1"},
+            )
+        if isinstance(original, asyncpg.exceptions.QueryCanceledError):
+            logger.warning("SQL-запрос отменён по statement_timeout: %s", original)
+            return JSONResponse(
+                status_code=503,
+                content={"detail": "Запрос обрабатывается слишком долго, повторите попытку"},
+                headers={"Retry-After": "2"},
+            )
+        logger.exception("Ошибка базы данных", exc_info=exc)
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Ошибка базы данных"},
+        )
 
     app.include_router(files_router)
     app.include_router(auth_router)

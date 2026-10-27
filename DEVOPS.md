@@ -22,6 +22,7 @@
 | Каждое открытие задания ждало kompege.ru | файл скачивался заново | дисковый кэш в томе `kege_media` (7 дней), общий HTTP-клиент, параллельная загрузка архивов |
 | Диск забивался логами Docker | без ограничений | ротация `10m × 3` у всех сервисов + проверка свободного места в деплое |
 | Первые запросы после старта — 502 | nginx стартовал раньше backend | healthcheck'и и `depends_on: service_healthy` |
+| «Сохранить ответ»/«Завершить попытку» висят, затем сайт «ложится» | фоновое закрытие просроченных попыток держало `FOR UPDATE` на сотнях строк; не было индексов по попыткам и ответам | пачки по 50 + advisory-lock, индексы, `lock_timeout=5s`, разделение таймаутов nginx |
 
 Что нужно сделать руками после обновления:
 
@@ -39,6 +40,83 @@ gzip — 2,8 МБ (**−79%**). Nitro кладёт рядом `.gz` и `.br` (п
 поэтому каталог `.output/public` на диске занимает ~21,6 МБ — это нормально.
 Каталог `remote-cache` (скачанные с kompege.ru файлы) исключён из бэкапа медиа:
 это восстановимый кэш, а не пользовательские данные.
+
+### 1.1. Зависание на «Сохранить ответ» и «Завершить попытку»
+
+**Важно:** на `/api/v1/attempts/*` нет rate-limit'а. Ограничение попыток входа
+(`LOGIN_*`) действует только на `/api/v1/auth/login`, поэтому «бан» сохранения
+ответа — не причина. Симптом «вечная загрузка, потом сайт лёг» даёт связка:
+
+1. У назначения наступил дедлайн, и фоновая задача начала закрывать **все**
+   просроченные попытки одной транзакцией с `SELECT ... FOR UPDATE`.
+2. Пока она их проверяет, `UPDATE` от «Завершить попытку» и сохранение ответов
+   ждут освобождения строк. В PostgreSQL `lock_timeout` по умолчанию равен 0 —
+   то есть ждут бесконечно.
+3. Запросы копят соединения из пула, воркеры заняты, сайт перестаёт отвечать.
+   nginx в это время держит запрос до 300 секунд — для ученика это «вечная
+   загрузка».
+
+Что исправлено в коде:
+
+- фоновое закрытие идёт пачками по 50 попыток, а не «все сразу»;
+- монитор запускается в каждом воркере, но работает только тот, кто взял
+  advisory-lock PostgreSQL (остальные пропускают тик);
+- добавлены индексы `test_attempts`, `student_answers`, `assignments.deadline`;
+- на соединениях PostgreSQL выставлены `lock_timeout=5s`,
+  `statement_timeout=120s`, `idle_in_transaction_session_timeout=60s`;
+- сохранение и сдача берут строку попытки через `SELECT ... FOR UPDATE`, поэтому
+  финализатор пропускает её (`SKIP LOCKED`) и не перезаписывает итог; повторная
+  сдача идемпотентна и возвращает уже выставленный результат;
+- если блокировку всё же не удалось взять за 5 секунд, API отвечает
+  `503` + `Retry-After`, а не висит до таймаута nginx;
+- nginx отдаёт обычный `/api/` максимум за 60 секунд; 300 секунд оставлены
+  только импорту КИМ и скачиванию архивов;
+- страница разбора уже сданной попытки больше не запускает закрытие чужих
+  попыток.
+
+Настройки можно менять в `.env` (см. `.env.prod.example`):
+`DB_LOCK_TIMEOUT_MS`, `EXPIRED_ATTEMPTS_CHECK_SECONDS`,
+`EXPIRED_ATTEMPTS_BATCH_SIZE`, `EXPIRED_ATTEMPTS_MAX_PER_RUN`.
+
+Диагностика на сервере, если симптом повторится:
+
+```bash
+# Кто кого ждёт и нет ли «забытых» транзакций
+docker compose -f docker-compose.prod.yml exec -T db psql -U postgres -d kege -c "
+SELECT pid, state, wait_event_type, wait_event, xact_start,
+       now() - xact_start AS xact_age, left(query, 120) AS query
+FROM pg_stat_activity
+WHERE datname = 'kege'
+ORDER BY xact_start NULLS LAST;"
+
+# Блокировки строк
+docker compose -f docker-compose.prod.yml exec -T db psql -U postgres -d kege -c "
+SELECT blocked.pid AS blocked_pid, blocking.pid AS blocking_pid,
+       left(blocked.query, 100) AS blocked_query,
+       left(blocking.query, 100) AS blocking_query
+FROM pg_stat_activity blocked
+JOIN LATERAL unnest(pg_blocking_pids(blocked.pid)) AS b(pid) ON true
+JOIN pg_stat_activity blocking ON blocking.pid = b.pid
+WHERE blocked.datname = 'kege';"
+
+# Медленные запросы уже пишутся в лог PostgreSQL (log_min_duration_statement=1000)
+docker compose -f docker-compose.prod.yml logs --since=30m db | grep -i "duration\|lock"
+
+# Ошибки/таймауты nginx
+docker compose -f docker-compose.prod.yml logs --since=30m nginx | grep -E " 499 | 502 | 504 "
+```
+
+Индексы создаются автоматически при `alembic upgrade head` во время деплоя.
+На большой таблице `CREATE INDEX` может на несколько секунд заблокировать
+запись, поэтому обновляйте сайт не в момент, когда весь класс сдаёт работу.
+Проверить, что индексы на месте:
+
+```bash
+docker compose -f docker-compose.prod.yml exec -T db psql -U postgres -d kege -c "
+SELECT tablename, indexname FROM pg_indexes
+WHERE tablename IN ('test_attempts', 'student_answers', 'assignments')
+ORDER BY tablename, indexname;"
+```
 
 ---
 

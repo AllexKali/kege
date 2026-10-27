@@ -145,6 +145,22 @@ services:
       # Число процессов uvicorn. На 2 vCPU достаточно 2; на 4 vCPU — 4.
       # Больше воркеров = больше соединений к PostgreSQL (по 5–15 на воркер).
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      # Пул соединений и защита от «вечных» ожиданий блокировок в PostgreSQL.
+      # Если ученик сохраняет ответ, а строка заблокирована фоновой задачей,
+      # запрос завершится ошибкой через DB_LOCK_TIMEOUT_MS, а не будет висеть
+      # до таймаута nginx.
+      DB_POOL_SIZE: ${DB_POOL_SIZE:-5}
+      DB_MAX_OVERFLOW: ${DB_MAX_OVERFLOW:-10}
+      DB_POOL_TIMEOUT: ${DB_POOL_TIMEOUT:-10}
+      DB_POOL_RECYCLE: ${DB_POOL_RECYCLE:-1800}
+      DB_LOCK_TIMEOUT_MS: ${DB_LOCK_TIMEOUT_MS:-5000}
+      DB_STATEMENT_TIMEOUT_MS: ${DB_STATEMENT_TIMEOUT_MS:-120000}
+      DB_IDLE_IN_TRANSACTION_TIMEOUT_MS: ${DB_IDLE_IN_TRANSACTION_TIMEOUT_MS:-60000}
+      # Фоновое закрытие просроченных попыток: частота, размер пачки и лимит
+      # работы за один тик. Пачки не дают блокировкам строк копиться на дедлайне.
+      EXPIRED_ATTEMPTS_CHECK_SECONDS: ${EXPIRED_ATTEMPTS_CHECK_SECONDS:-10}
+      EXPIRED_ATTEMPTS_BATCH_SIZE: ${EXPIRED_ATTEMPTS_BATCH_SIZE:-50}
+      EXPIRED_ATTEMPTS_MAX_PER_RUN: ${EXPIRED_ATTEMPTS_MAX_PER_RUN:-200}
       # ВАЖНО: backend читает настройки из переменных окружения контейнера, а не
       # из .env на хосте (файл .env в образ не копируется). Поэтому все
       # настраиваемые параметры нужно явно пробрасывать здесь.

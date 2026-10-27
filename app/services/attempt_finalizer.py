@@ -9,11 +9,11 @@
 Модуль не зависит от API-слоя, чтобы его можно было вызывать из аналитики,
 истории попыток и старта прохождения.
 """
+from collections import defaultdict
 from datetime import datetime
 from typing import Any, Iterable, Optional
 import uuid
 
-from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -87,11 +87,18 @@ async def _tasks_for_template(
     return {task.id: task for task in rows}
 
 
+# Предохранительный размер пачки по умолчанию. Обработка сотен попыток в одной
+# транзакции держала FOR UPDATE-блокировки на всех них: ученик нажимал
+# «Завершить попытку», а его UPDATE ждал, пока фоновая задача проверит всех.
+DEFAULT_FINALIZE_BATCH_SIZE = 50
+
+
 async def finalize_expired_attempts(
     session: AsyncSession,
     *,
     assignment_ids: Optional[Iterable[int]] = None,
     student_ids: Optional[Iterable[uuid.UUID]] = None,
+    limit: Optional[int] = None,
 ) -> int:
     """Завершает незавершённые попытки с истёкшим временем окончания.
 
@@ -100,6 +107,12 @@ async def finalize_expired_attempts(
     Время завершения фиксируется ровно временем окончания: попытка считается сданной
     в момент, когда время на вариант истекло, независимо от того, когда
     преподаватель открыл аналитику.
+
+    За один вызов обрабатывается не более ``limit`` попыток (по умолчанию
+    ``DEFAULT_FINALIZE_BATCH_SIZE``). Это важно при дедлайне: если закрывать все
+    попытки одной транзакцией, блокировки строк не дают ученикам сохранить
+    ответ или завершить попытку. Следующая пачка будет обработана следующим
+    вызовом (фоновый монитор делает это через несколько секунд).
 
     Возвращает число завершённых попыток.
     """
@@ -110,6 +123,7 @@ async def finalize_expired_attempts(
     if student_list is not None and not student_list:
         return 0
 
+    batch_size = DEFAULT_FINALIZE_BATCH_SIZE if limit is None else max(1, int(limit))
     now = datetime.utcnow()
     stmt = (
         select(TestAttempt, Assignment)
@@ -119,6 +133,9 @@ async def finalize_expired_attempts(
             Assignment.deadline <= now,
             TestAttempt.finished_at.is_(None),
         )
+        # Сначала самые старые дедлайны: так просроченные работы не копятся.
+        .order_by(Assignment.deadline.asc(), TestAttempt.started_at.asc())
+        .limit(batch_size)
         # Несколько процессов API могут проверять один дедлайн одновременно.
         # Заблокированную попытку обработает только один процесс.
         .with_for_update(skip_locked=True, of=TestAttempt)
@@ -132,50 +149,64 @@ async def finalize_expired_attempts(
     if not expired:
         return 0
 
+    # Ответы всех попыток пачки — одним запросом. Раньше на каждую попытку
+    # выполнялся отдельный SELECT (и ещё один SUM), что при дедлайне давало
+    # сотни лишних запросов и растягивало транзакцию.
+    attempt_ids = [attempt.id for attempt, _ in expired]
+    answer_rows = (
+        await session.execute(
+            select(StudentAnswer).where(StudentAnswer.attempt_id.in_(attempt_ids))
+        )
+    ).scalars().all()
+    answers_by_attempt: dict[uuid.UUID, list[StudentAnswer]] = defaultdict(list)
+    for answer in answer_rows:
+        answers_by_attempt[answer.attempt_id].append(answer)
+
     tasks_cache: dict[int, dict[uuid.UUID, Task]] = {}
     finalized = 0
+    events: list[tuple[uuid.UUID, int, int, uuid.UUID, float]] = []
     for attempt, assignment in expired:
         tasks = tasks_cache.get(attempt.test_template_id)
         if tasks is None:
             tasks = await _tasks_for_template(session, attempt.test_template_id)
             tasks_cache[attempt.test_template_id] = tasks
 
-        answer_rows = (
-            await session.execute(
-                select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
-            )
-        ).scalars().all()
-        for answer in answer_rows:
+        score = 0.0
+        for answer in answers_by_attempt.get(attempt.id, ()):
             task = tasks.get(answer.task_id)
             if task is None or not answer_has_content(answer.user_answer, answer.payload):
                 await session.delete(answer)
                 continue
             _grade_saved_answer(answer, task)
+            score += float(answer.points or 0.0)
 
-        await session.flush()
-        attempt.score = float(
-            (
-                await session.execute(
-                    select(func.coalesce(func.sum(StudentAnswer.points), 0.0)).where(
-                        StudentAnswer.attempt_id == attempt.id
-                    )
-                )
-            ).scalar_one()
-        )
+        attempt.score = score
         attempt.finished_at = assignment.deadline
         finalized += 1
+        events.append(
+            (
+                attempt.id,
+                assignment.id,
+                attempt.test_template_id,
+                attempt.student_id,
+                score,
+            )
+        )
 
+    # Одна короткая транзакция на пачку: блокировки снимаются до следующей
+    # пачки и не мешают ученикам сохранять ответы.
+    await session.commit()
+
+    for attempt_id, assignment_id, template_id, student_id, score in events:
         log_event(
             "attempt_auto_submitted",
             "попытка завершена по времени окончания",
-            attempt_id=str(attempt.id),
-            assignment_id=assignment.id,
-            test_template_id=attempt.test_template_id,
-            student_id=str(attempt.student_id),
-            score=attempt.score,
+            attempt_id=str(attempt_id),
+            assignment_id=assignment_id,
+            test_template_id=template_id,
+            student_id=str(student_id),
+            score=score,
             reason="deadline",
         )
 
-    if finalized:
-        await session.commit()
     return finalized
