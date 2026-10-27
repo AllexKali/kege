@@ -33,6 +33,12 @@ const studentTab = ref<StudentTab>('active')
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
 const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'variant', desc: false }])
 
+function sortIcon(direction: false | 'asc' | 'desc'): string {
+  if (direction === 'asc') return 'i-lucide-arrow-up'
+  if (direction === 'desc') return 'i-lucide-arrow-down'
+  return 'i-lucide-arrow-up-down'
+}
+
 const filtered = computed(() => {
   const term = search.value.trim().toLowerCase()
   if (!term) {
@@ -64,7 +70,7 @@ const columns: TableColumn<AssignmentResponse>[] = [
     id: 'window',
     header: 'Доступен с / время окончания',
     enableSorting: true,
-    accessorFn: row => parseUtc(row.start_time)?.getTime() ?? 0
+    accessorFn: row => `${parseUtc(row.start_time)?.toISOString() ?? ''}|${parseUtc(row.deadline)?.toISOString() ?? ''}`
   },
   {
     id: 'attempts',
@@ -440,6 +446,28 @@ function openAssignment(assignment: AssignmentResponse) {
           :data="teacherFiltered"
           :columns="columns"
         >
+          <template #variant-header="{ column }">
+            <UButton label="Вариант" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+          </template>
+          <template #mode-header="{ column }">
+            <UButton label="Режим" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+          </template>
+          <template #target-header="{ column }">
+            <UButton label="Кому" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+          </template>
+          <template #created_at-header="{ column }">
+            <UButton label="Дата назначения" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+          </template>
+          <template #window-header="{ column }">
+            <UButton label="Доступен с / время окончания" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+          </template>
+          <template #attempts-header="{ column }">
+            <UButton label="Попытки" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+          </template>
+          <template #answers-header="{ column }">
+            <UButton label="Ответы" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+          </template>
+
           <template #variant-cell="{ row }">
             <div class="min-w-0">
               <p class="font-medium text-highlighted truncate">
