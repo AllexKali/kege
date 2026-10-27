@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     def media_allowed_extensions(self) -> set[str]:
         return {e.strip().lower() for e in self.MEDIA_ALLOWED_EXTENSIONS.split(",") if e.strip()}
 
+    # Кэш файлов, которые скачиваются с kompege.ru по запросу ученика.
+    # Раньше каждый показ задания заново тянул файл с внешнего сайта: медленно и
+    # зависимо от доступности kompege.ru. Теперь содержимое кладётся на диск
+    # (том kege_media) и переиспользуется REMOTE_FILE_CACHE_TTL_SECONDS.
+    REMOTE_FILE_CACHE_ENABLED: bool = True
+    REMOTE_FILE_CACHE_TTL_SECONDS: int = 7 * 24 * 60 * 60
+
     # Защита от перебора паролей на /api/v1/auth/login.
     # После LOGIN_MAX_ATTEMPTS неудач за окно LOGIN_WINDOW_SECONDS логин
     # блокируется на LOGIN_LOCKOUT_SECONDS. Отдельный, более мягкий порог — по IP

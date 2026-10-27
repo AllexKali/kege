@@ -267,4 +267,7 @@ docker compose -f docker-compose.prod.yml exec -T web \
 
 ## 11. Что дальше можно улучшить
 
+> Скорость, доступность и `ERR_CONNECTION_RESET` в РФ разобраны отдельно:
+> [`DEVOPS.md`](DEVOPS.md).
+
 - Вынести секреты в **GitHub Secrets** и передавать их в job, вместо файла `.env`.

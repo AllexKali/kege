@@ -39,6 +39,19 @@ jobs:
             exit 1
           fi
 
+      - name: Проверка свободного места
+        run: |
+          # Диск, забитый логами/образами, — типовая причина «сайт перестал
+          # открываться». Лучше остановиться до сборки, чем уронить работающий сервис.
+          # Проверяем именно тот раздел, где лежат образы Docker.
+          docker_root=$(docker info -f '{{.DockerRootDir}}' 2>/dev/null || echo /var/lib/docker)
+          avail_mb=$(df -Pm "$docker_root" | awk 'NR==2 {print $4}')
+          echo "Docker root: ${docker_root}, свободно: ${avail_mb} МБ"
+          if [ "${avail_mb}" -lt 1500 ]; then
+            echo "::error::На сервере меньше 1.5 ГБ свободного места под Docker. Очистите docker system prune / старые логи."
+            exit 1
+          fi
+
       - name: Сборка и перезапуск контейнеров
         run: docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
 
@@ -75,6 +88,12 @@ jobs:
           done
           echo "::error::nginx не отдаёт /health по HTTPS. Логи: docker compose -f docker-compose.prod.yml logs nginx"
           exit 1
+
+      - name: Перечитать конфигурацию nginx
+        run: |
+          # Подхватывает обновлённые сертификаты и адреса upstream-контейнеров
+          # без разрыва текущих соединений.
+          docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload
 
       - name: Очистка неиспользуемых образов
         run: docker image prune -f

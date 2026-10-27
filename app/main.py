@@ -25,6 +25,7 @@ from app.api.media import router as media_router
 from app.api.rubrics import router as rubrics_router
 from app.api.reviews import router as reviews_router
 from app.api.score_scales import router as score_scales_router
+from app.services.file_service import close_remote_client, prune_remote_cache
 from app.subjects import load_profiles_from_db
 from app.services.attempt_finalizer import finalize_expired_attempts
 
@@ -53,6 +54,16 @@ async def _lifespan(app: FastAPI):
             await load_profiles_from_db(session)
     except Exception:  # pragma: no cover - зависит от состояния БД при старте
         logger.exception("Не удалось загрузить профили предметов из БД")
+
+    # Чистим устаревшие файлы, скачанные с kompege.ru: иначе кэш растёт
+    # бесконечно и однажды занимает весь диск (а это снова «сайт недоступен»).
+    try:
+        removed = prune_remote_cache()
+        if removed:
+            logger.info("Удалено устаревших файлов кэша kompege: %s", removed)
+    except Exception:  # pragma: no cover - кэш не должен мешать запуску
+        logger.exception("Не удалось очистить кэш файлов kompege")
+
     monitor = asyncio.create_task(_monitor_expired_attempts())
     try:
         yield
@@ -60,6 +71,7 @@ async def _lifespan(app: FastAPI):
         monitor.cancel()
         with suppress(asyncio.CancelledError):
             await monitor
+        await close_remote_client()
 
 
 def create_app(*, docs_enabled: bool | None = None) -> FastAPI:

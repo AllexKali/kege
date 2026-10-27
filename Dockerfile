@@ -34,4 +34,14 @@ EXPOSE 8000
 
 # Run migrations and start server.
 # --log-config включает структурные JSON-логи (их собирает Grafana Alloy → Loki).
-CMD alembic upgrade head && uvicorn app.main:app --host 0.0.0.0 --port 8000 --log-config app/core/logging_config.json
+#
+# --workers: один процесс uvicorn обрабатывает запросы строго по очереди на
+#   синхронных участках; при 30 учениках и импорте КИМ сайт «замирает». Несколько
+#   воркеров дают параллелизм. Число задаётся WEB_CONCURRENCY (по умолчанию 2).
+# --proxy-headers + --forwarded-allow-ips: backend стоит за nginx в Docker-сети.
+#   Без этого request.client.host у всех равен IP nginx, и лимит неудачных
+#   входов по IP блокирует сразу всю школу. X-Forwarded-For перезаписывается
+#   в nginx, поэтому доверять прокси можно.
+# --timeout-keep-alive 65: nginx держит keep-alive 65 секунд, backend — чуть
+#   дольше, чтобы не рвать соединения.
+CMD ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers ${WEB_CONCURRENCY:-2} --proxy-headers --forwarded-allow-ips='*' --timeout-keep-alive 65 --log-config app/core/logging_config.json"]

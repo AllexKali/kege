@@ -38,7 +38,7 @@ while true; do
     if [ "${BACKUP_MEDIA}" = "true" ] && [ -d "$MEDIA_ROOT" ]; then
         media_file="$BACKUP_DIR/${MEDIA_ARCHIVE_PREFIX}_${ts}.tar.gz"
         echo "[backup] $(date -u +%FT%TZ) снимаю архив медиа: $media_file"
-        if tar -czf "$media_file" -C "$MEDIA_ROOT" .; then
+        if tar -czf "$media_file" --exclude='./remote-cache' -C "$MEDIA_ROOT" .; then
             echo "[backup] $(date -u +%FT%TZ) медиа-архив готов: $media_file ($(wc -c < "$media_file") байт)"
         else
             echo "[backup] $(date -u +%FT%TZ) ОШИБКА: не удалось создать архив медиа" >&2

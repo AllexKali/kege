@@ -133,5 +133,10 @@ async def download_task_file(
         raise HTTPException(status_code=500, detail=f"Внутренняя ошибка сервера: {str(e)}")
 
     media_type = mimetypes.guess_type(task_file.name)[0] or "application/octet-stream"
-    headers = {"Content-Disposition": _content_disposition(task_file.name)}
+    headers = {
+        "Content-Disposition": _content_disposition(task_file.name),
+        # Файл приходит по непредсказуемому UUID и редко меняется: разрешаем
+        # браузеру кэшировать его на час, чтобы не качать при каждом открытии.
+        "Cache-Control": "private, max-age=3600",
+    }
     return Response(content=content, media_type=media_type, headers=headers)

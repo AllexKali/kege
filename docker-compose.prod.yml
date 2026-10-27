@@ -26,12 +26,19 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-kege}
     volumes:
       - kege_pgdata:/var/lib/postgresql/data
+    # /dev/shm нужен PostgreSQL для параллельных запросов: в Docker по умолчанию
+    # всего 64 МБ, из-за чего тяжёлые выборки падают с «could not resize shared
+    # memory segment». 256 МБ снимает проблему на небольших серверах.
+    shm_size: 256mb
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-kege}"]
       interval: 5s
       timeout: 5s
       retries: 10
     # Логи БД с уровнями (LOG/INFO/NOTICE/WARNING/ERROR/...). Их собирает Alloy и шлёт в Loki.
+    # Параметры производительности ниже подобраны для VPS 4 ГБ / 2 vCPU и
+    # меняются через .env (см. .env.prod.example). Без них PostgreSQL стартует
+    # с shared_buffers=128 МБ и работает заметно медленнее.
     command:
       - postgres
       - -c
@@ -52,6 +59,27 @@ services:
       - log_min_duration_statement=1000
       - -c
       - log_timezone=UTC
+      - -c
+      - "shared_buffers=${POSTGRES_SHARED_BUFFERS:-256MB}"
+      - -c
+      - "effective_cache_size=${POSTGRES_EFFECTIVE_CACHE_SIZE:-768MB}"
+      - -c
+      - "work_mem=${POSTGRES_WORK_MEM:-8MB}"
+      - -c
+      - "maintenance_work_mem=${POSTGRES_MAINTENANCE_WORK_MEM:-64MB}"
+      - -c
+      - "max_connections=${POSTGRES_MAX_CONNECTIONS:-100}"
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - checkpoint_completion_target=0.9
+      - -c
+      - wal_compression=on
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # ---------------------------------------------------------------------------
   # Резервное копирование БД и медиа: раз в BACKUP_INTERVAL_SECONDS снимает
@@ -81,6 +109,11 @@ services:
       - ./backups:/backups
       # Медиа монтируем только на чтение: бэкап не должен менять хранилище.
       - kege_media:/app/media:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       db:
         condition: service_healthy
@@ -109,12 +142,41 @@ services:
       DOCS_ENABLED: ${DOCS_ENABLED:-false}
       # Собственное хранилище медиа (Этап 2): том, переживающий пересборку.
       MEDIA_ROOT: /app/media
+      # Число процессов uvicorn. На 2 vCPU достаточно 2; на 4 vCPU — 4.
+      # Больше воркеров = больше соединений к PostgreSQL (по 5–15 на воркер).
+      WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}
+      # ВАЖНО: backend читает настройки из переменных окружения контейнера, а не
+      # из .env на хосте (файл .env в образ не копируется). Поэтому все
+      # настраиваемые параметры нужно явно пробрасывать здесь.
+      LOGIN_PROTECTION_ENABLED: ${LOGIN_PROTECTION_ENABLED:-true}
+      LOGIN_MAX_ATTEMPTS: ${LOGIN_MAX_ATTEMPTS:-5}
+      # По умолчанию мягче кода (20): за одним школьным NAT может сидеть весь класс.
+      LOGIN_IP_MAX_ATTEMPTS: ${LOGIN_IP_MAX_ATTEMPTS:-200}
+      LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-300}
+      LOGIN_LOCKOUT_SECONDS: ${LOGIN_LOCKOUT_SECONDS:-300}
+      # Кэш файлов с kompege.ru (в томе kege_media).
+      REMOTE_FILE_CACHE_ENABLED: ${REMOTE_FILE_CACHE_ENABLED:-true}
+      REMOTE_FILE_CACHE_TTL_SECONDS: ${REMOTE_FILE_CACHE_TTL_SECONDS:-604800}
     # Backend не публикуется наружу: доступ к нему идёт только через nginx.
     # Порт открыт на localhost — для healthcheck деплоя и отладки с самого сервера.
     ports:
       - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
     volumes:
       - kege_media:/app/media
+    # Даём завершить текущие запросы (импорт КИМ) перед остановкой контейнера.
+    stop_grace_period: 30s
+    healthcheck:
+      # python есть в образе, curl — нет. start_period учитывает время миграций.
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)\""]
+      interval: 15s
+      timeout: 5s
+      retries: 10
+      start_period: 120s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       db:
         condition: service_healthy
@@ -133,6 +195,19 @@ services:
     # Frontend тоже доступен только через nginx; на localhost — для отладки.
     ports:
       - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    stop_grace_period: 15s
+    healthcheck:
+      # Node 24 умеет fetch без зависимостей. Nitro отвечает 200 на HTML-оболочку.
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       - web
 
@@ -159,9 +234,18 @@ services:
     volumes:
       - ./nginx/conf.d:/etc/nginx/conf.d:ro
       - ./nginx/certs:/etc/nginx/certs
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # nginx стартует только когда оба upstream'а реально отвечают — иначе первые
+    # запросы после деплоя получают 502.
     depends_on:
-      - web
-      - frontend
+      web:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
 
   # ---------------------------------------------------------------------------
   # Мониторинг: Loki (хранилище логов) + Grafana (просмотр) + Alloy (сборщик).
@@ -179,6 +263,11 @@ services:
     volumes:
       - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
       - kege_loki_data:/loki
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   grafana:
     image: grafana/grafana:13.2.4
@@ -196,6 +285,11 @@ services:
       - kege_grafana_data:/var/lib/grafana
       - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       - loki
 
@@ -212,6 +306,11 @@ services:
       - ./monitoring/alloy/config.alloy:/etc/alloy/config.alloy:ro
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - kege_alloy_data:/var/lib/alloy/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     depends_on:
       - loki
 

@@ -19,10 +19,18 @@ __pycache__
 .ruff_cache
 
 # Фронтенд (у него свой Dockerfile и свой образ)
+frontend
 frontend/node_modules
 frontend/.nuxt
 frontend/.output
 frontend/.cache
+
+# Крупные файлы, не нужные backend-образу
+backups
+llms*.txt
+ci-*.json
+Editor.vue
+plan.txt
 
 # Данные и загруженные файлы
 storage
