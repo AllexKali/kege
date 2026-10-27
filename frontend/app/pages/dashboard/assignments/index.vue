@@ -138,17 +138,15 @@ const studentVisible = computed(() => {
   return filtered.value.filter(assignment => studentBucket(assignment) === studentTab.value)
 })
 
-// Доступные — выше остальных, далее по времени открытия.
+// Сначала задания с более ранней датой доступа; без заданной даты доступны сразу.
 const studentSorted = computed(() => [...studentVisible.value].sort((a, b) => {
+  const aAccess = parseUtc(a.start_time)?.getTime() ?? Number.NEGATIVE_INFINITY
+  const bAccess = parseUtc(b.start_time)?.getTime() ?? Number.NEGATIVE_INFINITY
+  if (aAccess !== bAccess) {
+    return aAccess - bAccess
+  }
   const byAvailable = Number(statusOf(b).canStart) - Number(statusOf(a).canStart)
-  if (byAvailable !== 0) {
-    return byAvailable
-  }
-  const aTime = parseUtc(a.start_time)?.getTime() ?? 0
-  const bTime = parseUtc(b.start_time)?.getTime() ?? 0
-  if (aTime !== bTime) {
-    return aTime - bTime
-  }
+  if (byAvailable !== 0) return byAvailable
   return a.id - b.id
 }))
 
