@@ -67,10 +67,10 @@ class Settings(BaseSettings):
     # блокируется на LOGIN_LOCKOUT_SECONDS. Отдельный, более мягкий порог — по IP
     # (за одним адресом/NAT может сидеть много учеников).
     LOGIN_PROTECTION_ENABLED: bool = True
-    LOGIN_MAX_ATTEMPTS: int = 10
-    LOGIN_IP_MAX_ATTEMPTS: int = 200
+    LOGIN_MAX_ATTEMPTS: int = 5
+    LOGIN_IP_MAX_ATTEMPTS: int = 20
     LOGIN_WINDOW_SECONDS: int = 300
-    LOGIN_LOCKOUT_SECONDS: int = 60
+    LOGIN_LOCKOUT_SECONDS: int = 300
 
 
 settings = Settings()

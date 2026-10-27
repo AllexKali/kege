@@ -28,12 +28,13 @@ async def login(
     user_key = username_key(form_data.username)
     ip_key = client_key(request)
 
-    # Блокировка перебора: проверяем до обращения к БД.
+    # Блокировка перебора: проверяем до обращения к БД, чтобы не давать
+    # подбирать пароль даже при заблокированном логине/IP.
     if settings.LOGIN_PROTECTION_ENABLED:
-        retry_after = login_throttle.retry_after(user_key)
-        ip_retry_after = ip_throttle.retry_after(ip_key)
-        if ip_retry_after > 0 and ip_retry_after > retry_after:
-            retry_after = ip_retry_after
+        retry_after = max(
+            login_throttle.retry_after(user_key),
+            ip_throttle.retry_after(ip_key),
+        )
         if retry_after > 0:
             log_event(
                 "login_locked",
