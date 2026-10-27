@@ -55,6 +55,12 @@ const columns: TableColumn<AssignmentResponse>[] = [
   { id: 'mode', header: 'Режим', enableSorting: true, accessorFn: row => modeLabel(row.mode) },
   { id: 'target', header: 'Кому', enableSorting: true, accessorFn: row => targetLabel(row) },
   {
+    id: 'created_at',
+    header: 'Дата назначения',
+    enableSorting: true,
+    accessorFn: row => parseUtc(row.created_at)?.getTime() ?? 0
+  },
+  {
     id: 'window',
     header: 'Доступен с / время окончания',
     enableSorting: true,
@@ -461,6 +467,10 @@ function openAssignment(assignment: AssignmentResponse) {
               color="neutral"
               variant="subtle"
             />
+          </template>
+
+          <template #created_at-cell="{ row }">
+            <span class="text-sm text-toned">{{ formatDateTime(row.original.created_at) }}</span>
           </template>
 
           <template #window-cell="{ row }">
