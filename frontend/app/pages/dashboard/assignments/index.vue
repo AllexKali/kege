@@ -27,8 +27,8 @@ const search = ref('')
 // Фильтры учителя по цели назначения и режиму.
 const groupFilter = ref('all')
 const modeFilter = ref('all')
-// Вкладки ученика: активные / завершённые / недоступные / все.
-type StudentTab = 'active' | 'finished' | 'unavailable' | 'all'
+// Вкладки ученика: активные / пройденные / все.
+type StudentTab = 'active' | 'passed' | 'all'
 const studentTab = ref<StudentTab>('active')
 const studentSortDescending = ref(false)
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
@@ -105,20 +105,15 @@ const teacherFiltered = computed(() => filtered.value.filter((item) => {
   return true
 }))
 
-// Ученик: вкладки, чтобы отделить доступное от завершённого и недоступного.
+// Пройденным считается назначение, по которому есть хотя бы одна завершённая попытка.
 function studentBucket(assignment: AssignmentResponse): Exclude<StudentTab, 'all'> {
-  const status = statusOf(assignment)
-  if (status.label === 'Время истекло') {
-    return 'unavailable'
-  }
-  if (status.label === 'Попытки исчерпаны') {
-    return 'finished'
-  }
-  return 'active'
+  return attempts.value.some(item => item.assignment_id === assignment.id && item.is_finished)
+    ? 'passed'
+    : 'active'
 }
 
 const studentCounts = computed(() => {
-  const counts = { active: 0, finished: 0, unavailable: 0, all: filtered.value.length }
+  const counts = { active: 0, passed: 0, all: filtered.value.length }
   for (const assignment of filtered.value) {
     counts[studentBucket(assignment)] += 1
   }
@@ -127,8 +122,7 @@ const studentCounts = computed(() => {
 
 const studentTabs = computed(() => [
   { label: 'Активные', value: 'active', badge: studentCounts.value.active },
-  { label: 'Завершённые', value: 'finished', badge: studentCounts.value.finished },
-  { label: 'Недоступные', value: 'unavailable', badge: studentCounts.value.unavailable },
+  { label: 'Пройденные', value: 'passed', badge: studentCounts.value.passed },
   { label: 'Все', value: 'all', badge: studentCounts.value.all }
 ])
 
