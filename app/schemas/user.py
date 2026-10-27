@@ -93,6 +93,7 @@ class CreatedUserResponse(BaseModel):
 
 
 class UserUpdate(BaseModel):
+    username: Optional[str] = Field(None, min_length=3, max_length=100, description="Новый логин")
     role: Optional[str] = Field(None, description="Новая роль: student / teacher / admin")
     is_active: Optional[bool] = Field(None, description="Активировать или заблокировать аккаунт")
     password: Optional[str] = Field(None, min_length=6, max_length=100, description="Новый пароль (сброс)")
@@ -115,17 +116,6 @@ class StudentCredentials(BaseModel):
 class StudentCredentialsList(BaseModel):
     total: int
     items: list[StudentCredentials]
-
-
-class UserUpdate(BaseModel):
-    role: Optional[str] = Field(None, description="Новая роль: student / teacher / admin")
-    is_active: Optional[bool] = Field(None, description="Активировать или заблокировать аккаунт")
-    password: Optional[str] = Field(None, min_length=6, max_length=100, description="Новый пароль (сброс)")
-
-
-class ChangePassword(BaseModel):
-    old_password: str = Field(..., description="Текущий пароль")
-    new_password: str = Field(..., min_length=6, max_length=100, description="Новый пароль")
 
 
 # Схема для логина (форма отправки данных)

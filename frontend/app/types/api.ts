@@ -1064,6 +1064,7 @@ export interface BulkCreateResponse {
 }
 
 export interface UserUpdate {
+  username?: string
   role?: RoleName
   is_active?: boolean
   password?: string

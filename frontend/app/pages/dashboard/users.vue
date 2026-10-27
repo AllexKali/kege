@@ -28,6 +28,7 @@ const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'username', desc: fa
 const createOpen = ref(false)
 const roleOpen = ref(false)
 const passwordOpen = ref(false)
+const usernameOpen = ref(false)
 const resultOpen = ref(false)
 const blockOpen = ref(false)
 const deleteOpen = ref(false)
@@ -144,6 +145,11 @@ function openSubjects(user: UserResponse) {
   subjectsOpen.value = true
 }
 
+function openUsername(user: UserResponse) {
+  selected.value = user
+  usernameOpen.value = true
+}
+
 function askBlock(user: UserResponse) {
   selected.value = user
   blockOpen.value = true
@@ -164,6 +170,11 @@ function menuItems(user: UserResponse): DropdownMenuItem[][] {
             onSelect: () => openSubjects(user)
           }]
         : []),
+      {
+        label: 'Изменить логин',
+        icon: 'i-lucide-pencil',
+        onSelect: () => openUsername(user)
+      },
       {
         label: 'Сменить роль',
         icon: 'i-lucide-shield',
@@ -452,6 +463,12 @@ async function confirmDelete() {
 
     <TeacherSubjectsModal
       v-model:open="subjectsOpen"
+      :user="selected"
+      @saved="loadUsers(true)"
+    />
+
+    <UserUsernameModal
+      v-model:open="usernameOpen"
       :user="selected"
       @saved="loadUsers(true)"
     />

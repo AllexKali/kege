@@ -403,7 +403,7 @@ async def update_user(
     current_user: User = Depends(require_role("teacher")),
 ):
     """
-    Редактирование пользователя: смена роли, активация/блокировка, сброс пароля.
+    Редактирование пользователя: смена логина, роли, активация/блокировка, сброс пароля.
 
     Права:
     - учитель может управлять только учениками и не может выдать роль teacher/admin;
@@ -425,6 +425,20 @@ async def update_user(
     # Учитель не имеет доступа к учителям и администраторам
     if not admin and _is_staff(target):
         raise HTTPException(status_code=403, detail="Учитель может управлять только учениками")
+
+    # Смена логина (только администратор)
+    if data.username is not None and data.username.strip() != target.username:
+        if not admin:
+            raise HTTPException(status_code=403, detail="Только администратор может изменять логин")
+        new_username = data.username.strip()
+        if not new_username:
+            raise HTTPException(status_code=400, detail="Логин не может быть пустым")
+        exists = await session.execute(
+            select(User).where(User.username == new_username, User.id != target.id)
+        )
+        if exists.scalar_one_or_none():
+            raise HTTPException(status_code=400, detail="Пользователь с таким именем уже существует")
+        target.username = new_username
 
     # Только супер-админ может назначать роли teacher/admin
     if data.role is not None:
