@@ -477,6 +477,42 @@ async def start_test_attempt(
         await session.commit()
         await session.refresh(attempt)
 
+        if (assignment.mode or "exam") == "trainer":
+            last_attempt = (
+                await session.execute(
+                    select(TestAttempt)
+                    .where(
+                        TestAttempt.assignment_id == assignment.id,
+                        TestAttempt.student_id == current_user.id,
+                        TestAttempt.id != attempt.id,
+                    )
+                    .order_by(TestAttempt.started_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if last_attempt is not None:
+                prev_answers = (
+                    await session.execute(
+                        select(StudentAnswer).where(StudentAnswer.attempt_id == last_attempt.id)
+                    )
+                ).scalars().all()
+                for prev in prev_answers:
+                    session.add(
+                        StudentAnswer(
+                            attempt_id=attempt.id,
+                            task_id=prev.task_id,
+                            user_answer=(prev.user_answer or "")[:255],
+                            is_correct=False,
+                            status="incorrect",
+                            points=0.0,
+                            payload=prev.payload,
+                            answered_at=prev.answered_at,
+                        )
+                    )
+                if prev_answers:
+                    await session.commit()
+                    await session.refresh(attempt)
+
     # 9. Ранее сохранённые ответы — чтобы ученик продолжил с того же места
     answer_rows = (
         await session.execute(
