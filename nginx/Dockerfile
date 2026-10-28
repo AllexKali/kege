@@ -15,4 +15,6 @@ FROM nginx:1.27
 # \r\n, из-за чего `set -e` внутри контейнера падает с "illegal option -".
 COPY docker-entrypoint.d/10-self-signed-cert.sh /docker-entrypoint.d/10-self-signed-cert.sh
 RUN sed -i 's/\r$//' /docker-entrypoint.d/10-self-signed-cert.sh \
-    && chmod +x /docker-entrypoint.d/10-self-signed-cert.sh
+    && chmod +x /docker-entrypoint.d/10-self-signed-cert.sh \
+    && mkdir -p /var/cache/nginx/kege \
+    && chown nginx:nginx /var/cache/nginx/kege

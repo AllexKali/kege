@@ -238,12 +238,39 @@ Grafana + Alloy) на 2 ГБ RAM живёт плохо: при сборке фр
   Сначала стабильный HTTP/2, потом — по результатам тестов.
 - Если IPv6 у хостера нестабилен — оставьте только `A`-запись.
 
-### 3.4. CDN
+### 3.4. Кэширование фронтенда и CDN
 
-При правильном российском хостинге CDN не обязателен: статика уже отдаётся
-с `immutable`-кэшем и сжатием. Если аудитория разбросана по стране — используйте
-**Yandex Cloud CDN** или **Selectel CDN** для `/_nuxt/*`. Cloudflare как
-прокси для РФ — источник `ERR_CONNECTION_RESET`, лучше не использовать.
+Статика Nuxt/Vite хэшируется по содержимому: при изменении кода меняется имя
+файла (`entry.<hash>.css`, `<hash>.js`), поэтому её можно кэшировать навсегда.
+HTML-оболочка и `/_nuxt/builds/latest.json` намеренно отдаются с `no-cache`:
+после пересборки браузер получает новый HTML, а тот ссылается на новые хэши.
+
+Кэш настроен на двух уровнях:
+
+- браузер: `/_nuxt/*` и `/_fonts/*` — `public, max-age=31536000, immutable`;
+- nginx: дисковый `proxy_cache` для `/_nuxt/`, `/_fonts/`, `/tinymce/`,
+  `/katex/` и favicon. Ключ кэша включает `Accept-Encoding`, потому что Nitro
+  отдаёт заранее сжатые `.br`/`.gz` и разные варианты нельзя смешивать.
+
+Проверка после деплоя:
+
+```bash
+# entry-хэш берём из живого HTML, чтобы команда не устаревала после деплоя
+entry="$(curl -s https://platformtutor.ru/ | grep -o '/_nuxt/[^"]*\.js' | head -n1)"
+# кэш браузера (для хэшированных ассетов)
+curl -sI "https://platformtutor.ru$entry" | grep -i cache-control
+# серверный кэш: первый запрос MISS, повторный HIT
+curl -sI "https://platformtutor.ru$entry" | grep -i x-cache-status
+curl -sI "https://platformtutor.ru$entry" | grep -i x-cache-status
+# HTML и latest.json не должны кэшироваться
+curl -sI https://platformtutor.ru/ | grep -i cache-control
+curl -sI https://platformtutor.ru/_nuxt/builds/latest.json | grep -i cache-control
+```
+
+CDN при правильном российском хостинге не обязателен. Если аудитория
+разбросана по стране — используйте **Yandex Cloud CDN** или **Selectel CDN**
+для `/_nuxt/*`. Cloudflare как прокси для РФ — источник
+`ERR_CONNECTION_RESET`, лучше не использовать.
 
 ---
 

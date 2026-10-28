@@ -95,5 +95,37 @@ jobs:
           # без разрыва текущих соединений.
           docker compose -f docker-compose.prod.yml exec -T nginx nginx -s reload
 
+      - name: Проверить, что nginx отдаёт новый билд фронтенда
+        run: |
+          set -a; [ -f .env ] && . ./.env; set +a
+          base="https://localhost:${HTTPS_PORT:-443}"
+
+          # buildId собирается внутри контейнера и меняется при каждой сборке.
+          # Если nginx отдаёт другой id — значит, живой HTML/статика остались
+          # от предыдущего деплоя.
+          built_id="$(docker compose -f docker-compose.prod.yml exec -T frontend \
+            node -p "require('./.output/public/_nuxt/builds/latest.json').id" | tr -d '\r')"
+          live_id="$(curl -kfsS "$base/_nuxt/builds/latest.json" \
+            | sed -n 's/.*"id":"\([^"]*\)".*/\1/p' | tr -d '\r')"
+          if [ -z "$built_id" ] || [ "$built_id" != "$live_id" ]; then
+            echo "::error::nginx отдаёт старый фронтенд: built=$built_id live=$live_id"
+            exit 1
+          fi
+
+          entry="$(curl -kfsS "$base/" | grep -o '/_nuxt/[^" ]*\.js' | head -n1)"
+          if [ -z "$entry" ]; then
+            echo "::error::В HTML не найден entry-скрипт фронтенда."
+            exit 1
+          fi
+          if ! curl -kfsSI "$base$entry" | grep -qi '^cache-control:.*immutable'; then
+            echo "::error::У entry-скрипта нет immutable Cache-Control: $entry"
+            exit 1
+          fi
+          if ! curl -kfsSI "$base/_nuxt/builds/latest.json" | grep -qi '^cache-control:.*no-cache'; then
+            echo "::error::latest.json должен отдаваться с Cache-Control: no-cache."
+            exit 1
+          fi
+          echo "Frontend build: $built_id, entry: $entry"
+
       - name: Очистка неиспользуемых образов
         run: docker image prune -f
