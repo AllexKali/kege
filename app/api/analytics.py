@@ -56,6 +56,8 @@ async def _load_tasks_meta(
             "order": order,
             "number": task.number,
             "max_points": task_max_points_for(task.number, task.key, task.max_score),
+            # Ключ нужен матрице аналитики для подсказки при наведении на квадратик.
+            "correct_answer": task.key,
         }
         for task, order in task_rows
     ]

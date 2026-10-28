@@ -59,6 +59,8 @@ async def test_assignment_analytics(client, student_headers, teacher_headers, en
     assert body["variant_title"]
     assert [t["order"] for t in body["tasks"]] == [1, 2]
     assert all(t["max_points"] == 1 for t in body["tasks"])
+    # Ключи нужны для подсказки «правильный ответ» у квадратиков матрицы.
+    assert [t["correct_answer"] for t in body["tasks"]] == ["42", "ABC"]
 
     sub = body["submissions"][0]
     assert sub["username"] == "student"

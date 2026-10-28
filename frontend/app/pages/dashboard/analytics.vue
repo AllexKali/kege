@@ -689,7 +689,9 @@ function statusColor(status: AnswerStatus | undefined): string {
 }
 
 function statusTitle(order: number, submission: AnalyticsSubmission): string {
-  const savedAnswer = submission.answers?.[String(order)]
+  const savedAnswer = submission.answers?.[String(order)]?.trim()
+  const task = analytics.value?.tasks.find(item => item.order === order)
+  const correctAnswer = task?.correct_answer?.trim()
   const status = submission.statuses[String(order)]
   const label = status === 'correct'
     ? 'Верно'
@@ -701,14 +703,19 @@ function statusTitle(order: number, submission: AnalyticsSubmission): string {
           ? 'На проверке'
           : 'Нет оценки'
   const points = submission.points?.[String(order)]
-  const maxPoints = analytics.value?.tasks.find(task => task.order === order)?.max_points
+  const maxPoints = task?.max_points
   const score = points != null && maxPoints != null ? ` · ${points}/${maxPoints} б.` : ''
-  if (!submission.is_finished && submission.mode === 'exam') {
-    return savedAnswer
-      ? `Задание ${order}: ${label}${score} · Ответ: ${savedAnswer}`
-      : `Задание ${order}: ответ ещё не сохранён`
-  }
-  return `Задание ${order}: ${label}${score}${savedAnswer ? ` · Ответ: ${savedAnswer}` : ''}`
+  const answerPart = savedAnswer
+    ? `Ответ ученика: ${savedAnswer}`
+    : (!submission.is_finished && submission.mode === 'exam'
+        ? 'Ответ ещё не сохранён'
+        : 'Ответ ученика: —')
+  const correctPart = correctAnswer ? `Правильный ответ: ${correctAnswer}` : ''
+  return [
+    `Задание ${order}: ${label}${score}`,
+    answerPart,
+    correctPart
+  ].filter(Boolean).join(' · ')
 }
 
 function statusLabel(status: AnswerStatus | undefined): string {
@@ -1663,7 +1670,7 @@ onMounted(() => {
                   >
                     <div class="flex min-w-12 flex-col items-center gap-1">
                       <span
-                        class="block h-5 w-5 rounded-xs"
+                        class="block h-5 w-5 cursor-help rounded-xs"
                         role="img"
                         :class="statusColor(submission.statuses[String(task.order)])"
                         :title="statusTitle(task.order, submission)"

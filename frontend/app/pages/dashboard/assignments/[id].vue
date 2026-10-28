@@ -367,6 +367,16 @@ function answerOf(taskId: string): string {
   return answers.value[taskId] ?? ''
 }
 
+/** Ответ для таблицы подтверждения: текст или предпросмотр структуры Части 2. */
+function answerPreview(taskId: string): string {
+  const text = answerOf(taskId).trim()
+  if (text) {
+    return text
+  }
+  const payload = payloads.value[taskId]
+  return isExtendedAnswerEmpty(payload) ? '' : extendedAnswerPreview(payload)
+}
+
 /**
  * Все поля варианта для завершения попытки: текст + структура Части 2.
  *
@@ -726,6 +736,15 @@ async function finishExpiredModal() {
               >
                 Баллов: <span class="font-semibold text-highlighted">{{ attemptScore }}</span>
               </span>
+              <UButton
+                :label="isTrainer ? 'Завершить тренировку' : 'Завершить попытку'"
+                :icon="isTrainer ? 'i-lucide-flag' : 'i-lucide-send'"
+                color="primary"
+                size="sm"
+                :loading="submitting"
+                :disabled="submitting"
+                @click="confirmSubmitOpen = true"
+              />
             </div>
           </div>
         </template>
@@ -925,35 +944,28 @@ async function finishExpiredModal() {
           />
         </div>
 
-        <template #footer>
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex gap-2">
-              <UButton
-                icon="i-lucide-chevron-left"
-                color="neutral"
-                variant="ghost"
-                :disabled="activeIndex === 0"
-                aria-label="Предыдущее задание"
-                @click="step(-1)"
-              />
-              <UButton
-                icon="i-lucide-chevron-right"
-                color="neutral"
-                variant="ghost"
-                :disabled="activeIndex >= palette.length - 1"
-                aria-label="Следующее задание"
-                @click="step(1)"
-              />
-            </div>
-            <UButton
-              :label="isTrainer ? 'Завершить тренировку' : 'Завершить попытку'"
-              :icon="isTrainer ? 'i-lucide-flag' : 'i-lucide-send'"
-              color="primary"
-              :loading="submitting"
-              @click="confirmSubmitOpen = true"
-            />
-          </div>
-        </template>
+        <!-- Навигация под ответами, чтобы не путать её с завершением попытки. -->
+        <div class="mt-6 flex items-center justify-between gap-3 border-t border-default pt-4">
+          <UButton
+            label="Назад"
+            icon="i-lucide-chevron-left"
+            color="neutral"
+            variant="ghost"
+            :disabled="activeIndex === 0"
+            @click="step(-1)"
+          />
+          <span class="text-xs text-muted">
+            {{ activeIndex + 1 }} из {{ palette.length }}
+          </span>
+          <UButton
+            label="Вперёд"
+            trailing-icon="i-lucide-chevron-right"
+            color="neutral"
+            variant="ghost"
+            :disabled="activeIndex >= palette.length - 1"
+            @click="step(1)"
+          />
+        </div>
       </UCard>
 
       <!-- Итоги -->
@@ -1290,17 +1302,80 @@ async function finishExpiredModal() {
       </template>
     </template>
 
-    <ConfirmModal
+    <UModal
       v-model:open="confirmSubmitOpen"
       :title="isTrainer ? 'Завершить тренировку?' : 'Завершить попытку?'"
       :description="isTrainer
         ? 'За тренировку будет выставлен итоговый балл. После завершения изменить ответы нельзя.'
-        : 'После отправки изменить ответы нельзя. Пустые задания не принесут баллов.'"
-      :confirm-label="isTrainer ? 'Завершить' : 'Завершить попытку'"
-      confirm-color="primary"
-      :loading="submitting"
-      @confirm="submit"
-    />
+        : 'Проверьте ответы перед отправкой. После завершения изменить их нельзя.'"
+      :ui="{ content: isStudent ? 'sm:max-w-2xl' : 'sm:max-w-lg' }"
+    >
+      <template #body>
+        <div
+          v-if="isStudent"
+          class="space-y-3"
+        >
+          <p class="text-sm text-toned">
+            Отвечено: <span class="font-medium text-highlighted">{{ answeredCount }}</span>
+            из {{ tasks.length }}.
+            <template v-if="answeredCount < tasks.length">
+              Без ответа:
+              <span class="font-medium text-warning">{{ tasks.length - answeredCount }}</span>.
+            </template>
+          </p>
+          <div class="max-h-[55vh] overflow-y-auto rounded-lg border border-default">
+            <table class="w-full text-sm">
+              <thead class="sticky top-0 z-10 bg-default">
+                <tr class="border-b border-default text-left text-xs uppercase tracking-wide text-muted">
+                  <th class="w-28 px-3 py-2 font-medium">
+                    № задания
+                  </th>
+                  <th class="px-3 py-2 font-medium">
+                    Ответ
+                  </th>
+                </tr>
+              </thead>
+              <tbody class="divide-y divide-default">
+                <tr
+                  v-for="task in tasks"
+                  :key="task.task_id"
+                >
+                  <td class="px-3 py-2 align-top font-mono text-toned">
+                    {{ task.order }}
+                  </td>
+                  <td class="px-3 py-2 align-top whitespace-pre-line break-words text-highlighted">
+                    {{ formatAnswerLines(answerPreview(task.task_id)) || '—' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+        <p
+          v-else
+          class="text-sm text-toned"
+        >
+          После завершения ответы и итоговый балл сохранятся в истории.
+        </p>
+      </template>
+      <template #footer>
+        <div class="flex w-full flex-wrap items-center justify-end gap-2">
+          <UButton
+            label="Вернуться к ответам"
+            color="neutral"
+            variant="ghost"
+            @click="confirmSubmitOpen = false"
+          />
+          <UButton
+            :label="isTrainer ? 'Завершить' : 'Завершить попытку'"
+            color="primary"
+            :loading="submitting"
+            :disabled="submitting"
+            @click="submit"
+          />
+        </div>
+      </template>
+    </UModal>
 
     <!-- Время на вариант истекло: ответы отправляются сразу при открытии окна. -->
     <UModal

@@ -769,6 +769,8 @@ export interface AnalyticsTaskMeta {
   order: number
   number: number
   max_points: number
+  /** Ключ задания для подсказки в матрице аналитики. */
+  correct_answer: string
 }
 
 export interface AnalyticsSubmission {
