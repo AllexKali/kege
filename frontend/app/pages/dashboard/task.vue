@@ -27,7 +27,11 @@ const editingTaskId = computed(() => {
   return typeof value === 'string' && value ? value : null
 })
 const isEdit = computed(() => editingTaskId.value !== null)
-const isFreeResponse = computed(() => route.query.free === '1' || task.value?.is_free_response === true)
+const isFreeResponse = computed(() => route.query.free === '1' || isFreeResponseTask(task.value))
+
+function isFreeResponseTask(value: TaskPreview | KnowledgeTask | null): boolean {
+  return !!value && 'is_free_response' in value && value.is_free_response
+}
 
 /** Предзаполнение при быстром создании из состава группы. */
 const initialExamNumber = computed(() => {

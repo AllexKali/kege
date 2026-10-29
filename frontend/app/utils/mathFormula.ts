@@ -6,7 +6,7 @@ import katex from 'katex'
  * вывод (`renderTaskHtml` в `utils/sanitize.ts`), поэтому в БД и в API
  * ничего не меняется, а старые задания продолжают отображаться.
  *
- * В редакторе TinyMCE формулу удобнее видеть отрендеренной. Для этого
+ * В редакторе формулу удобнее видеть отрендеренной. Для этого
  * делимитеры временно превращаются в нередактируемый `<span>` с готовой
  * KaTeX-разметкой (`renderFormulasForEditor`), а перед сохранением
  * превращаются обратно в текст (`restoreFormulasFromEditor`). В хранимый
@@ -34,13 +34,13 @@ function katexToHtml(latex: string, display: boolean): string {
     throwOnError: false,
     strict: 'ignore',
     trust: false,
-    // MathML не нужен: TinyMCE вырезает теги `<math>` из содержимого.
+    // Для отображения достаточно HTML-части KaTeX.
     output: 'html'
   })
 }
 
 /**
- * Создаёт нередактируемый элемент формулы для тела TinyMCE.
+ * Создаёт нередактируемый элемент формулы для редактора.
  * `data-latex` хранит исходный LaTeX — по нему формула открывается
  * в диалоге редактирования и восстанавливается при сохранении.
  */
@@ -76,7 +76,7 @@ export function containsLatex(html: string | null | undefined): boolean {
 }
 
 /**
- * Подготавливает HTML для TinyMCE: превращает `\( … \)` / `\[ … \]`
+ * Подготавливает HTML редактора: превращает `\( … \)` / `\[ … \]`
  * в отрендеренные нередактируемые формулы.
  */
 export function renderFormulasForEditor(html: string | null | undefined): string {

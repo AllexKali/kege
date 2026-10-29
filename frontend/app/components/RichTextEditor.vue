@@ -10,9 +10,15 @@
  */
 import type { EditorToolbarItem } from '@nuxt/ui'
 import type { Editor } from '@tiptap/vue-3'
-import { computed, ref, shallowRef } from 'vue'
+import type { EditorView } from '@tiptap/pm/view'
+import { computed, nextTick, ref, shallowRef, watch } from 'vue'
+import { Node } from '@tiptap/core'
+import { TableKit } from '@tiptap/extension-table'
+import katex from 'katex'
 
 import { richTextCharCount } from '~/utils/richText'
+import { mediaAbsoluteUrl, resolveMediaInElement, restoreMediaSrc } from '~/composables/useResolvedHtml'
+import { restoreFormulasFromEditor, renderFormulasForEditor } from '~/utils/mathFormula'
 
 const props = withDefaults(defineProps<{
   modelValue?: string
@@ -23,13 +29,15 @@ const props = withDefaults(defineProps<{
   ariaLabel?: string
   /** Компактная панель (без заголовков, ссылок и кода) — для ответов. */
   compact?: boolean
+  variantId?: number | null
 }>(), {
   modelValue: '',
   placeholder: undefined,
   disabled: false,
   maxLength: undefined,
   ariaLabel: undefined,
-  compact: false
+  compact: false,
+  variantId: null
 })
 
 const emit = defineEmits<{
@@ -119,6 +127,118 @@ const chars = ref(richTextCharCount(props.modelValue))
  * внешней области шаблона, где нет scope слота `v-slot="{ editor }"`.
  */
 const editorRef = shallowRef<{ editor?: unknown } | null>(null)
+const editorRoot = ref<HTMLDivElement | null>(null)
+const mathOpen = ref(false)
+const mathLatex = ref('')
+const mathDisplay = ref(false)
+const editingFormula = ref(false)
+const imageInput = ref<HTMLInputElement | null>(null)
+const constructorApi = useConstructorApi()
+const toast = useToast()
+const editorHtml = computed(() => renderFormulasForEditor(props.modelValue))
+
+watch(() => props.modelValue, async () => {
+  await nextTick()
+  if (editorRoot.value) await resolveMediaInElement(editorRoot.value)
+}, { immediate: true })
+
+const MathFormula = Node.create({
+  name: 'mathFormula',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+  addAttributes() {
+    return {
+      latex: { default: '', parseHTML: (element: HTMLElement) => element.dataset.latex ?? '' },
+      display: { default: false, parseHTML: (element: HTMLElement) => element.dataset.display === 'block' }
+    }
+  },
+  parseHTML() {
+    return [{ tag: 'span.math-formula[data-latex]' }]
+  },
+  renderHTML({ node }) {
+    return ['span', {
+      class: 'math-formula',
+      'data-latex': node.attrs.latex,
+      'data-display': node.attrs.display ? 'block' : 'inline',
+      contenteditable: 'false'
+    }, String(node.attrs.latex ?? '')]
+  },
+  addNodeView() {
+    return ({ node }) => {
+      const dom = document.createElement('span')
+      dom.className = 'math-formula'
+      dom.dataset.latex = node.attrs.latex
+      dom.dataset.display = node.attrs.display ? 'block' : 'inline'
+      dom.contentEditable = 'false'
+      dom.style.display = node.attrs.display ? 'block' : 'inline-block'
+      dom.innerHTML = katex.renderToString(String(node.attrs.latex ?? ''), {
+        displayMode: Boolean(node.attrs.display), throwOnError: false, strict: 'ignore', output: 'html'
+      })
+      return { dom }
+    }
+  }
+})
+
+const editorExtensions = [MathFormula, TableKit.configure({ table: { resizable: true } })]
+
+function editorInstance(): Editor | undefined {
+  return editorRef.value?.editor as Editor | undefined
+}
+
+function openFormulaDialog(): void {
+  const editor = editorInstance()
+  editingFormula.value = editor?.isActive('mathFormula') ?? false
+  const attrs = editingFormula.value ? editor?.getAttributes('mathFormula') : undefined
+  mathLatex.value = String(attrs?.latex ?? '')
+  mathDisplay.value = Boolean(attrs?.display)
+  mathOpen.value = true
+}
+
+function saveFormula(value: { latex: string, display: boolean }): void {
+  const editor = editorInstance()
+  if (!editor) return
+  if (editingFormula.value && editor.isActive('mathFormula')) {
+    editor.chain().focus().deleteSelection().insertContent({ type: 'mathFormula', attrs: value }).run()
+  } else {
+    editor.chain().focus().insertContent({ type: 'mathFormula', attrs: value }).run()
+  }
+  mathOpen.value = false
+}
+
+async function uploadImage(file: File): Promise<void> {
+  if (!file.type.startsWith('image/')) return
+  try {
+    const asset = await constructorApi.uploadMedia(file, props.variantId ?? undefined)
+    editorInstance()?.chain().focus().setImage({ src: mediaAbsoluteUrl(asset.id), alt: asset.filename }).run()
+  } catch (error) {
+    toast.add({ title: 'Не удалось вставить изображение', description: error instanceof Error ? error.message : undefined, color: 'error' })
+  }
+}
+
+function handlePaste(_view: EditorView, event: ClipboardEvent): boolean {
+  const images = Array.from(event.clipboardData?.items ?? [])
+    .filter(item => item.type.startsWith('image/'))
+    .map(item => item.getAsFile())
+    .filter((file): file is File => file !== null)
+  if (!images.length) return false
+  event.preventDefault()
+  void images.reduce((pending, file) => pending.then(() => uploadImage(file)), Promise.resolve())
+  return true
+}
+
+function onImagePicked(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  void files.reduce((pending, file) => pending.then(() => uploadImage(file)), Promise.resolve())
+}
+
+function removeFormula(): void {
+  editorInstance()?.chain().focus().deleteSelection().run()
+  mathOpen.value = false
+}
 
 /**
  * Длина текста документа: текстовые символы и переносы строк (`hardBreak`).
@@ -174,22 +294,25 @@ function onInput(value: string): void {
       return
     }
   }
-  emit('update:modelValue', value)
+  emit('update:modelValue', restoreMediaSrc(restoreFormulasFromEditor(value)))
 }
 </script>
 
 <template>
   <div
+    ref="editorRoot"
     class="w-full overflow-hidden rounded-md border border-default"
     :aria-label="ariaLabel"
   >
     <UEditor
       ref="editorRef"
       v-slot="{ editor }"
-      :model-value="modelValue"
+      :model-value="editorHtml"
       content-type="html"
       :placeholder="placeholder"
       :editable="!disabled"
+      :extensions="editorExtensions"
+      :editor-props="{ handlePaste }"
       :ui="{ content: 'min-h-24' }"
       class="w-full"
       @update:model-value="onInput($event)"
@@ -200,6 +323,14 @@ function onInput(value: string): void {
           :items="toolbarItems"
           class="min-w-0 flex-1 overflow-x-auto"
         />
+        <UButton icon="i-lucide-square-function" color="neutral" variant="ghost" size="xs" aria-label="Вставить формулу" @click="openFormulaDialog" />
+        <UButton icon="i-lucide-table" color="neutral" variant="ghost" size="xs" aria-label="Вставить таблицу" @click="editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()" />
+        <UButton icon="i-lucide-image" color="neutral" variant="ghost" size="xs" aria-label="Вставить изображение" @click="imageInput?.click()" />
+        <template v-if="editor.isActive('table')">
+          <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" aria-label="Добавить строку" @click="editor.chain().focus().addRowAfter().run()" />
+          <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" aria-label="Добавить столбец" @click="editor.chain().focus().addColumnAfter().run()" />
+          <UButton icon="i-lucide-trash" color="error" variant="ghost" size="xs" aria-label="Удалить таблицу" @click="editor.chain().focus().deleteTable().run()" />
+        </template>
         <span
           v-if="maxLength"
           class="shrink-0 font-mono text-xs tabular-nums"
@@ -207,5 +338,40 @@ function onInput(value: string): void {
         >{{ chars }}/{{ maxLength }}</span>
       </div>
     </UEditor>
+    <input ref="imageInput" class="hidden" type="file" accept="image/*" multiple @change="onImagePicked">
+    <LazyMathFormulaDialog
+      v-if="mathOpen"
+      :latex="mathLatex"
+      :display="mathDisplay"
+      :editing="editingFormula"
+      @submit="saveFormula"
+      @remove="removeFormula"
+      @cancel="mathOpen = false"
+    />
   </div>
 </template>
+
+<style scoped>
+:deep([contenteditable='true'] table) {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+:deep([contenteditable='true'] th),
+:deep([contenteditable='true'] td) {
+  min-width: 3rem;
+  border: 1px solid var(--ui-border);
+  padding: 0.375rem 0.5rem;
+  vertical-align: top;
+}
+
+:deep([contenteditable='true'] th) {
+  background: var(--ui-bg-elevated);
+  font-weight: 600;
+}
+
+:deep(.math-formula) {
+  cursor: pointer;
+}
+</style>

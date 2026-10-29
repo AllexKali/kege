@@ -204,7 +204,7 @@ function submit() {
       name="text"
       required
     >
-      <TinyRichEditor
+      <RichTextEditor
         v-model="draft.text"
         placeholder="Условие задания…"
       />
@@ -285,7 +285,7 @@ function submit() {
     </UFormField>
 
     <UFormField label="Решение">
-      <TinyRichEditor
+      <RichTextEditor
         v-model="draft.solve_text"
         placeholder="Авторское решение…"
         class="w-full"

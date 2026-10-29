@@ -7,7 +7,7 @@
  * В текст задания формула попадает как `\( … \)` / `\[ … \]` — см.
  * `utils/mathFormula.ts`.
  *
- * Компонент грузится лениво (`LazyMathFormulaDialog` в `TinyRichEditor`),
+ * Компонент грузится лениво (`LazyMathFormulaDialog` в `RichTextEditor`),
  * поэтому ~800 КБ MathLive не попадают в основной бандл.
  */
 import 'mathlive/static.css'

@@ -390,7 +390,7 @@ function goBack() {
             label="Общее условие"
             help="Текст источника, изображения, схемы и таблицы можно совмещать в одном условии"
           >
-            <TinyRichEditor
+            <RichTextEditor
               v-model="content"
               :disabled="!canEditGroup"
               placeholder="Текст источника, который видят ученики над заданиями группы…"
