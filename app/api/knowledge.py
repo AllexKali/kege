@@ -315,7 +315,6 @@ async def create_knowledge_task(
     key = payload.key or ""
     if payload.is_free_response:
         from app.schemas.answer_spec import validate_task_config
-        from app.services.numbering import next_task_kb_number
 
         errors = validate_task_config(
             answer_type=payload.answer_type,
