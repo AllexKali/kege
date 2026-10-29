@@ -20,8 +20,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  ci:
+    name: CI перед деплоем
+    uses: ./.github/workflows/ci.yml
+
   deploy:
     name: Сборка и запуск на сервере
+    needs: ci
+    if: needs.ci.result == 'success'
     # Метки задаются при регистрации runner'а (см. DEPLOY.md).
     # По умолчанию: self-hosted + kege.
     runs-on: [self-hosted, kege]
