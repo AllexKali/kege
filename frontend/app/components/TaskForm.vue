@@ -67,6 +67,9 @@ const errorMessage = ref('')
 
 // --- основные поля задания
 const examNumber = ref<number>(1)
+const freeTaskNumber = ref<number | null>(null)
+const freeTaskPart = ref(1)
+const freeTaskMaxScore = ref(1)
 const answerType = ref('text')
 const text = ref('')
 const key = ref('')
@@ -226,6 +229,9 @@ function textToList(value: string): string[] {
 
 function fillDefaults() {
   examNumber.value = props.initialExamNumber ?? props.profile?.tasks[0]?.exam_number ?? 1
+  freeTaskNumber.value = null
+  freeTaskPart.value = 1
+  freeTaskMaxScore.value = 1
   answerType.value = allowedTypes.value[0] ?? 'text'
   text.value = ''
   key.value = ''
@@ -252,6 +258,9 @@ function resetRubric() {
 
 function fillFromTask(task: TaskPreview | KnowledgeTask) {
   examNumber.value = task.exam_number ?? props.profile?.tasks[0]?.exam_number ?? 1
+  freeTaskNumber.value = task.exam_number ?? null
+  freeTaskPart.value = task.part ?? 1
+  freeTaskMaxScore.value = task.max_score ?? 1
   answerType.value = task.answer_type ?? allowedTypes.value[0] ?? 'text'
   text.value = task.text ?? ''
   key.value = task.key ?? ''
@@ -384,7 +393,9 @@ async function loadRubric(taskId: string) {
 }
 
 const rubricRequiredTotal = computed(
-  () => rubricTaskMaxScore.value ?? currentSpec.value?.max_score ?? null
+  () => props.freeResponse
+    ? freeTaskMaxScore.value
+    : rubricTaskMaxScore.value ?? currentSpec.value?.max_score ?? null
 )
 
 /** Заполненные критерии (без пустых строк-заготовок). */
@@ -545,11 +556,19 @@ const previewAnswerSpec = computed<Record<string, unknown> | null>(() => buildAn
  * её параметры преподаватель не задаёт (готовый пресет, см. `taskSpec.ts`).
  */
 function buildScoring(): Record<string, unknown> | null {
-  return defaultScoringConfig(answerType.value, currentSpec.value?.max_score ?? null)
+  return defaultScoringConfig(answerType.value, props.freeResponse ? freeTaskMaxScore.value : currentSpec.value?.max_score ?? null)
 }
 
 async function save() {
   errorMessage.value = ''
+  if (props.freeResponse && (!(Number(freeTaskMaxScore.value) > 0) || !Number.isFinite(Number(freeTaskMaxScore.value)))) {
+    errorMessage.value = 'Укажите максимальный балл больше нуля'
+    return
+  }
+  if (props.freeResponse && freeTaskNumber.value != null && (!Number.isInteger(Number(freeTaskNumber.value)) || Number(freeTaskNumber.value) < 1)) {
+    errorMessage.value = 'Номер задания должен быть целым числом больше нуля'
+    return
+  }
   const scoringConfig = buildScoring()
 
   if (answerType.value === 'extended') {
@@ -567,9 +586,9 @@ async function save() {
     if (props.task) {
       savedTaskId = props.task.task_id
       await api.updateTask(savedTaskId, {
-        exam_number: examNumber.value,
-        part: currentSpec.value?.part,
-        max_score: currentSpec.value?.max_score ?? undefined,
+        exam_number: props.freeResponse ? freeTaskNumber.value ?? undefined : examNumber.value,
+        part: props.freeResponse ? freeTaskPart.value : currentSpec.value?.part,
+        max_score: props.freeResponse ? freeTaskMaxScore.value : currentSpec.value?.max_score ?? undefined,
         answer_type: answerType.value,
         answer_spec: answerSpec,
         scoring_config: scoringConfig,
@@ -596,8 +615,10 @@ async function save() {
       // Режим базы знаний: задание сохраняется независимо от варианта.
       const created = await knowledgeApi.createTask({
         subject: props.subject,
-        exam_number: props.freeResponse ? undefined : examNumber.value,
+        exam_number: props.freeResponse ? freeTaskNumber.value ?? undefined : examNumber.value,
         is_free_response: props.freeResponse ?? false,
+        part: props.freeResponse ? freeTaskPart.value : undefined,
+        max_score: props.freeResponse ? freeTaskMaxScore.value : undefined,
         answer_type: answerType.value,
         answer_spec: answerSpec,
         scoring_config: scoringConfig,
@@ -665,10 +686,10 @@ async function save() {
           >
             <UInput
               v-if="freeResponse"
-              v-model.number="examNumber"
+              v-model.number="freeTaskNumber"
               type="number"
               min="1"
-              placeholder="Необязательно"
+              placeholder="Автоматически"
               class="w-full"
             />
             <USelect
@@ -693,8 +714,21 @@ async function save() {
           </UFormField>
         </div>
 
+        <div v-if="freeResponse" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          <UFormField label="Часть экзамена" name="part" required>
+            <USelect
+              v-model="freeTaskPart"
+              :items="[{ label: 'Часть 1 — автоматическая проверка', value: 1 }, { label: 'Часть 2 — проверка по критериям', value: 2 }]"
+              class="w-full"
+            />
+          </UFormField>
+          <UFormField label="Максимальный балл" name="max_score" required>
+            <UInput v-model.number="freeTaskMaxScore" type="number" min="0.1" step="0.1" class="w-full" />
+          </UFormField>
+        </div>
+
         <div
-          v-if="currentSpec"
+          v-if="currentSpec && !freeResponse"
           class="flex flex-wrap gap-2 text-xs text-muted"
         >
           <UBadge
