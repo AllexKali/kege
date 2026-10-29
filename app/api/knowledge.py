@@ -75,7 +75,8 @@ class KnowledgeTaskCreate(BaseModel):
     """Создание задания в базе знаний — без привязки к варианту."""
 
     subject: str = Field(..., description="Код предмета")
-    exam_number: int = Field(..., ge=1, description="Номер задания профиля")
+    exam_number: Optional[int] = Field(None, ge=1, description="Номер задания профиля")
+    is_free_response: bool = False
     part: Optional[int] = Field(None, ge=1, le=2)
     max_score: Optional[float] = Field(None, gt=0)
     answer_type: str = "text"
@@ -101,6 +102,7 @@ class KnowledgeTaskResponse(BaseModel):
     part: int = 1
     max_score: Optional[float] = None
     answer_type: str = "text"
+    is_free_response: bool = False
     text: str = ""
     key: str = ""
     comment: Optional[str] = None
@@ -186,6 +188,7 @@ async def _build_responses(
                 part=task.part,
                 max_score=task.max_score,
                 answer_type=task.answer_type,
+                is_free_response=task.is_free_response,
                 text=task.text or "",
                 key=task.key or "",
                 comment=task.comment,
@@ -309,29 +312,40 @@ async def create_knowledge_task(
         raise HTTPException(status_code=403, detail="Нет доступа к предмету")
     if payload.stimulus_id:
         await _ensure_stimulus_owned(session, current_user, payload.stimulus_id)
-    profile = _require_profile(payload.subject)
-
     key = payload.key or ""
-    part, max_score = _resolve_fields(
-        profile,
-        exam_number=payload.exam_number,
-        part=payload.part,
-        max_score=payload.max_score,
-        answer_type=payload.answer_type,
-        key=key,
-        answer_spec=payload.answer_spec,
-        scoring_config=payload.scoring_config,
-        kind="exam",
-    )
+    if payload.is_free_response:
+        from app.schemas.answer_spec import validate_task_config
+        from app.services.numbering import next_task_kb_number
 
+        errors = validate_task_config(
+            answer_type=payload.answer_type,
+            answer_spec=payload.answer_spec,
+            scoring_config=payload.scoring_config,
+            key=key,
+        )
+        if errors:
+            raise HTTPException(status_code=422, detail="; ".join(errors))
+        part, max_score = payload.part or 1, payload.max_score or 1.0
+    else:
+        profile = _require_profile(payload.subject)
+        if payload.exam_number is None:
+            raise HTTPException(status_code=422, detail="Укажите номер задания")
+        part, max_score = _resolve_fields(
+            profile, exam_number=payload.exam_number, part=payload.part,
+            max_score=payload.max_score, answer_type=payload.answer_type, key=key,
+            answer_spec=payload.answer_spec, scoring_config=payload.scoring_config, kind="exam",
+        )
+
+    kb_number = await next_task_kb_number(session, payload.subject)
     task = Task(
         external_task_id=None,
-        number=payload.exam_number,
+        number=payload.exam_number or kb_number,
         exam_number=payload.exam_number,
-        kb_number=await next_task_kb_number(session, payload.subject),
+        kb_number=kb_number,
         part=part,
         max_score=max_score,
         answer_type=payload.answer_type,
+        is_free_response=payload.is_free_response,
         text=payload.text,
         key=key,
         comment=payload.comment,

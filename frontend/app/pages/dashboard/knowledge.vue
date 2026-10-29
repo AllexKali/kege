@@ -212,6 +212,10 @@ function openCreate() {
   })
 }
 
+function openFreeCreate() {
+  router.push({ path: '/dashboard/task', query: { subject: subjectFilter.value, free: '1', returnTo: '/dashboard/knowledge' } })
+}
+
 function openEdit(task: KnowledgeTask) {
   router.push({
     path: '/dashboard/task',
@@ -371,6 +375,7 @@ function openGroupEdit(stimulusId: string) {
         :disabled="!subjectFilter"
         @click="openCreate"
       />
+      <UButton label="Свободное задание" icon="i-lucide-file-plus-2" color="neutral" variant="outline" @click="openFreeCreate" />
     </div>
 
     <UAlert
@@ -461,6 +466,7 @@ function openGroupEdit(stimulusId: string) {
           color="primary"
           @click="openCreate"
         />
+        <UButton label="Свободное задание" icon="i-lucide-file-plus-2" color="neutral" variant="outline" class="w-full justify-center" @click="openFreeCreate" />
       </div>
 
       <div

@@ -27,6 +27,7 @@ const editingTaskId = computed(() => {
   return typeof value === 'string' && value ? value : null
 })
 const isEdit = computed(() => editingTaskId.value !== null)
+const isFreeResponse = computed(() => route.query.free === '1' || task.value?.is_free_response === true)
 
 /** Предзаполнение при быстром создании из состава группы. */
 const initialExamNumber = computed(() => {
@@ -188,6 +189,7 @@ function onCancel() {
       :task="task"
       :initial-exam-number="initialExamNumber"
       :initial-stimulus-id="initialStimulusId"
+      :free-response="isFreeResponse"
       @saved="onSaved"
       @cancel="onCancel"
     />

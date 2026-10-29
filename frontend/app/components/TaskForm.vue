@@ -37,6 +37,7 @@ const props = defineProps<{
   initialExamNumber?: number | null
   /** Предзаполнить группу номеров (stimulus) при создании. */
   initialStimulusId?: string | null
+  freeResponse?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -161,7 +162,9 @@ const currentSpec = computed(
 )
 
 const allowedTypes = computed(
-  () => currentSpec.value?.answer_types ?? props.profile?.answer_types ?? []
+  () => props.freeResponse
+    ? ['text', 'table', 'matching', 'gap_table', 'sequence_order', 'multi_select', 'short_text', 'extended']
+    : currentSpec.value?.answer_types ?? props.profile?.answer_types ?? []
 )
 
 /**
@@ -593,7 +596,8 @@ async function save() {
       // Режим базы знаний: задание сохраняется независимо от варианта.
       const created = await knowledgeApi.createTask({
         subject: props.subject,
-        exam_number: examNumber.value,
+        exam_number: props.freeResponse ? undefined : examNumber.value,
+        is_free_response: props.freeResponse ?? false,
         answer_type: answerType.value,
         answer_spec: answerSpec,
         scoring_config: scoringConfig,
@@ -657,9 +661,11 @@ async function save() {
           <UFormField
             label="Номер задания"
             name="exam_number"
-            required
+            :required="!freeResponse"
           >
+            <UInput v-if="freeResponse" v-model.number="examNumber" type="number" min="1" placeholder="Необязательно" class="w-full" />
             <USelect
+              v-else
               v-model="examNumber"
               :items="(profile?.tasks ?? []).map(item => ({ label: `№${item.exam_number}`, value: item.exam_number }))"
               :disabled="isEdit"

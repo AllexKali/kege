@@ -239,6 +239,7 @@ class Task(Base):
     answer_type: Mapped[str] = mapped_column(
         String(32), default="text", server_default="text", nullable=False
     )
+    is_free_response: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     # Параметры ответа (JSONB): rows/options/key и т.п. — см. ТЗ, раздел 5.1.
     answer_spec: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
     # Конфигурация проверки (JSONB): {"strategy": "positional", "errors_to_score": {...}}.

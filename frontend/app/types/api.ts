@@ -285,6 +285,7 @@ export interface KnowledgeTask {
   part: number
   max_score: number | null
   answer_type: string
+  is_free_response: boolean
   text: string
   key: string
   comment: string | null
@@ -304,7 +305,8 @@ export interface KnowledgeTask {
 /** Создание задания в базе знаний (без варианта). */
 export interface KnowledgeTaskCreate {
   subject: string
-  exam_number: number
+  exam_number?: number | null
+  is_free_response?: boolean
   part?: number | null
   max_score?: number | null
   answer_type?: string

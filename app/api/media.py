@@ -19,7 +19,7 @@ from app.api.access import can_access_variant, has_subject, is_admin
 from app.api.deps import get_current_user, require_role
 from app.core.business_log import log_event
 from app.core.database import get_db
-from app.models.models import MediaAsset, TestTemplate, User
+from app.models.models import MediaAsset, Task, TestAttempt, TestTemplate, TestTemplateTask, User
 from app.services.media_service import (
     MediaValidationError,
     delete_media_file,
@@ -151,6 +151,23 @@ async def download_media(
             await session.execute(select(TestTemplate).where(TestTemplate.id == asset.variant_id))
         ).scalar_one_or_none()
         allowed = variant is not None and await can_access_variant(session, current_user, variant)
+    elif "student" in {role.name for role in current_user.roles}:
+        # Standalone knowledge tasks can be attached to a variant after upload.
+        # Grant access only when this student has an attempt containing the task
+        # whose HTML references this exact media asset.
+        task_id = (
+            await session.execute(
+                select(Task.id)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .join(TestAttempt, TestAttempt.test_template_id == TestTemplateTask.test_template_id)
+                .where(
+                    TestAttempt.student_id == current_user.id,
+                    Task.text.contains(str(asset.id)),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        allowed = task_id is not None
     if not allowed:
         raise HTTPException(status_code=404, detail="Файл не найден")
 
