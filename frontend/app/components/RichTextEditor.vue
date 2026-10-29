@@ -159,10 +159,10 @@ const MathFormula = Node.create({
   },
   renderHTML({ node }) {
     return ['span', {
-      class: 'math-formula',
+      'class': 'math-formula',
       'data-latex': node.attrs.latex,
       'data-display': node.attrs.display ? 'block' : 'inline',
-      contenteditable: 'false'
+      'contenteditable': 'false'
     }, String(node.attrs.latex ?? '')]
   },
   addNodeView() {
@@ -323,13 +323,55 @@ function onInput(value: string): void {
           :items="toolbarItems"
           class="min-w-0 flex-1 overflow-x-auto"
         />
-        <UButton icon="i-lucide-square-function" color="neutral" variant="ghost" size="xs" aria-label="Вставить формулу" @click="openFormulaDialog" />
-        <UButton icon="i-lucide-table" color="neutral" variant="ghost" size="xs" aria-label="Вставить таблицу" @click="editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()" />
-        <UButton icon="i-lucide-image" color="neutral" variant="ghost" size="xs" aria-label="Вставить изображение" @click="imageInput?.click()" />
+        <UButton
+          icon="i-lucide-square-function"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          aria-label="Вставить формулу"
+          @click="openFormulaDialog"
+        />
+        <UButton
+          icon="i-lucide-table"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          aria-label="Вставить таблицу"
+          @click="editor.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run()"
+        />
+        <UButton
+          icon="i-lucide-image"
+          color="neutral"
+          variant="ghost"
+          size="xs"
+          aria-label="Вставить изображение"
+          @click="imageInput?.click()"
+        />
         <template v-if="editor.isActive('table')">
-          <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" aria-label="Добавить строку" @click="editor.chain().focus().addRowAfter().run()" />
-          <UButton icon="i-lucide-plus" color="neutral" variant="ghost" size="xs" aria-label="Добавить столбец" @click="editor.chain().focus().addColumnAfter().run()" />
-          <UButton icon="i-lucide-trash" color="error" variant="ghost" size="xs" aria-label="Удалить таблицу" @click="editor.chain().focus().deleteTable().run()" />
+          <UButton
+            icon="i-lucide-plus"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            aria-label="Добавить строку"
+            @click="editor.chain().focus().addRowAfter().run()"
+          />
+          <UButton
+            icon="i-lucide-plus"
+            color="neutral"
+            variant="ghost"
+            size="xs"
+            aria-label="Добавить столбец"
+            @click="editor.chain().focus().addColumnAfter().run()"
+          />
+          <UButton
+            icon="i-lucide-trash"
+            color="error"
+            variant="ghost"
+            size="xs"
+            aria-label="Удалить таблицу"
+            @click="editor.chain().focus().deleteTable().run()"
+          />
         </template>
         <span
           v-if="maxLength"
@@ -338,7 +380,14 @@ function onInput(value: string): void {
         >{{ chars }}/{{ maxLength }}</span>
       </div>
     </UEditor>
-    <input ref="imageInput" class="hidden" type="file" accept="image/*" multiple @change="onImagePicked">
+    <input
+      ref="imageInput"
+      class="hidden"
+      type="file"
+      accept="image/*"
+      multiple
+      @change="onImagePicked"
+    >
     <LazyMathFormulaDialog
       v-if="mathOpen"
       :latex="mathLatex"

@@ -663,7 +663,14 @@ async function save() {
             name="exam_number"
             :required="!freeResponse"
           >
-            <UInput v-if="freeResponse" v-model.number="examNumber" type="number" min="1" placeholder="Необязательно" class="w-full" />
+            <UInput
+              v-if="freeResponse"
+              v-model.number="examNumber"
+              type="number"
+              min="1"
+              placeholder="Необязательно"
+              class="w-full"
+            />
             <USelect
               v-else
               v-model="examNumber"

@@ -375,7 +375,13 @@ function openGroupEdit(stimulusId: string) {
         :disabled="!subjectFilter"
         @click="openCreate"
       />
-      <UButton label="Свободное задание" icon="i-lucide-file-plus-2" color="neutral" variant="outline" @click="openFreeCreate" />
+      <UButton
+        label="Свободное задание"
+        icon="i-lucide-file-plus-2"
+        color="neutral"
+        variant="outline"
+        @click="openFreeCreate"
+      />
     </div>
 
     <UAlert
@@ -466,7 +472,14 @@ function openGroupEdit(stimulusId: string) {
           color="primary"
           @click="openCreate"
         />
-        <UButton label="Свободное задание" icon="i-lucide-file-plus-2" color="neutral" variant="outline" class="w-full justify-center" @click="openFreeCreate" />
+        <UButton
+          label="Свободное задание"
+          icon="i-lucide-file-plus-2"
+          color="neutral"
+          variant="outline"
+          class="w-full justify-center"
+          @click="openFreeCreate"
+        />
       </div>
 
       <div
