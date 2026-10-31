@@ -196,16 +196,33 @@ async def test_teacher_subjects_changed_event(client, admin_headers, teacher_hea
 # --------------------------------------------------------- связка с Grafana
 
 
-def test_dashboard_covers_stage_events():
-    """Все новые события должны попадать хотя бы в один запрос дашборда."""
+def test_dashboard_exposes_all_backend_logs_without_event_allowlist():
+    """New backend events remain visible without editing dashboard queries."""
     dashboard = json.loads(DASHBOARD.read_text(encoding="utf-8"))
-    exprs = " ".join(
+    service_variable = next(
+        variable for variable in dashboard["templating"]["list"]
+        if variable["name"] == "service"
+    )
+    level_variable = next(
+        variable for variable in dashboard["templating"]["list"]
+        if variable["name"] == "level"
+    )
+    log_queries = [
         target.get("expr", "")
         for panel in dashboard["panels"]
+        if panel.get("type") == "logs"
         for target in panel.get("targets", [])
-    )
-    missing = sorted(event for event in STAGE_EVENTS if event not in exprs)
-    assert not missing, f"события не подключены к Grafana: {missing}"
+    ]
+
+    assert service_variable["definition"] == "label_values(service)"
+    assert level_variable["definition"] == "label_values(level)"
+    assert any(
+        'service=~"$service"' in expr
+        and 'level=~"$level"' in expr
+        and "| json" not in expr
+        and "event=" not in expr
+        for expr in log_queries
+    ), "Grafana must expose the complete selected log stream without an event allowlist"
 
 
 def test_monitoring_readme_documents_stage_events():
