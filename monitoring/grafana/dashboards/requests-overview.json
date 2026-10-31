@@ -1,0 +1,19 @@
+{
+  "id": null,
+  "uid": "kege-requests-overview",
+  "title": "KEGE — HTTP запросы и задержки",
+  "tags": ["kege", "http", "logs"],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "30s",
+  "time": {"from": "now-6h", "to": "now"},
+  "panels": [
+    {"id": 1, "type": "timeseries", "title": "HTTP-запросы в секунду", "gridPos": {"x": 0, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "loki", "uid": "loki"}, "targets": [{"expr": "sum(count_over_time({service=\"nginx\"} | json [1m])) / 60", "queryType": "range", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}},
+    {"id": 2, "type": "timeseries", "title": "HTTP 5xx — ошибки сервера", "gridPos": {"x": 12, "y": 0, "w": 12, "h": 8}, "datasource": {"type": "loki", "uid": "loki"}, "targets": [{"expr": "sum(count_over_time({service=\"nginx\"} | json | status >= 500 [5m]))", "queryType": "range", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "short", "color": {"mode": "palette-classic"}}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}},
+    {"id": 3, "type": "timeseries", "title": "HTTP 499 — клиент оборвал запрос", "gridPos": {"x": 0, "y": 8, "w": 12, "h": 8}, "datasource": {"type": "loki", "uid": "loki"}, "targets": [{"expr": "sum(count_over_time({service=\"nginx\"} | json | status = 499 [5m]))", "queryType": "range", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}},
+    {"id": 4, "type": "timeseries", "title": "P95 времени ответа API", "gridPos": {"x": 12, "y": 8, "w": 12, "h": 8}, "datasource": {"type": "loki", "uid": "loki"}, "targets": [{"expr": "quantile_over_time(0.95, {service=\"nginx\"} | json | request=~\".* /api/.*\" | unwrap request_time [5m])", "queryType": "range", "refId": "A"}], "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []}, "options": {"legend": {"displayMode": "list", "placement": "bottom"}, "tooltip": {"mode": "multi"}}},
+    {"id": 5, "type": "logs", "title": "API-запросы дольше 1 секунды", "gridPos": {"x": 0, "y": 16, "w": 24, "h": 10}, "datasource": {"type": "loki", "uid": "loki"}, "targets": [{"expr": "{service=\"nginx\"} | json | request=~\".* /api/.*\" | request_time > 1", "queryType": "range", "refId": "A"}], "options": {"showTime": true, "showLabels": true, "showCommonLabels": false, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true}},
+    {"id": 6, "type": "logs", "title": "Ошибки nginx и upstream", "gridPos": {"x": 0, "y": 26, "w": 24, "h": 10}, "datasource": {"type": "loki", "uid": "loki"}, "targets": [{"expr": "{service=\"nginx\"} |~ `upstream|timed out|reset by peer|prematurely closed| 50[0-9] `", "queryType": "range", "refId": "A"}], "options": {"showTime": true, "showLabels": true, "showCommonLabels": false, "wrapLogMessage": true, "sortOrder": "Descending", "enableLogDetails": true}}
+  ]
+}

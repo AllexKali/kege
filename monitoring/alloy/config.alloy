@@ -22,11 +22,10 @@ discovery.docker "containers" {
 discovery.relabel "containers" {
 	targets = discovery.docker.containers.targets
 
-	// Только наши контейнеры: kege_db, kege_web, kege_frontend.
-	// (Grafana/Loki/Alloy сами себя не собирают, чтобы не плодить шум.)
+	// Собираем логи приложения и сервисов мониторинга с префиксом kege_.
 	rule {
 		source_labels = ["__meta_docker_container_name"]
-		regex         = "/kege_(db|web|frontend)"
+		regex         = "/kege_.*"
 		action        = "keep"
 	}
 
@@ -57,6 +56,13 @@ discovery.relabel "containers" {
 		regex         = "frontend"
 		target_label  = "service"
 		replacement   = "frontend"
+	}
+
+	rule {
+		source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+		regex         = "(nginx|db_backup|grafana|loki|alloy|prometheus|node-exporter|cadvisor|postgres-exporter|nginx-exporter)"
+		target_label  = "service"
+		replacement   = "$1"
 	}
 }
 
