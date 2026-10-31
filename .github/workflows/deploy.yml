@@ -61,6 +61,11 @@ jobs:
       - name: Сборка и перезапуск контейнеров
         run: docker compose -f docker-compose.prod.yml up -d --build --remove-orphans
 
+      - name: Recreate Alloy with the released config
+        run: |
+          docker compose -f docker-compose.prod.yml up -d --no-deps --force-recreate alloy
+          docker compose -f docker-compose.prod.yml exec -T alloy alloy validate /etc/alloy/config.alloy
+
       - name: Ожидание здоровья backend
         run: |
           # подтягиваем переменные из .env, чтобы учесть изменённый BACKEND_PORT

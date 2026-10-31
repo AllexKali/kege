@@ -169,6 +169,8 @@ git push origin v1.0.0
 3. перезапустит контейнеры,
 4. дождётся, что backend отвечает на `/health`.
 
+CI also validates every Grafana dashboard and the Alloy config. After the app deploy, CD force-recreates only Alloy and validates the config inside the running container. Grafana reloads provisioned dashboards on its 30-second refresh interval.
+
 Кнопкой **Run workflow** на вкладке Actions можно выложить и без тега.
 
 ---

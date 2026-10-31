@@ -99,6 +99,11 @@ loki.process "pipeline" {
 	}
 
 	// 4.4. Единый регистр уровней: ERROR -> error, LOG -> log.
+	// NGINX error logs include a timestamp before the severity: [error], [warn], etc.
+	stage.regex {
+		expression = "^\\d{4}/\\d{2}/\\d{2} \\d{2}:\\d{2}:\\d{2} \\[(?P<level>debug|info|notice|warn|error|crit|alert|emerg)\\]"
+	}
+
 	stage.template {
 		source   = "level"
 		template = "{{ ToLower .Value }}"

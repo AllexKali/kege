@@ -10,7 +10,9 @@ In Grafana, open the **KEGE** folder:
 - **KEGE — сервер и контейнеры**: host CPU, RAM, disk, load, container CPU/RAM/network, restarts, scrape health, and active NGINX connections.
 - **KEGE — PostgreSQL**: exporter health, connections vs configured limit, transactions, cache hit ratio, deadlocks, temporary files, locks, and database reads.
 - **KEGE — HTTP запросы и задержки**: request rate, HTTP 5xx/499 counts, NGINX p95 request time, slow requests, and upstream errors.
-- **KEGE — логи**: application, database, NGINX, backup, and monitoring service logs.
+- **KEGE — логи**: error and warning totals, error trends by service, filtered error streams, and all logs. Alloy extracts severity from application JSON, PostgreSQL text logs, and NGINX error logs.
+
+The four current dashboards cover server and containers, PostgreSQL, HTTP requests, and logs. They are provisioned from `monitoring/grafana/dashboards`; use the provisioned Loki (`loki`) and Prometheus (`prometheus`) datasource UIDs.
 
 NGINX access logs are structured JSON and include request time, upstream
 response time, upstream status, HTTP status, URL, and user agent. This makes
