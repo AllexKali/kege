@@ -11,7 +11,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal, get_db
+from app.core.database import AsyncSessionLocal, engine, get_db
 from app.api.files import router as files_router
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
@@ -44,35 +44,37 @@ async def _monitor_expired_attempts() -> None:
     """Закрывает просроченные попытки независимо от активности пользователей."""
     while True:
         try:
-            async with AsyncSessionLocal() as session:
-                acquired = await session.scalar(
+            # Advisory locks belong to a physical PostgreSQL connection. Keep
+            # that connection checked out while the finalizer commits batches
+            # through a separate AsyncSession, so unlock always uses the owner.
+            async with engine.connect() as lock_connection:
+                acquired = await lock_connection.scalar(
                     text("SELECT pg_try_advisory_lock(:key)"),
                     {"key": _FINALIZE_ADVISORY_LOCK_KEY},
                 )
+                await lock_connection.commit()
                 if acquired:
                     try:
-                        processed = 0
-                        # Ограничиваем работу одного тика: лучше чаще просыпаться,
-                        # чем держать блокировки строк сотнями попыток подряд.
-                        while processed < settings.EXPIRED_ATTEMPTS_MAX_PER_RUN:
-                            finalized = await finalize_expired_attempts(
-                                session,
-                                limit=settings.EXPIRED_ATTEMPTS_BATCH_SIZE,
-                            )
-                            processed += finalized
-                            if finalized < settings.EXPIRED_ATTEMPTS_BATCH_SIZE:
-                                break
+                        async with AsyncSessionLocal() as session:
+                            processed = 0
+                            # Ограничиваем работу одного тика: лучше чаще просыпаться,
+                            # чем держать блокировки строк сотнями попыток подряд.
+                            while processed < settings.EXPIRED_ATTEMPTS_MAX_PER_RUN:
+                                finalized = await finalize_expired_attempts(
+                                    session,
+                                    limit=settings.EXPIRED_ATTEMPTS_BATCH_SIZE,
+                                )
+                                processed += finalized
+                                if finalized < settings.EXPIRED_ATTEMPTS_BATCH_SIZE:
+                                    break
                     finally:
-                        # rollback нужен, если пачка упала: иначе следующий
-                        # запрос в этой сессии не выполнится.
+                        # Release the advisory lock on the same physical connection.
                         with suppress(Exception):
-                            await session.rollback()
-                        with suppress(Exception):
-                            await session.execute(
+                            await lock_connection.execute(
                                 text("SELECT pg_advisory_unlock(:key)"),
                                 {"key": _FINALIZE_ADVISORY_LOCK_KEY},
                             )
-                            await session.commit()
+                            await lock_connection.commit()
         except Exception:
             logger.exception("Не удалось завершить просроченные попытки")
         await asyncio.sleep(settings.EXPIRED_ATTEMPTS_CHECK_SECONDS)
