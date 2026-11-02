@@ -579,7 +579,14 @@ class StudentAnswer(Base):
     # подсчёт баллов, проверка одного задания. Составной индекс закрывает их
     # и заодно служит индексом по attempt_id (левый префикс).
     __table_args__ = (
-        Index("ix_student_answers_attempt_task", "attempt_id", "task_id"),
+        # Один ответ на задание в рамках попытки. Уникальный индекс нужен не только
+        # для целостности, но и для атомарного upsert при одновременных сохранениях.
+        Index(
+            "uq_student_answers_attempt_task",
+            "attempt_id",
+            "task_id",
+            unique=True,
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)

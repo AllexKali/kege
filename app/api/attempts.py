@@ -2,7 +2,8 @@ from datetime import datetime
 from typing import Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, func
+from sqlalchemy import delete, func, text, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -69,17 +70,21 @@ async def _load_attempt(
     attempt_id: uuid.UUID,
     *,
     for_update: bool = False,
+    for_share: bool = False,
 ) -> TestAttempt:
-    """Загружает попытку; для изменения — с блокировкой строки.
+    """Загружает попытку; при необходимости — с блокировкой строки.
 
-    ``FOR UPDATE`` важен на дедлайне: фоновая задача закрывает попытку с
-    ``FOR UPDATE SKIP LOCKED``, а сохранение/сдача берут ту же строку. Пока
-    ученик сдаёт работу, автоматический финализатор её пропустит, и наоборот:
-    сдача не перезапишет уже выставленный автоматический итог.
+    ``FOR SHARE`` используется для сохранения/проверки ответа: несколько таких
+    запросов к одной попытке не блокируют друг друга, но сдача (``FOR UPDATE``)
+    и финализатор ждут, пока они не завершатся. Это не даёт записать ответ уже
+    после завершения попытки и при этом не сериализует параллельные проверки.
     """
     stmt = select(TestAttempt).where(TestAttempt.id == attempt_id)
     if for_update:
         stmt = stmt.with_for_update()
+    elif for_share:
+        stmt = stmt.with_for_update(read=True)
+    stmt = stmt.execution_options(populate_existing=True)
     attempt = (await session.execute(stmt)).scalar_one_or_none()
     if not attempt:
         raise HTTPException(status_code=404, detail="Попытка не найдена")
@@ -360,6 +365,101 @@ def _apply_answer(
     return answer.status, answer.points
 
 
+def _answer_values(
+    attempt_id: uuid.UUID,
+    task: Task,
+    user_answer: str,
+    payload: Optional[dict],
+) -> dict:
+    """Готовит значения для атомарного upsert ответа.
+
+    Оценка считается в Python, а запись делает PostgreSQL через
+    ``INSERT ... ON CONFLICT``. Так одновременные сохранения одного задания
+    не создают дубли и не требуют блокировать всю попытку на время проверки.
+    """
+    candidate = StudentAnswer(
+        attempt_id=attempt_id,
+        task_id=task.id,
+        user_answer=(user_answer or "")[:255],
+        is_correct=False,
+        status="incorrect",
+        points=0.0,
+        payload=payload,
+    )
+    _apply_answer(candidate, task, user_answer, payload)
+    return {
+        "attempt_id": attempt_id,
+        "task_id": task.id,
+        "user_answer": candidate.user_answer,
+        "is_correct": candidate.is_correct,
+        "status": candidate.status,
+        "points": candidate.points,
+        "payload": payload,
+        "answered_at": candidate.answered_at,
+    }
+
+
+async def _upsert_answer(
+    session: AsyncSession,
+    values: dict,
+    *,
+    preserve_payload: bool = False,
+) -> StudentAnswer:
+    """Вставляет ответ или обновляет существующий по (attempt_id, task_id)."""
+    stmt = pg_insert(StudentAnswer).values(**values)
+    excluded = stmt.excluded
+    payload_value = (
+        func.coalesce(excluded.payload, StudentAnswer.payload)
+        if preserve_payload
+        else excluded.payload
+    )
+    stmt = stmt.on_conflict_do_update(
+        index_elements=[StudentAnswer.attempt_id, StudentAnswer.task_id],
+        set_={
+            "user_answer": excluded.user_answer,
+            "is_correct": excluded.is_correct,
+            "status": excluded.status,
+            "points": excluded.points,
+            "payload": payload_value,
+            "answered_at": excluded.answered_at,
+        },
+    ).returning(StudentAnswer)
+    return (await session.execute(stmt)).scalar_one()
+
+
+async def _sync_attempt_score(
+    session: AsyncSession,
+    attempt_id: uuid.UUID,
+) -> float:
+    """Пересчитывает score попытки одной SQL-командой.
+
+    Advisory lock нужен, чтобы два параллельных ``/check`` не перезаписали
+    итог устаревшим значением: второй ждёт первого и считает score уже после
+    его коммита. Блокировка берётся только на короткий UPDATE, без заданий.
+    """
+    await session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock("
+            "hashtext('kege:attempt-score'), hashtext(:key))"
+        ),
+        {"key": str(attempt_id)},
+    )
+    score_subquery = (
+        select(func.coalesce(func.sum(StudentAnswer.points), 0.0))
+        .where(StudentAnswer.attempt_id == attempt_id)
+        .scalar_subquery()
+    )
+    score = (
+        await session.execute(
+            update(TestAttempt)
+            .where(TestAttempt.id == attempt_id)
+            .values(score=score_subquery)
+            .returning(TestAttempt.score)
+        )
+    ).scalar_one()
+    return float(score)
+
+
 # --- Эндпоинты ---
 
 
@@ -430,7 +530,18 @@ async def start_test_attempt(
     if not rows:
         raise HTTPException(status_code=400, detail="В этом варианте пока нет задач")
 
-    # 6. Если у ученика уже есть незавершённая попытка по этому назначению —
+    # 6. Параллельные start одного ученика не должны создать две незавершённые
+    #    попытки. Advisory lock не блокирует строку попытки и живёт до commit:
+    #    второй запрос дождётся первого и увидит уже созданную попытку.
+    await session.execute(
+        text(
+            "SELECT pg_advisory_xact_lock("
+            "hashtext('kege:attempt-start'), hashtext(:key))"
+        ),
+        {"key": f"{assignment.id}:{current_user.id}"},
+    )
+
+    # 7. Если у ученика уже есть незавершённая попытка по этому назначению —
     #    продолжаем её, а не создаём новую: так не теряются ответы и не
     #    расходуется лимит попыток.
     attempt = (
@@ -447,8 +558,13 @@ async def start_test_attempt(
     ).scalar_one_or_none()
     resumed = attempt is not None
 
+    # Отпускаем advisory lock до чтения ответов/сборки ответа. Для новой
+    # попытки commit ниже сделает это сам.
+    if resumed:
+        await session.commit()
+
     if attempt is None:
-        # 7. Проверяем лимит попыток, если он задан
+        # 8. Проверяем лимит попыток, если он задан
         if assignment.max_attempts is not None:
             attempts_made = (
                 await session.execute(
@@ -466,7 +582,7 @@ async def start_test_attempt(
                     detail=f"Исчерпан лимит попыток ({assignment.max_attempts})",
                 )
 
-        # 8. Создаем попытку (TestAttempt)
+        # 9. Создаем попытку (TestAttempt)
         attempt = TestAttempt(
             assignment_id=assignment.id,
             test_template_id=assignment.test_template_id,
@@ -513,7 +629,7 @@ async def start_test_attempt(
                     await session.commit()
                     await session.refresh(attempt)
 
-    # 9. Ранее сохранённые ответы — чтобы ученик продолжил с того же места
+    # 10. Ранее сохранённые ответы — чтобы ученик продолжил с того же места
     answer_rows = (
         await session.execute(
             select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
@@ -521,7 +637,7 @@ async def start_test_attempt(
     ).scalars().all()
     answers_by_task = {row.task_id: row for row in answer_rows}
 
-    # 10. Формируем список задач для ученика (скрываем правильные ответы!)
+    # 11. Формируем список задач для ученика (скрываем правильные ответы!)
     tasks_for_student = []
     for task, order in rows:
         saved = answers_by_task.get(task.id)
@@ -573,10 +689,10 @@ async def submit_test_attempt(
 ):
     """Отправка ответов, автоматическая проверка и завершение попытки"""
     
-    # 1. Ищем попытку и фиксируем строку на время проверки. Благодаря этому
-    #    фоновый финализатор не закроет её посередине, а повторная сдача после
-    #    потери ответа сети не перезапишет уже выставленный итог.
-    attempt = await _load_attempt(session, attempt_id, for_update=True)
+    # 1. Сначала читаем попытку без блокировки и загружаем задания. Строку
+    #    фиксируем только перед изменением ответов: так submit не держит
+    #    блокировку на время чтения всех задач варианта.
+    attempt = await _load_attempt(session, attempt_id)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
@@ -584,18 +700,15 @@ async def submit_test_attempt(
     # 2. Задачи варианта (нужны ключ и номер для проверки, в т.ч. частичной)
     tasks = await _variant_tasks(session, attempt.test_template_id)
 
-    # 3. Уже сохранённые ответы (тренажёр мог сохранить часть ответов раньше)
-    existing_rows = (
-        await session.execute(
-            select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
-        )
-    ).scalars().all()
-    answers_by_task = {row.task_id: row for row in existing_rows}
-
+    # 3. Идемпотентность: если браузер не получил ответ на первый submit
+    #    (или ученик нажал кнопку дважды), возвращаем уже сохранённый итог,
+    #    а не ошибку «попытка уже завершена».
     if attempt.finished_at:
-        # Идемпотентность: если браузер не получил ответ на первый submit
-        # (или ученик нажал кнопку дважды), возвращаем уже сохранённый итог,
-        # а не ошибку «попытка уже завершена».
+        existing_rows = (
+            await session.execute(
+                select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
+            )
+        ).scalars().all()
         return await _submit_result_payload(
             session,
             attempt,
@@ -604,7 +717,30 @@ async def submit_test_attempt(
             message="Тест уже был сдан",
         )
 
-    # 4. Обрабатываем каждый присланный ответ (обновляем, создаём или удаляем).
+    # 4. Фиксируем строку. Сохранение/проверка держат FOR SHARE, поэтому
+    #    submit дождётся их завершения и увидит последние ответы. Повторно
+    #    проверяем finished_at: между чтением и блокировкой могла пройти сдача.
+    attempt = await _load_attempt(session, attempt_id, for_update=True)
+    if attempt.student_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Это чужая попытка")
+
+    existing_rows = (
+        await session.execute(
+            select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
+        )
+    ).scalars().all()
+    answers_by_task = {row.task_id: row for row in existing_rows}
+
+    if attempt.finished_at:
+        return await _submit_result_payload(
+            session,
+            attempt,
+            tasks,
+            existing_rows,
+            message="Тест уже был сдан",
+        )
+
+    # 5. Обрабатываем каждый присланный ответ (обновляем, создаём или удаляем).
     #    Фронтенд при завершении отправляет все поля, включая пустые: так
     #    очищенный ответ не останется в БД от предыдущего черновика.
     for ans in data.answers:
@@ -687,7 +823,7 @@ async def save_attempt_answers(
     принимаются только развёрнутые ответы, их старые проверки удаляются, а ответ
     снова помечается как ``pending_review`` (ТЗ, раздел 11).
     """
-    attempt = await _load_attempt(session, attempt_id, for_update=True)
+    attempt = await _load_attempt(session, attempt_id, for_share=True)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
@@ -719,7 +855,9 @@ async def save_attempt_answers(
     ).scalars().all()
     answers_by_task = {row.task_id: row for row in existing_rows}
 
-    # Черновик не проверяем: сохраняем только введённый ответ, баллы — при сдаче.
+    # Оцениваем черновик сразу (чтобы учитель видел результат в аналитике),
+    # но запись делаем атомарным upsert: одновременные сохранения одного
+    # задания не создают дубли и не требуют блокировать попытку целиком.
     tasks = await _variant_tasks(session, attempt.test_template_id)
     saved = 0
     for ans in data.answers:
@@ -729,44 +867,34 @@ async def save_attempt_answers(
         if resubmit and not _is_manual_review(task):
             continue  # После сдачи можно менять только Часть 2
 
-        row = answers_by_task.get(ans.task_id)
-        if row is None:
-            row = StudentAnswer(
-                attempt_id=attempt.id,
-                task_id=ans.task_id,
-                user_answer=(ans.user_answer or "")[:255],
-                is_correct=False,
-                status="incorrect",
-                points=0.0,
-                payload=ans.payload,
-            )
-            session.add(row)
-            answers_by_task[ans.task_id] = row
-        else:
-            row.user_answer = (ans.user_answer or "")[:255]
-            # payload — часть ответа: очистка поля должна убрать и структуру
-            # развёрнутого ответа, иначе при возобновлении вернулся бы старый.
-            if ans.payload is not None:
-                row.payload = ans.payload
-            elif not (ans.user_answer or "").strip():
-                row.payload = None
+        existing = answers_by_task.get(ans.task_id)
+        # payload — часть ответа: очистка поля должна убрать и структуру
+        # развёрнутого ответа, иначе при возобновлении вернулся бы старый.
+        effective_payload = ans.payload
+        if effective_payload is None:
+            if not (ans.user_answer or "").strip():
+                effective_payload = None
+            elif existing is not None:
+                effective_payload = existing.payload
+
+        row = await _upsert_answer(
+            session,
+            _answer_values(attempt.id, task, ans.user_answer, effective_payload),
+        )
 
         if resubmit and _is_manual_review(task):
             # Старая проверка устарела: снимаем итог, требуем проверку заново.
             await session.execute(delete(Review).where(Review.student_answer_id == row.id))
-            row.status = STATUS_PENDING_REVIEW
-            row.points = 0.0
-            row.is_correct = False
-        else:
-            # Сразу оцениваем черновик, чтобы учитель видел результат в аналитике.
-            _apply_answer(row, task, ans.user_answer, ans.payload)
         saved += 1
 
-    if resubmit:
-        await session.flush()
-        attempt.score = await _attempt_score(session, attempt.id)
-
+    # Сначала фиксируем ответы и отпускаем FOR SHARE. Только после этого
+    # пересчитываем score отдельной короткой транзакцией.
     await session.commit()
+
+    if resubmit:
+        attempt.score = await _sync_attempt_score(session, attempt.id)
+        await session.commit()
+
     return {"saved": saved, "resubmitted": resubmit}
 
 
@@ -784,7 +912,7 @@ async def check_task_answer(
     решения учеником заданий (красный → зелёный). Ученик может менять ответ и
     отвечать заново — засчитывается последний вариант.
     """
-    attempt = await _load_attempt(session, attempt_id, for_update=True)
+    attempt = await _load_attempt(session, attempt_id, for_share=True)
 
     if attempt.student_id != current_user.id:
         raise HTTPException(status_code=403, detail="Это чужая попытка")
@@ -809,30 +937,20 @@ async def check_task_answer(
     if task is None:
         raise HTTPException(status_code=404, detail="Задание не относится к этому варианту")
 
-    row = (
-        await session.execute(
-            select(StudentAnswer).where(
-                StudentAnswer.attempt_id == attempt.id,
-                StudentAnswer.task_id == data.task_id,
-            )
-        )
-    ).scalar_one_or_none()
-    if row is None:
-        row = StudentAnswer(
-            attempt_id=attempt.id,
-            task_id=data.task_id,
-            user_answer=(data.user_answer or "")[:255],
-            is_correct=False,
-            status="incorrect",
-            points=0.0,
-            payload=data.payload,
-        )
-        session.add(row)
+    # Атомарный upsert: два параллельных /check одного задания не создадут
+    # дубль. payload не затирается, если в запросе его не передали.
+    row = await _upsert_answer(
+        session,
+        _answer_values(attempt.id, task, data.user_answer, data.payload),
+        preserve_payload=True,
+    )
+    status, points = row.status, row.points
 
-    status, points = _apply_answer(row, task, data.user_answer, data.payload)
-
-    await session.flush()
-    attempt.score = await _attempt_score(session, attempt.id)
+    # Сначала коммитим ответ и отпускаем FOR SHARE, затем коротко пересчитываем
+    # score под advisory lock. Иначе параллельные проверки сериализовались бы
+    # на строке попытки на всё время запроса.
+    await session.commit()
+    attempt.score = await _sync_attempt_score(session, attempt.id)
     await session.commit()
 
     log_event(
