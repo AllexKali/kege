@@ -8,7 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.business_log import log_event
 from app.core.database import get_db
-from app.core.security import get_password_hash, generate_password
+from app.core.security import generate_password, get_password_hash_async
 from app.models.models import (
     Assignment,
     Group,
@@ -288,7 +288,7 @@ async def create_user(
     # must_change_password подсказывает ученику сменить выданный пароль.
     new_user = User(
         username=user_in.username,
-        password_hash=get_password_hash(plain_password),
+        password_hash=await get_password_hash_async(plain_password),
         must_change_password=True,
         created_by_id=current_user.id,
         is_active=True
@@ -354,7 +354,7 @@ async def bulk_create_students(
         plain_password = _resolve_password(entry.password, data.generate_password, data.password_policy)
         user = User(
             username=entry.username,
-            password_hash=get_password_hash(plain_password),
+            password_hash=await get_password_hash_async(plain_password),
             must_change_password=True,
             created_by_id=current_user.id,
             is_active=True,
@@ -460,7 +460,7 @@ async def update_user(
     if data.is_active is not None:
         target.is_active = data.is_active
     if data.password is not None:
-        target.password_hash = get_password_hash(data.password)
+        target.password_hash = await get_password_hash_async(data.password)
         # Учитель/админ задал новый пароль — ученику следует сменить его при входе
         target.must_change_password = True
 

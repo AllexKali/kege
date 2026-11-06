@@ -6,7 +6,7 @@ from sqlalchemy import delete, func, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import load_only, selectinload
 
 from app.core.business_log import log_event
 from app.core.database import get_db
@@ -92,10 +92,27 @@ async def _load_attempt(
 
 
 async def _variant_tasks(session: AsyncSession, template_id: int) -> Dict[uuid.UUID, Task]:
-    """Все задачи варианта: {task_id: Task} (нужны номер и ключ для проверки)."""
+    """Все задачи варианта: {task_id: Task} (нужны номер и ключ для проверки).
+
+    Загружаем только поля, которые нужны для проверки ответа. Условия задач
+    (``text``) и авторские решения — большие текстовые колонки; на каждом
+    сохранении/проверке ответа они не нужны, а при 30 учениках дают лишний
+    трафик из PostgreSQL и нагрузку на память.
+    """
     rows = (
         await session.execute(
             select(Task)
+            .options(
+                load_only(
+                    Task.id,
+                    Task.number,
+                    Task.key,
+                    Task.part,
+                    Task.answer_type,
+                    Task.max_score,
+                    Task.scoring_config,
+                )
+            )
             .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
             .where(TestTemplateTask.test_template_id == template_id)
         )

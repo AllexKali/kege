@@ -10,7 +10,11 @@ from app.core.business_log import log_event
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.login_throttle import client_key, ip_throttle, login_throttle, username_key
-from app.core.security import verify_password, create_access_token, get_password_hash
+from app.core.security import (
+    create_access_token,
+    get_password_hash_async,
+    verify_password_async,
+)
 from app.models.models import User
 from app.schemas.user import Token, UserResponse, ChangePassword
 from app.api.deps import get_current_user
@@ -54,7 +58,9 @@ async def login(
     result = await session.execute(stmt)
     user = result.scalar_one_or_none()
 
-    if not user or not verify_password(form_data.password, user.password_hash):
+    if user is None or not await verify_password_async(
+        form_data.password, user.password_hash
+    ):
         if settings.LOGIN_PROTECTION_ENABLED:
             login_throttle.register_failure(user_key)
             ip_throttle.register_failure(ip_key)
@@ -111,7 +117,7 @@ async def change_password(
     current_user: User = Depends(get_current_user),
 ):
     """Смена собственного пароля (нужно знать текущий пароль)."""
-    if not verify_password(data.old_password, current_user.password_hash):
+    if not await verify_password_async(data.old_password, current_user.password_hash):
         log_event(
             "password_change_failed",
             "смена пароля: неверный текущий пароль",
@@ -122,7 +128,7 @@ async def change_password(
         )
         raise HTTPException(status_code=400, detail="Неверный текущий пароль")
 
-    current_user.password_hash = get_password_hash(data.new_password)
+    current_user.password_hash = await get_password_hash_async(data.new_password)
     # Ученик сменил пароль сам — больше не нужно принуждать к смене
     current_user.must_change_password = False
     await session.commit()

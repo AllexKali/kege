@@ -32,7 +32,10 @@ export default defineNuxtRouteMiddleware(async (to) => {
 
   if (!auth.user.value) {
     const me = await auth.fetchMe()
-    if (!me) {
+    // fetchMe вернул null и очистил токен — только если сервер ответил 401/403.
+    // При временной недоступности токен остаётся, и уводить на логин нельзя:
+    // иначе весь класс «вылетает» из-за короткого сбоя.
+    if (!me && !auth.token.value) {
       return navigateTo({ path: '/login', query: { redirect: to.fullPath } })
     }
   }

@@ -1,4 +1,5 @@
 import type { RoleName, Token, UserResponse } from '~/types/api'
+import { httpStatus } from '~/utils/httpRetry'
 
 const TOKEN_KEY = 'kege_token'
 
@@ -56,20 +57,29 @@ export function useAuth() {
     try {
       user.value = await request<UserResponse>('/api/v1/auth/me')
       return user.value
-    } catch {
-      logout()
-      return null
+    } catch (err) {
+      const status = httpStatus(err)
+      // Токен недействителен — только тогда разлогиниваем.
+      if (status === 401 || status === 403) {
+        logout()
+        return null
+      }
+      // Сервер временно недоступен (сеть/502/503/504). Не выбрасываем ученика
+      // на логин и не теряем токен: он сможет продолжить работу, как только
+      // backend ответит, а страница покажет ошибку загрузки с повтором.
+      return user.value
     }
   }
 
   /** Вход по логину/паролю (OAuth2PasswordRequestForm → form-urlencoded). */
   async function login(username: string, password: string): Promise<UserResponse | null> {
     const body = new URLSearchParams({ username, password })
-    const res = await $fetch<Token>('/api/v1/auth/login', {
-      baseURL: useRuntimeConfig().public.apiBase,
+    const res = await request<Token>('/api/v1/auth/login', {
       method: 'POST',
       body,
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      // Повтор входа безопасен: при потере ответа сервер просто выдаст новый токен.
+      retryPolicy: true
     })
     setToken(res.access_token)
     return await fetchMe()
