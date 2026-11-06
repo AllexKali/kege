@@ -22,6 +22,41 @@
   font-size: 1.05em;
 }
 
+/*
+ * Tailwind Preflight сбрасывает маркеры и отступы у списков. HTML заданий
+ * приходит из rich-редактора и внешних источников, поэтому возвращаем
+ * отображение ul/ol внутри `.task-content` (предпросмотр, просмотр попыток).
+ */
+.task-content ul,
+.task-content ol {
+  padding-left: 1.5rem;
+}
+
+.task-content ul {
+  list-style-type: disc;
+}
+
+.task-content ol {
+  list-style-type: decimal;
+}
+
+.task-content ul ul {
+  list-style-type: circle;
+}
+
+.task-content ul ul ul {
+  list-style-type: square;
+}
+
+.task-content li {
+  display: list-item;
+}
+
+.task-content li > ul,
+.task-content li > ol {
+  margin-top: 0.25rem;
+}
+
 :root, .light {
   --ui-bg: var(--ui-color-neutral-50);
   --ui-bg-muted: var(--ui-color-neutral-100);
