@@ -10,6 +10,13 @@ import type {
   StartedAttempt
 } from '~/types/api'
 import type { ExtendedAnswer } from '~/utils/answerWidgets'
+import { httpStatus, isRetryableError } from '~/utils/httpRetry'
+import {
+  readAttemptDraft,
+  removeAttemptDraft,
+  writeAttemptDraft,
+  type DraftAnswer
+} from '~/utils/attemptDraftStorage'
 
 definePageMeta({ title: 'Прохождение задания' })
 
@@ -45,6 +52,11 @@ const confirmSubmitOpen = ref(false)
 const downloadingFiles = ref(false)
 
 const draftSaving = ref(false)
+/** Задания, ответы по которым ещё не подтверждены сервером (локальный черновик). */
+const pendingTaskIds = ref<Set<string>>(new Set())
+const draftPending = computed(() => pendingTaskIds.value.size)
+let draftPersistTimer: ReturnType<typeof setTimeout> | null = null
+let draftRetryTimer: ReturnType<typeof setInterval> | null = null
 
 // Принудительное завершение по времени окончания.
 const expiredModalOpen = ref(false)
@@ -234,6 +246,11 @@ function resetRun() {
   expiredSubmitted.value = false
   expiredError.value = ''
   expiredAttemptId = null
+  pendingTaskIds.value = new Set()
+  if (draftPersistTimer) {
+    clearTimeout(draftPersistTimer)
+    draftPersistTimer = null
+  }
 }
 
 onMounted(load)
@@ -249,11 +266,36 @@ onMounted(() => {
   }, 1000)
 })
 
+function retryPendingDraftWhenVisible(): void {
+  if (document.visibilityState === 'visible') {
+    retryPendingDraft()
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('online', retryPendingDraft)
+  window.addEventListener('pagehide', persistDraftNow)
+  document.addEventListener('visibilitychange', retryPendingDraftWhenVisible)
+  draftRetryTimer = setInterval(retryPendingDraft, 12_000)
+})
+
 onBeforeUnmount(() => {
   if (clockTimer) {
     clearInterval(clockTimer)
     clockTimer = null
   }
+  if (draftRetryTimer) {
+    clearInterval(draftRetryTimer)
+    draftRetryTimer = null
+  }
+  if (draftPersistTimer) {
+    clearTimeout(draftPersistTimer)
+    draftPersistTimer = null
+  }
+  window.removeEventListener('online', retryPendingDraft)
+  window.removeEventListener('pagehide', persistDraftNow)
+  document.removeEventListener('visibilitychange', retryPendingDraftWhenVisible)
+  persistDraftNow()
 })
 
 const deadlineMs = computed(() => parseUtc(assignment.value?.deadline)?.getTime() ?? null)
@@ -355,12 +397,14 @@ watch([attempt, now], () => {
 
 function setAnswer(taskId: string, value: string | number): void {
   answers.value[taskId] = String(value ?? '')
+  markDraftPending(taskId)
 }
 
 /** Обновляет структурированный ответ Части 2 и его текстовый предпросмотр. */
 function setExtended(taskId: string, value: ExtendedAnswer): void {
   payloads.value[taskId] = value
   answers.value[taskId] = extendedAnswerPreview(value)
+  markDraftPending(taskId)
 }
 
 function answerOf(taskId: string): string {
@@ -389,6 +433,146 @@ function attemptAnswerItems(): AttemptSubmitItem[] {
     user_answer: answerOf(task.task_id),
     payload: payloads.value[task.task_id] ?? undefined
   }))
+}
+
+/** Снимок одного ответа для сравнения: не изменился ли он за время запроса. */
+function draftSignature(taskId: string): string {
+  return JSON.stringify([answerOf(taskId), payloads.value[taskId] ?? null])
+}
+
+/** Снимок всех ответов для localStorage (ключи правильных ответов сюда не попадают). */
+function draftAnswers(): Record<string, DraftAnswer> {
+  const snapshot: Record<string, DraftAnswer> = {}
+  for (const task of tasks.value) {
+    snapshot[task.task_id] = {
+      user_answer: answerOf(task.task_id),
+      payload: payloads.value[task.task_id] ?? null
+    }
+  }
+  return snapshot
+}
+
+/** Синхронно фиксирует черновик; вызывается и из pagehide, поэтому без await. */
+function persistDraftNow(): void {
+  if (draftPersistTimer) {
+    clearTimeout(draftPersistTimer)
+    draftPersistTimer = null
+  }
+  const current = attempt.value
+  if (!current || !isStudent.value) {
+    return
+  }
+  if (!pendingTaskIds.value.size) {
+    removeAttemptDraft(current.attempt_id)
+    return
+  }
+  writeAttemptDraft({
+    version: 1,
+    attemptId: current.attempt_id,
+    assignmentId: current.assignment_id ?? null,
+    savedAt: Date.now(),
+    pending: [...pendingTaskIds.value],
+    answers: draftAnswers()
+  })
+}
+
+function scheduleDraftPersist(): void {
+  if (draftPersistTimer) {
+    clearTimeout(draftPersistTimer)
+  }
+  draftPersistTimer = setTimeout(persistDraftNow, 250)
+}
+
+/** Помечает ответ как несохранённый на сервере и пишет локальный снимок. */
+function markDraftPending(taskId: string): void {
+  pendingTaskIds.value = new Set(pendingTaskIds.value).add(taskId)
+  scheduleDraftPersist()
+}
+
+function clearDraftPending(taskIds: string[]): void {
+  if (!taskIds.length) {
+    return
+  }
+  const next = new Set(pendingTaskIds.value)
+  for (const taskId of taskIds) {
+    next.delete(taskId)
+  }
+  pendingTaskIds.value = next
+  const current = attempt.value
+  if (!next.size && current) {
+    removeAttemptDraft(current.attempt_id)
+  } else {
+    persistDraftNow()
+  }
+}
+
+/**
+ * Отправляет ожидающие ответы на сервер.
+ *
+ * Вызывается по кнопке, по таймеру и при возвращении связи. Ошибка сети не
+ * удаляет локальный черновик: ответы отправятся при следующей попытке.
+ */
+async function syncDraft(showToast = false): Promise<void> {
+  const current = attempt.value
+  if (!current || !isStudent.value || draftSaving.value || !pendingTaskIds.value.size) {
+    return
+  }
+  const taskIds = [...pendingTaskIds.value]
+  // Если ученик продолжит печатать, пока запрос в пути, сервер подтвердит
+  // только отправленный снимок. Более свежие правки должны остаться pending,
+  // иначе локальный черновик удалится вместе с несохранённым ответом.
+  const sentSignatures = new Map(taskIds.map(taskId => [taskId, draftSignature(taskId)]))
+  draftSaving.value = true
+  try {
+    await attemptsApi.saveDraft(
+      current.attempt_id,
+      taskIds.map(taskId => ({
+        task_id: taskId,
+        user_answer: answerOf(taskId),
+        payload: payloads.value[taskId] ?? undefined
+      }))
+    )
+    const confirmed = taskIds.filter(taskId => draftSignature(taskId) === sentSignatures.get(taskId))
+    clearDraftPending(confirmed)
+    if (showToast) {
+      toast.add({ title: 'Ответ сохранён', color: 'success' })
+    }
+  } catch (err) {
+    const status = httpStatus(err)
+    const permanent = status != null && [400, 403, 404, 422].includes(status)
+    if (permanent) {
+      // Сервер уже не примет этот ответ (попытка закрыта/удалена или ответ
+      // не относится к варианту). Повторять бессмысленно.
+      clearDraftPending(taskIds)
+      toast.add({
+        title: 'Не удалось сохранить ответ на сервере',
+        description: apiErrorMessage(err),
+        color: 'error'
+      })
+      return
+    }
+    // Сетевой обрыв/временная ошибка: ответ остаётся в localStorage.
+    if (showToast) {
+      toast.add({
+        title: 'Ответ сохранён на этом устройстве',
+        description: 'Отправим его на сервер, когда связь восстановится.',
+        color: 'warning'
+      })
+    }
+    if (!isRetryableError(err)) {
+      // Например, истёк токен: не теряем ответ, но и не долбим сервер.
+      return
+    }
+  } finally {
+    draftSaving.value = false
+  }
+}
+
+function retryPendingDraft(): void {
+  if (!pendingTaskIds.value.size || draftSaving.value || !attempt.value) {
+    return
+  }
+  void syncDraft(false)
 }
 
 function selectTask(index: number): void {
@@ -440,6 +624,8 @@ async function start() {
     const started = await attemptsApi.start(assignment.value.id)
     resetRun()
     attempt.value = started
+    const localDraft = readAttemptDraft(started.attempt_id)
+    const taskIds = new Set(started.tasks.map(task => task.task_id))
     const initial: Record<string, string> = {}
     const restored: Record<string, AnswerStatus> = {}
     const restoredPayloads: Record<string, ExtendedAnswer> = {}
@@ -454,9 +640,33 @@ async function start() {
         restored[task.task_id] = task.status
       }
     }
+    const restoredPending = (localDraft?.pending ?? []).filter(taskId => taskIds.has(taskId))
+    for (const taskId of restoredPending) {
+      const saved = localDraft?.answers[taskId]
+      if (!saved) {
+        continue
+      }
+      // Локальный черновик новее серверного: он появился при обрыве связи.
+      initial[taskId] = saved.user_answer ?? ''
+      if (saved.payload && typeof saved.payload === 'object') {
+        restoredPayloads[taskId] = saved.payload as ExtendedAnswer
+      } else {
+        Reflect.deleteProperty(restoredPayloads, taskId)
+      }
+    }
     answers.value = initial
     payloads.value = restoredPayloads
     statuses.value = restored
+    pendingTaskIds.value = new Set(restoredPending)
+    if (restoredPending.length) {
+      persistDraftNow()
+      toast.add({
+        title: 'Ответы восстановлены с этого устройства',
+        description: 'Отправляем их на сервер…',
+        color: 'info'
+      })
+      void syncDraft(false)
+    }
     if (started.resumed) {
       toast.add({
         title: 'Продолжаем попытку',
@@ -476,30 +686,17 @@ async function start() {
 }
 
 // ---- Черновик ответов (режим «Проверочная») ----
-// Ответ текущего задания сохраняется только по явному действию ученика.
+// Ответ текущего задания сохраняется по явному действию ученика. При обрыве
+// связи он остаётся в localStorage и отправляется повторно позже.
 async function saveActiveAnswer(): Promise<void> {
   const current = attempt.value
   const task = activeTask.value
-  if (!current || !task || isTrainer.value || !isStudent.value || draftSaving.value) {
+  if (!current || !task || isTrainer.value || !isStudent.value) {
     return
   }
-  draftSaving.value = true
-  try {
-    await attemptsApi.saveDraft(current.attempt_id, [{
-      task_id: task.task_id,
-      user_answer: answerOf(task.task_id),
-      payload: payloads.value[task.task_id] ?? undefined
-    }])
-    toast.add({ title: 'Ответ сохранён', color: 'success' })
-  } catch (err) {
-    toast.add({
-      title: 'Не удалось сохранить ответ',
-      description: apiErrorMessage(err),
-      color: 'error'
-    })
-  } finally {
-    draftSaving.value = false
-  }
+  markDraftPending(task.task_id)
+  persistDraftNow()
+  await syncDraft(true)
 }
 
 async function clearActiveAnswer(): Promise<void> {
@@ -522,6 +719,9 @@ async function checkActive() {
   if (!attempt.value || !task) {
     return
   }
+  markDraftPending(task.task_id)
+  persistDraftNow()
+  const sentSignature = draftSignature(task.task_id)
   checking.value = true
   try {
     const res = await attemptsApi.check(
@@ -535,11 +735,19 @@ async function checkActive() {
     if (res.correct_key != null) {
       correctKeys.value[task.task_id] = res.correct_key
     }
+    // Ответ принят и проверен сервером — локальный черновик больше не нужен.
+    // Но если за время проверки ответ изменился, сервер видел старый снимок:
+    // оставляем новую версию в очереди на отправку.
+    if (draftSignature(task.task_id) === sentSignature) {
+      clearDraftPending([task.task_id])
+    }
   } catch (err) {
     toast.add({
       title: 'Не удалось проверить ответ',
-      description: apiErrorMessage(err),
-      color: 'error'
+      description: isRetryableError(err)
+        ? 'Ответ сохранён на этом устройстве. Проверим и отправим, когда связь восстановится.'
+        : apiErrorMessage(err),
+      color: isRetryableError(err) ? 'warning' : 'error'
     })
   } finally {
     checking.value = false
@@ -593,12 +801,17 @@ async function sendAttempt(showErrorToast = true): Promise<string | null> {
   if (!current) {
     return null
   }
+  // Перед отправкой фиксируем ответы локально: если запрос оборвётся, при
+  // следующем открытии они восстановятся и отправятся повторно.
+  persistDraftNow()
   submitting.value = true
   try {
     const res = await attemptsApi.submit(current.attempt_id, attemptAnswerItems())
     result.value = res
     attempt.value = null
     review.value = null
+    pendingTaskIds.value = new Set()
+    removeAttemptDraft(current.attempt_id)
     // Не блокируем итоговый экран повторными запросами: они могут ждать
     // фоновое закрытие просроченных попыток на сервере.
     void refreshAfterSubmit(res.attempt_id)
@@ -721,6 +934,13 @@ async function finishExpiredModal() {
               <span class="text-sm text-muted">
                 Отвечено: {{ answeredCount }} из {{ tasks.length }}
               </span>
+              <UBadge
+                v-if="draftPending"
+                :label="`Не отправлено: ${draftPending}`"
+                color="warning"
+                icon="i-lucide-cloud-off"
+                variant="subtle"
+              />
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <UBadge
@@ -918,6 +1138,13 @@ async function finishExpiredModal() {
           </div>
 
           <p
+            v-if="isStudent"
+            class="text-xs text-muted"
+          >
+            Если связь оборвётся, ответ сохранится на этом устройстве и отправится на сервер автоматически.
+          </p>
+
+          <p
             v-if="activeIsExtended"
             class="text-xs text-muted"
           >
@@ -1031,6 +1258,12 @@ async function finishExpiredModal() {
             class="mt-4 text-sm text-muted"
           >
             Правильные ответы скрыл преподаватель. Видно, где задание решено верно, частично или неверно.
+          </p>
+          <p
+            v-if="assignment.show_solution && review?.solutions_revealed === false"
+            class="mt-2 text-sm text-muted"
+          >
+            Авторское решение станет доступно с попытки {{ assignment.solution_from_attempt }}.
           </p>
         </UCard>
 
@@ -1162,6 +1395,20 @@ async function finishExpiredModal() {
                 >{{ formatAnswerLines(activeReview.key) }}</span>
               </div>
             </div>
+
+            <div
+              v-if="activeReview.solve_text"
+              class="rounded-xl border border-primary/30 bg-primary/5 p-4"
+            >
+              <p class="mb-2 text-sm font-semibold text-highlighted">
+                Авторское решение
+              </p>
+              <div
+                class="task-content text-sm leading-relaxed text-toned space-y-2 [&_img]:max-w-full [&_img]:rounded-lg [&_pre]:overflow-auto [&_pre]:rounded [&_pre]:bg-elevated [&_pre]:p-2 [&_table]:w-full [&_table]:text-sm [&_td]:border [&_td]:border-default [&_td]:p-1"
+              >
+                <TaskHtml :html="activeReview.solve_text" />
+              </div>
+            </div>
           </div>
         </UCard>
 
@@ -1244,6 +1491,18 @@ async function finishExpiredModal() {
                 class="size-4 text-muted shrink-0"
               />
               <span>{{ assignment.show_answers ? 'Ответы показываются' : 'Ответы скрыты' }}</span>
+            </div>
+            <div
+              v-if="assignment.show_solution"
+              class="flex items-center gap-2 text-toned"
+            >
+              <UIcon
+                name="i-lucide-book-open-text"
+                class="size-4 text-muted shrink-0"
+              />
+              <span>
+                Решение — с попытки {{ assignment.solution_from_attempt }}
+              </span>
             </div>
           </div>
 

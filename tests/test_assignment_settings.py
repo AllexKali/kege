@@ -194,6 +194,58 @@ async def test_show_answers_default_true(client, teacher_headers, student_header
 
 
 # =====================================================================
+# Показ авторского решения (отдельно от ключей)
+# =====================================================================
+
+async def test_solution_visibility_from_attempt(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    aid = enrolled_assignment["assignment_id"]
+
+    # По умолчанию решение выключено.
+    default = (await client.get(f"/api/v1/assignments/{aid}", headers=teacher_headers)).json()
+    assert default["show_solution"] is False
+    assert default["solution_from_attempt"] == 1
+
+    r = await client.patch(
+        f"/api/v1/assignments/{aid}",
+        json={"show_solution": True, "solution_from_attempt": 2},
+        headers=teacher_headers,
+    )
+    assert r.status_code == 200, r.text
+    assert r.json()["show_solution"] is True
+    assert r.json()["solution_from_attempt"] == 2
+
+    first = await _start(client, student_headers, aid)
+    assert first["attempt_number"] == 1
+    await _submit_correct(client, student_headers, first)
+
+    d1 = (
+        await client.get(f"/api/v1/attempts/{first['attempt_id']}", headers=student_headers)
+    ).json()
+    assert d1["attempt_number"] == 1
+    assert d1["solutions_revealed"] is False
+    assert all(t["solve_text"] is None for t in d1["tasks"])
+
+    second = await _start(client, student_headers, aid)
+    assert second["attempt_number"] == 2
+    await _submit_correct(client, student_headers, second)
+
+    d2 = (
+        await client.get(f"/api/v1/attempts/{second['attempt_id']}", headers=student_headers)
+    ).json()
+    assert d2["attempt_number"] == 2
+    assert d2["solutions_revealed"] is True
+    assert any(t["solve_text"] == "<p>решение 1</p>" for t in d2["tasks"])
+
+    # Преподаватель видит решение в любой попытке.
+    staff = await client.get(f"/api/v1/attempts/{first['attempt_id']}", headers=teacher_headers)
+    assert staff.status_code == 200
+    assert staff.json()["solutions_revealed"] is True
+    assert any(t["solve_text"] for t in staff.json()["tasks"])
+
+
+# =====================================================================
 # Доступ: чужой ученик не может начать назначение
 # =====================================================================
 

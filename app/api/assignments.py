@@ -27,6 +27,12 @@ class AssignmentCreate(BaseModel):
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
+    show_solution: bool = Field(
+        False, description="Показывать ли ученику авторское решение после сдачи"
+    )
+    solution_from_attempt: int = Field(
+        1, ge=1, description="С какой попытки показывать решение"
+    )
     show_review: bool = Field(
         True, description="Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, 10.4)"
     )
@@ -58,6 +64,10 @@ class AssignmentUpdate(BaseModel):
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено")
     show_answers: Optional[bool] = Field(None, description="Показывать ли правильные ответы")
+    show_solution: Optional[bool] = Field(None, description="Показывать ли авторское решение")
+    solution_from_attempt: Optional[int] = Field(
+        None, ge=1, description="С какой попытки показывать решение"
+    )
     show_review: Optional[bool] = Field(None, description="Показывать ли результаты проверки Части 2")
     allow_resubmit_part2: Optional[bool] = Field(None, description="Разрешить менять ответы Части 2")
     mode: Optional[Literal["trainer", "exam"]] = Field(None, description="Режим прохождения")
@@ -74,6 +84,12 @@ class AssignmentBulkCreate(BaseModel):
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
+    show_solution: bool = Field(
+        False, description="Показывать ли ученику авторское решение после сдачи"
+    )
+    solution_from_attempt: int = Field(
+        1, ge=1, description="С какой попытки показывать решение"
+    )
     show_review: bool = Field(True, description="Показывать ли результаты ручной проверки Части 2")
     allow_resubmit_part2: bool = Field(False, description="Разрешить менять ответы Части 2 после сдачи")
     mode: Literal["trainer", "exam"] = Field("exam", description="Режим прохождения")
@@ -104,6 +120,8 @@ class AssignmentResponse(BaseModel):
     deadline: Optional[datetime]
     max_attempts: Optional[int]
     show_answers: bool
+    show_solution: bool = False
+    solution_from_attempt: int = 1
     show_review: bool = True
     allow_resubmit_part2: bool = False
     mode: str
@@ -172,6 +190,8 @@ async def _serialize_assignments(
             deadline=a.deadline,
             max_attempts=a.max_attempts,
             show_answers=a.show_answers,
+            show_solution=a.show_solution,
+            solution_from_attempt=a.solution_from_attempt,
             show_review=a.show_review,
             allow_resubmit_part2=a.allow_resubmit_part2,
             mode=a.mode,
@@ -266,6 +286,8 @@ async def create_assignment(
         deadline=assignment_in.deadline,
         max_attempts=assignment_in.max_attempts,
         show_answers=assignment_in.show_answers,
+        show_solution=assignment_in.show_solution,
+        solution_from_attempt=assignment_in.solution_from_attempt,
         show_review=assignment_in.show_review,
         allow_resubmit_part2=assignment_in.allow_resubmit_part2,
         mode=assignment_in.mode,
@@ -398,6 +420,8 @@ async def create_assignments_bulk(
                 deadline=assignment_in.deadline,
                 max_attempts=assignment_in.max_attempts,
                 show_answers=assignment_in.show_answers,
+                show_solution=assignment_in.show_solution,
+                solution_from_attempt=assignment_in.solution_from_attempt,
                 show_review=assignment_in.show_review,
                 allow_resubmit_part2=assignment_in.allow_resubmit_part2,
                 mode=assignment_in.mode,
@@ -415,6 +439,8 @@ async def create_assignments_bulk(
                 deadline=assignment_in.deadline,
                 max_attempts=assignment_in.max_attempts,
                 show_answers=assignment_in.show_answers,
+                show_solution=assignment_in.show_solution,
+                solution_from_attempt=assignment_in.solution_from_attempt,
                 show_review=assignment_in.show_review,
                 allow_resubmit_part2=assignment_in.allow_resubmit_part2,
                 mode=assignment_in.mode,
@@ -538,6 +564,13 @@ async def update_assignment(
         assignment.max_attempts = data.max_attempts
     if "show_answers" in data.model_fields_set and data.show_answers is not None:
         assignment.show_answers = data.show_answers
+    if "show_solution" in data.model_fields_set and data.show_solution is not None:
+        assignment.show_solution = data.show_solution
+    if (
+        "solution_from_attempt" in data.model_fields_set
+        and data.solution_from_attempt is not None
+    ):
+        assignment.solution_from_attempt = data.solution_from_attempt
     if "show_review" in data.model_fields_set and data.show_review is not None:
         assignment.show_review = data.show_review
     if "allow_resubmit_part2" in data.model_fields_set and data.allow_resubmit_part2 is not None:

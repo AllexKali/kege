@@ -434,6 +434,10 @@ export interface AssignmentResponse {
   deadline: string | null
   max_attempts: number | null
   show_answers: boolean
+  /** Показывать ли ученику авторское решение после сдачи. */
+  show_solution: boolean
+  /** С какой попытки показывать решение. */
+  solution_from_attempt: number
   /** Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, 10.4). */
   show_review: boolean
   /** Разрешить менять ответы Части 2 после сдачи (ТЗ, 11). */
@@ -457,6 +461,8 @@ export interface AssignmentCreate {
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
+  show_solution?: boolean
+  solution_from_attempt?: number
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
@@ -472,6 +478,8 @@ export interface AssignmentBulkCreate {
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
+  show_solution?: boolean
+  solution_from_attempt?: number
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
@@ -488,6 +496,8 @@ export interface AssignmentUpdate {
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
+  show_solution?: boolean
+  solution_from_attempt?: number
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
@@ -526,6 +536,8 @@ export interface StartedAttempt {
   assignment_id?: number | null
   test_template_id?: number
   mode?: AssignmentMode
+  /** Порядковый номер попытки по этому назначению (1, 2, …). */
+  attempt_number?: number
   started_at: string
   /** true, если попытка была возобновлена, а не создана заново. */
   resumed?: boolean
@@ -631,6 +643,8 @@ export interface AttemptTaskDetail {
   review?: ReviewResult | null
   /** Эталонный ответ рубрики (показывается при `show_answers`). */
   reference_answer?: string | null
+  /** Авторское решение (показывается при `show_solution` и нужной попытке). */
+  solve_text?: string | null
 }
 
 export interface AttemptDetail {
@@ -646,8 +660,14 @@ export interface AttemptDetail {
   total_tasks: number
   max_score?: number
   answers_revealed: boolean
+  /** Разрешено ли показывать авторские решения в этой попытке. */
+  solutions_revealed?: boolean
   review_revealed?: boolean
   review_status?: AttemptReviewStatus | null
+  /** Номер этой попытки по назначению. */
+  attempt_number?: number
+  /** С какой попытки назначение разрешает решение. */
+  solution_from_attempt?: number
   started_at: string
   finished_at: string | null
   tasks: AttemptTaskDetail[]
@@ -659,6 +679,8 @@ export interface AttemptSummary {
   test_template_id: number
   variant_title: string | null
   mode: 'trainer' | 'exam' | null
+  /** Порядковый номер попытки по назначению. */
+  attempt_number?: number
   is_finished: boolean
   score: number | null
   max_score: number | null

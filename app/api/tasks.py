@@ -562,8 +562,22 @@ def _task_validation_errors(task: Task, data: TaskUpdate) -> list[str]:
         return []
 
     exam_number = data.exam_number if data.exam_number is not None else task.exam_number
-    part = data.part if data.part is not None else task.part
-    max_score = data.max_score if data.max_score is not None else task.max_score
+    # При смене номера задания профиль может требовать другую часть и максимум
+    # баллов. Если клиент их не прислал, берём значения из профиля, иначе
+    # правка номера упиралась бы в старые часть/баллы.
+    new_spec = profile.task_spec(data.exam_number) if data.exam_number is not None else None
+    if data.part is not None:
+        part = data.part
+    elif new_spec is not None:
+        part = new_spec.part
+    else:
+        part = task.part
+    if data.max_score is not None:
+        max_score = data.max_score
+    elif new_spec is not None and new_spec.max_score is not None:
+        max_score = new_spec.max_score
+    else:
+        max_score = task.max_score
     answer_type = data.answer_type if data.answer_type is not None else task.answer_type
     answer_spec = data.answer_spec if data.answer_spec is not None else task.answer_spec
     scoring_config = data.scoring_config if data.scoring_config is not None else task.scoring_config
@@ -658,6 +672,26 @@ async def update_task(
         task.is_hidden = data.is_hidden
     if data.exam_number is not None:
         task.exam_number = data.exam_number
+        # number — номер задания ЕГЭ (KIM), по нему считается максимум баллов
+        # и легаси-проверка информатики. Держим его синхронным с exam_number.
+        task.number = data.exam_number
+        spec = get_profile(task.subject) if not task.is_free_response else None
+        spec = spec.task_spec(data.exam_number) if spec is not None else None
+        if data.part is None and spec is not None:
+            task.part = spec.part
+        if (
+            data.max_score is None
+            and spec is not None
+            and spec.max_score is not None
+        ):
+            task.max_score = spec.max_score
+        elif (
+            data.max_score is None
+            and not task.is_free_response
+            and task.subject == "informatics"
+            and task.scoring_config is None
+        ):
+            task.max_score = task_max_points(task.number, task.key)
     if data.part is not None:
         task.part = data.part
     if data.max_score is not None:

@@ -524,6 +524,15 @@ class Assignment(Base):
     max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Показывать ли ученику правильные ответы после сдачи
     show_answers: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
+    # Показывать ли ученику авторское решение (solve_text) после сдачи.
+    # Не зависит от show_answers: решение можно показать, скрыв ключ.
+    show_solution: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
+    # С какой завершённой попытки показывать решение (1 — сразу после первой).
+    solution_from_attempt: Mapped[int] = mapped_column(
+        Integer, default=1, server_default="1", nullable=False
+    )
     # Показывать ли ученику результаты ручной проверки Части 2 (ТЗ, раздел 10.4)
     show_review: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true", nullable=False)
     # Разрешить ученику менять ответы Части 2 после сдачи (ТЗ, раздел 11, опционально)
@@ -566,6 +575,9 @@ class TestAttempt(Base):
     assignment_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("assignments.id", ondelete="SET NULL"), nullable=True)
     test_template_id: Mapped[int] = mapped_column(Integer, ForeignKey("test_templates.id", ondelete="CASCADE"), nullable=False)
     student_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    # Номер попытки ученика по этому назначению (1, 2, …). Нужен, чтобы
+    # показывать решение не раньше заданной попытки и в истории.
+    attempt_number: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

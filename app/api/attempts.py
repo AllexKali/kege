@@ -581,29 +581,30 @@ async def start_test_attempt(
         await session.commit()
 
     if attempt is None:
-        # 8. Проверяем лимит попыток, если он задан
-        if assignment.max_attempts is not None:
-            attempts_made = (
-                await session.execute(
-                    select(func.count())
-                    .select_from(TestAttempt)
-                    .where(
-                        TestAttempt.assignment_id == assignment.id,
-                        TestAttempt.student_id == current_user.id,
-                    )
+        # 8. Считаем попытки ученика по этому назначению. Номер нужен и для
+        #    лимита, и для настройки «решение с попытки N».
+        attempts_made = (
+            await session.execute(
+                select(func.count())
+                .select_from(TestAttempt)
+                .where(
+                    TestAttempt.assignment_id == assignment.id,
+                    TestAttempt.student_id == current_user.id,
                 )
-            ).scalar_one()
-            if attempts_made >= assignment.max_attempts:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Исчерпан лимит попыток ({assignment.max_attempts})",
-                )
+            )
+        ).scalar_one()
+        if assignment.max_attempts is not None and attempts_made >= assignment.max_attempts:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Исчерпан лимит попыток ({assignment.max_attempts})",
+            )
 
         # 9. Создаем попытку (TestAttempt)
         attempt = TestAttempt(
             assignment_id=assignment.id,
             test_template_id=assignment.test_template_id,
             student_id=current_user.id,
+            attempt_number=attempts_made + 1,
             started_at=datetime.utcnow()
         )
         session.add(attempt)
@@ -691,6 +692,7 @@ async def start_test_attempt(
         "assignment_id": assignment.id,
         "test_template_id": assignment.test_template_id,
         "mode": assignment.mode,
+        "attempt_number": attempt.attempt_number,
         "started_at": attempt.started_at,
         "resumed": resumed,
         "tasks": tasks_for_student
@@ -1004,6 +1006,7 @@ class AttemptSummary(BaseModel):
     test_template_id: int
     variant_title: Optional[str] = None
     mode: Optional[str] = None
+    attempt_number: int = 1
     is_finished: bool
     score: Optional[float] = None
     # Тестовый балл по шкале перевода (ТЗ, раздел 12); None, если шкалы нет.
@@ -1081,6 +1084,7 @@ async def list_my_attempts(
                 test_template_id=a.test_template_id,
                 variant_title=titles.get(a.test_template_id),
                 mode=modes.get(a.assignment_id) if a.assignment_id is not None else None,
+                attempt_number=a.attempt_number,
                 is_finished=a.finished_at is not None,
                 score=a.score,
                 test_score=test_score,
@@ -1129,6 +1133,9 @@ class AttemptTaskDetail(BaseModel):
     review: Optional[dict] = None
     # Эталонный ответ рубрики (ТЗ, раздел 10.4): ученику — только при ``show_answers``.
     reference_answer: Optional[str] = None
+    # Авторское решение (Task.solve_text): ученику — только когда в назначении
+    # включён ``show_solution`` и номер попытки достиг ``solution_from_attempt``.
+    solve_text: Optional[str] = None
 
 
 @router.get("/{attempt_id}")
@@ -1176,6 +1183,10 @@ async def get_attempt_details(
     reveal_answers = True
     # Учитываем настройку «показывать ли результаты ручной проверки Части 2».
     reveal_review = True
+    # Авторское решение показывается отдельно от ключа и не раньше указанной
+    # попытки. Преподавателю решение доступно всегда.
+    reveal_solutions = is_staff
+    assignment = None
     if is_owner and not is_staff and attempt.assignment_id is not None:
         assignment = (
             await session.execute(select(Assignment).where(Assignment.id == attempt.assignment_id))
@@ -1185,6 +1196,10 @@ async def get_attempt_details(
                 reveal_answers = False
             if not assignment.show_review:
                 reveal_review = False
+            reveal_solutions = bool(
+                assignment.show_solution
+                and attempt.attempt_number >= assignment.solution_from_attempt
+            )
 
     # Задачи варианта
     rows = (
@@ -1258,6 +1273,7 @@ async def get_attempt_details(
                 payload=ans.payload if ans else None,
                 review=review_view,
                 reference_answer=reference_by_task.get(task.id),
+                solve_text=task.solve_text if reveal_solutions else None,
             )
         )
 
@@ -1277,7 +1293,10 @@ async def get_attempt_details(
         "total_tasks": len(tasks),
         "max_score": max_score,
         "answers_revealed": reveal_answers,
+        "solutions_revealed": reveal_solutions,
         "review_revealed": reveal_review,
+        "attempt_number": attempt.attempt_number,
+        "solution_from_attempt": assignment.solution_from_attempt if assignment else 1,
         "review_status": _review_status_for(attempt, pending_attempts, part2_attempts),
         "started_at": attempt.started_at,
         "finished_at": attempt.finished_at,

@@ -383,6 +383,29 @@ async def test_patch_task_structural_fields(client, admin_headers):
     assert ok.json()["text"] == "Новое условие"
 
 
+async def test_patch_exam_number_updates_kim_number(client, admin_headers):
+    """Номер задания ЕГЭ можно исправить после создания (Task.number тоже)."""
+    variant_id = await _new_variant(client, admin_headers, subject="informatics")
+    created = await client.post(
+        f"/api/v1/tasks/variants/{variant_id}/tasks",
+        json={"exam_number": 1, "answer_type": "text", "key": "42", "text": "t"},
+        headers=admin_headers,
+    )
+    assert created.status_code == 201, created.text
+    task_id = created.json()["id"]
+    assert created.json()["number"] == 1
+    assert created.json()["exam_number"] == 1
+
+    resp = await client.patch(
+        f"/api/v1/tasks/{task_id}",
+        json={"exam_number": 5},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["number"] == 5
+    assert resp.json()["exam_number"] == 5
+
+
 async def test_patch_task_invalid_scoring_config(client, admin_headers):
     variant_id = await _new_variant(client, admin_headers)
     created = await client.post(

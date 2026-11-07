@@ -696,7 +696,6 @@ async function save() {
               v-else
               v-model="examNumber"
               :items="(profile?.tasks ?? []).map(item => ({ label: `№${item.exam_number}`, value: item.exam_number }))"
-              :disabled="isEdit"
               class="w-full"
             />
           </UFormField>

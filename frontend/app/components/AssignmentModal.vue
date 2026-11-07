@@ -49,6 +49,8 @@ const deadline = ref('')
 const limitAttempts = ref(false)
 const maxAttempts = ref(1)
 const showAnswers = ref(true)
+const showSolution = ref(false)
+const solutionFromAttempt = ref(1)
 const showReview = ref(true)
 const allowResubmitPart2 = ref(false)
 const showIntro = ref(true)
@@ -107,6 +109,8 @@ watch(open, (value) => {
     limitAttempts.value = a.max_attempts != null
     maxAttempts.value = a.max_attempts ?? 1
     showAnswers.value = a.show_answers
+    showSolution.value = a.show_solution
+    solutionFromAttempt.value = a.solution_from_attempt || 1
     showReview.value = a.show_review
     allowResubmitPart2.value = a.allow_resubmit_part2
     showIntro.value = a.show_intro !== false
@@ -121,6 +125,8 @@ watch(open, (value) => {
     limitAttempts.value = false
     maxAttempts.value = 1
     showAnswers.value = true
+    showSolution.value = false
+    solutionFromAttempt.value = 1
     showReview.value = true
     allowResubmitPart2.value = false
     showIntro.value = true
@@ -171,6 +177,8 @@ async function save() {
         deadline: deadlineIso,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
+        show_solution: showSolution.value,
+        solution_from_attempt: solutionFromAttempt.value,
         show_review: showReview.value,
         allow_resubmit_part2: allowResubmitPart2.value,
         mode: mode.value,
@@ -184,6 +192,8 @@ async function save() {
         deadline: deadlineIso,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
+        show_solution: showSolution.value,
+        solution_from_attempt: solutionFromAttempt.value,
         show_review: showReview.value,
         allow_resubmit_part2: allowResubmitPart2.value,
         mode: mode.value,
@@ -207,6 +217,8 @@ async function save() {
           deadline: deadlineIso,
           max_attempts: limitAttempts.value ? maxAttempts.value : null,
           show_answers: showAnswers.value,
+          show_solution: showSolution.value,
+          solution_from_attempt: solutionFromAttempt.value,
           show_review: showReview.value,
           allow_resubmit_part2: allowResubmitPart2.value,
           mode: mode.value,
@@ -413,8 +425,28 @@ async function save() {
         <USwitch
           v-model="showAnswers"
           label="Показывать правильные ответы"
-          description="Ученик увидит верные ответы и разбор после сдачи."
+          description="Ученик увидит верные ответы после сдачи. Авторское решение настраивается отдельно."
         />
+
+        <div class="space-y-3 rounded-lg border border-default p-4">
+          <USwitch
+            v-model="showSolution"
+            label="Показывать авторское решение"
+            description="Ученик увидит разбор задания после сдачи, если попытка достигла указанного номера."
+          />
+          <div
+            v-if="showSolution"
+            class="flex flex-wrap items-center gap-3"
+          >
+            <span class="text-sm text-muted">Начиная с попытки</span>
+            <UInputNumber
+              v-model="solutionFromAttempt"
+              :min="1"
+              :max="100"
+              class="w-28"
+            />
+          </div>
+        </div>
 
         <USwitch
           v-model="showReview"
