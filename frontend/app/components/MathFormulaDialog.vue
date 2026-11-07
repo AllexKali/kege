@@ -38,14 +38,35 @@ interface MathfieldLike extends HTMLElement {
   executeCommand: (command: string) => void
 }
 
+/** Глобальная виртуальная клавиатура MathLive (рендерится в `document.body`). */
+interface VirtualKeyboardLike {
+  visible: boolean
+  addEventListener: (type: string, callback: () => void) => void
+  removeEventListener: (type: string, callback: () => void) => void
+}
+
 const field = ref<HTMLElement | null>(null)
 const latexText = ref(props.latex)
 const display = ref(props.display)
 const error = ref('')
+/** Клавиатура открыта: клик по ней не должен считаться кликом «мимо окна». */
+const keyboardVisible = ref(false)
 
 const fieldElement = (): MathfieldLike | null => field.value as MathfieldLike | null
+const virtualKeyboard = (): VirtualKeyboardLike | null =>
+  (window as unknown as { mathVirtualKeyboard?: VirtualKeyboardLike }).mathVirtualKeyboard ?? null
+
+function onKeyboardToggle(): void {
+  keyboardVisible.value = Boolean(virtualKeyboard()?.visible)
+}
 
 onMounted(async () => {
+  const keyboard = virtualKeyboard()
+  if (keyboard) {
+    keyboard.addEventListener('virtual-keyboard-toggle', onKeyboardToggle)
+    keyboardVisible.value = keyboard.visible
+  }
+
   await nextTick()
   const mathfield = fieldElement()
   if (!mathfield) {
@@ -53,6 +74,10 @@ onMounted(async () => {
   }
   mathfield.value = props.latex
   mathfield.focus()
+})
+
+onBeforeUnmount(() => {
+  virtualKeyboard()?.removeEventListener('virtual-keyboard-toggle', onKeyboardToggle)
 })
 
 /** Ввод в MathLive обновляет текстовое поле LaTeX (обратной петли нет). */
@@ -74,7 +99,15 @@ function onLatexChange(value: string): void {
 }
 
 function toggleKeyboard(): void {
-  fieldElement()?.executeCommand('toggleVirtualKeyboard')
+  const mathfield = fieldElement()
+  if (!mathfield) {
+    return
+  }
+  // Кнопка забирает фокус у поля, и MathLive прячет клавиатуру через 300 мс.
+  // Возвращаем фокус до переключения, а `pointerdown.prevent` ниже не даёт
+  // кнопке забрать его повторно.
+  mathfield.focus()
+  mathfield.executeCommand('toggleVirtualKeyboard')
 }
 
 function toggleDisplay(): void {
@@ -106,6 +139,7 @@ function onOpenChange(open: boolean): void {
     :open="true"
     title="Формула"
     description="Наберите формулу или вставьте LaTeX — на странице задания она отрендерится через KaTeX."
+    :dismissible="!keyboardVisible"
     :ui="{ content: 'max-w-2xl' }"
     @update:open="onOpenChange"
   >
@@ -124,6 +158,7 @@ function onOpenChange(open: boolean): void {
             :variant="display ? 'solid' : 'outline'"
             icon="i-lucide-align-center"
             :label="display ? 'Блочная формула' : 'Строчная формула'"
+            @pointerdown.prevent
             @click="toggleDisplay"
           />
           <UButton
@@ -132,6 +167,7 @@ function onOpenChange(open: boolean): void {
             variant="outline"
             icon="i-lucide-keyboard"
             label="Клавиатура"
+            @pointerdown.prevent
             @click="toggleKeyboard"
           />
           <span class="text-xs text-muted">
