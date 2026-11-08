@@ -25,6 +25,10 @@ export function mediaIdFromUrl(url: string | null | undefined): string | null {
 
 /** Авторизованно скачивает медиа и возвращает `blob:`-URL (кэш на сессию). */
 export function mediaBlobUrl(id: string): Promise<string | null> {
+  if (!id) {
+    // Пустой id дал бы запрос `GET /api/v1/media/` и 405.
+    return Promise.resolve(null)
+  }
   const cached = blobCache.get(id)
   if (cached) {
     return cached

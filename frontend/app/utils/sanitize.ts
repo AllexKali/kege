@@ -3,6 +3,39 @@ import katex from 'katex'
 const FORBIDDEN_TAGS = ['script', 'style', 'iframe', 'object', 'embed', 'link', 'meta', 'form', 'base']
 const DIRTY_ATTRS = new Set(['srcdoc', 'formaction', 'xlink:href'])
 
+const MEDIA_API_PATH = '/api/v1/media'
+const MEDIA_ID_RE = /^[0-9a-fA-F-]{36}$/
+const MEDIA_URL_ATTRS = new Set(['src', 'href', 'poster'])
+
+/**
+ * Ссылка на медиа без корректного UUID превращается в запрос
+ * `GET /api/v1/media/`, на который backend отвечает 405. Такие ссылки
+ * появляются из старых/битых заданий; убираем атрибут до того, как HTML
+ * попадёт в `v-html`, иначе браузер успевает запросить несуществующий ресурс.
+ */
+function hasInvalidMediaPath(value: string): boolean {
+  if (!value.includes(MEDIA_API_PATH)) {
+    return false
+  }
+  let pathname: string
+  try {
+    pathname = new URL(value, window.location.origin).pathname
+  } catch {
+    return false
+  }
+  const markerIndex = pathname.indexOf(MEDIA_API_PATH)
+  if (markerIndex === -1) {
+    return false
+  }
+  const rest = pathname.slice(markerIndex + MEDIA_API_PATH.length)
+  // Похожие пути вроде `/api/v1/media-file` — не наш endpoint.
+  if (rest && !rest.startsWith('/')) {
+    return false
+  }
+  const mediaId = rest.replace(/^\//, '')
+  return !MEDIA_ID_RE.test(mediaId)
+}
+
 /**
  * Мягкая очистка HTML условия задачи (текст приходит с kompege.ru).
  * Убирает потенциально опасные теги, обработчики событий и javascript:-ссылки,
@@ -31,7 +64,8 @@ export function sanitizeHtml(html: string | null | undefined): string {
       const name = attr.name.toLowerCase()
       const value = attr.value.trim().toLowerCase()
       const isJsUrl = (name === 'href' || name === 'src') && value.startsWith('javascript:')
-      if (name.startsWith('on') || DIRTY_ATTRS.has(name) || isJsUrl) {
+      const isBrokenMedia = MEDIA_URL_ATTRS.has(name) && hasInvalidMediaPath(attr.value)
+      if (name.startsWith('on') || DIRTY_ATTRS.has(name) || isJsUrl || isBrokenMedia) {
         el.removeAttribute(attr.name)
       }
     }
