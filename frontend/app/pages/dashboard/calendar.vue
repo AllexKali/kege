@@ -239,23 +239,65 @@ onMounted(async () => {
   <div class="mx-auto w-full max-w-7xl space-y-6 p-4 sm:p-6">
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <p class="text-sm text-muted">Расписание, дедлайны и сдачи в одном месте</p>
-        <h1 class="mt-1 text-2xl font-semibold capitalize text-highlighted">{{ monthLabel }}</h1>
+        <p class="text-sm text-muted">
+          Расписание, дедлайны и сдачи в одном месте
+        </p>
+        <h1 class="mt-1 text-2xl font-semibold capitalize text-highlighted">
+          {{ monthLabel }}
+        </h1>
       </div>
       <div class="flex items-center gap-2">
-        <UButton label="Сегодня" color="neutral" variant="outline" @click="goToday" />
-        <UButton icon="i-lucide-chevron-left" color="neutral" variant="outline" aria-label="Предыдущий месяц" @click="changeMonth(-1)" />
-        <UButton icon="i-lucide-chevron-right" color="neutral" variant="outline" aria-label="Следующий месяц" @click="changeMonth(1)" />
-        <UButton v-if="isTeacher" label="Добавить занятие" icon="i-lucide-plus" color="primary" @click="startNewEvent" />
+        <UButton
+          label="Сегодня"
+          color="neutral"
+          variant="outline"
+          @click="goToday"
+        />
+        <UButton
+          icon="i-lucide-chevron-left"
+          color="neutral"
+          variant="outline"
+          aria-label="Предыдущий месяц"
+          @click="changeMonth(-1)"
+        />
+        <UButton
+          icon="i-lucide-chevron-right"
+          color="neutral"
+          variant="outline"
+          aria-label="Следующий месяц"
+          @click="changeMonth(1)"
+        />
+        <UButton
+          v-if="isTeacher"
+          label="Добавить занятие"
+          icon="i-lucide-plus"
+          color="primary"
+          @click="startNewEvent"
+        />
       </div>
     </div>
 
-    <UAlert v-if="errorMessage" color="error" variant="subtle" icon="i-lucide-triangle-alert" :description="errorMessage" />
+    <UAlert
+      v-if="errorMessage"
+      color="error"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      :description="errorMessage"
+    />
 
     <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
-      <UCard :ui="{ body: 'p-0 sm:p-0' }" class="overflow-hidden">
+      <UCard
+        :ui="{ body: 'p-0 sm:p-0' }"
+        class="overflow-hidden"
+      >
         <div class="grid grid-cols-7 border-b border-default bg-elevated/40">
-          <div v-for="weekday in weekdays" :key="weekday" class="py-2 text-center text-xs font-medium text-muted">{{ weekday }}</div>
+          <div
+            v-for="weekday in weekdays"
+            :key="weekday"
+            class="py-2 text-center text-xs font-medium text-muted"
+          >
+            {{ weekday }}
+          </div>
         </div>
         <div class="grid grid-cols-7 border-l border-default">
           <button
@@ -265,63 +307,180 @@ onMounted(async () => {
             :class="dayClass(day)"
             @click="selectedDay = day"
           >
-            <span :class="[
-              'inline-flex size-7 items-center justify-center rounded-full text-sm',
-              localDateKey(day) === todayKey ? 'bg-primary font-semibold text-white' : ''
-            ]">{{ day.getDate() }}</span>
+            <span
+              :class="[
+                'inline-flex size-7 items-center justify-center rounded-full text-sm',
+                localDateKey(day) === todayKey ? 'bg-primary font-semibold text-white' : ''
+              ]"
+            >{{ day.getDate() }}</span>
             <div class="mt-1 space-y-1">
-              <div v-for="item in itemsForDay(day).slice(0, 2)" :key="item.id" class="flex min-w-0 items-center gap-1 text-[10px] sm:text-xs">
+              <div
+                v-for="item in itemsForDay(day).slice(0, 2)"
+                :key="item.id"
+                class="flex min-w-0 items-center gap-1 text-[10px] sm:text-xs"
+              >
                 <span :class="['size-1.5 shrink-0 rounded-full', colorClass(item.color)]" />
                 <span class="truncate">{{ item.title }}</span>
               </div>
-              <p v-if="itemsForDay(day).length > 2" class="pl-2 text-[10px] text-muted">+{{ itemsForDay(day).length - 2 }} ещё</p>
+              <p
+                v-if="itemsForDay(day).length > 2"
+                class="pl-2 text-[10px] text-muted"
+              >
+                +{{ itemsForDay(day).length - 2 }} ещё
+              </p>
             </div>
           </button>
         </div>
-        <div v-if="loading" class="border-t border-default px-4 py-2 text-xs text-muted">Обновляем календарь…</div>
+        <div
+          v-if="loading"
+          class="border-t border-default px-4 py-2 text-xs text-muted"
+        >
+          Обновляем календарь…
+        </div>
       </UCard>
 
       <UCard>
         <template #header>
           <div>
-            <p class="text-xs font-medium uppercase tracking-wide text-muted">План на день</p>
-            <h2 class="mt-1 font-semibold capitalize text-highlighted">{{ selectedLabel }}</h2>
+            <p class="text-xs font-medium uppercase tracking-wide text-muted">
+              План на день
+            </p>
+            <h2 class="mt-1 font-semibold capitalize text-highlighted">
+              {{ selectedLabel }}
+            </h2>
           </div>
         </template>
-        <div v-if="!selectedItems.length" class="py-8 text-center">
-          <UIcon name="i-lucide-calendar-check" class="mx-auto size-8 text-dimmed" />
-          <p class="mt-2 text-sm text-muted">На этот день событий нет</p>
-          <UButton v-if="isTeacher" label="Запланировать занятие" variant="link" class="mt-1" @click="startNewEvent" />
+        <div
+          v-if="!selectedItems.length"
+          class="py-8 text-center"
+        >
+          <UIcon
+            name="i-lucide-calendar-check"
+            class="mx-auto size-8 text-dimmed"
+          />
+          <p class="mt-2 text-sm text-muted">
+            На этот день событий нет
+          </p>
+          <UButton
+            v-if="isTeacher"
+            label="Запланировать занятие"
+            variant="link"
+            class="mt-1"
+            @click="startNewEvent"
+          />
         </div>
-        <div v-else class="space-y-3">
-          <article v-for="item in selectedItems" :key="item.id" class="rounded-xl border border-default p-3">
+        <div
+          v-else
+          class="space-y-3"
+        >
+          <article
+            v-for="item in selectedItems"
+            :key="item.id"
+            class="rounded-xl border border-default p-3"
+          >
             <div class="flex items-start gap-3">
               <span :class="['mt-1.5 size-2.5 shrink-0 rounded-full', colorClass(item.color)]" />
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <h3 class="font-medium text-highlighted">{{ item.title }}</h3>
-                  <UBadge :label="item.kind === 'lesson' ? 'Занятие' : 'Задание'" :color="item.kind === 'lesson' ? 'primary' : 'neutral'" variant="subtle" size="xs" />
+                  <h3 class="font-medium text-highlighted">
+                    {{ item.title }}
+                  </h3>
+                  <UBadge
+                    :label="item.kind === 'lesson' ? 'Занятие' : 'Задание'"
+                    :color="item.kind === 'lesson' ? 'primary' : 'neutral'"
+                    variant="subtle"
+                    size="xs"
+                  />
                 </div>
                 <p class="mt-1 text-xs text-muted">
-                  {{ formatTime(item.start_time) }}<template v-if="item.end_time">–{{ formatTime(item.end_time) }}</template>
-                  <template v-if="item.group_name"> · {{ item.group_name }}</template>
-                  <template v-if="item.student_name"> · {{ item.student_name }}</template>
+                  {{ formatTime(item.start_time) }}<template v-if="item.end_time">
+                    –{{ formatTime(item.end_time) }}
+                  </template>
+                  <template v-if="item.group_name">
+                    · {{ item.group_name }}
+                  </template>
+                  <template v-if="item.student_name">
+                    · {{ item.student_name }}
+                  </template>
                 </p>
-                <div v-if="item.soft_deadline || item.deadline || item.submitted_at" class="mt-3 space-y-1 text-xs">
-                  <p v-if="item.soft_deadline" class="text-amber-600 dark:text-amber-400">Мягкий срок: {{ formatDate(item.soft_deadline) }}</p>
-                  <p v-if="item.deadline" class="text-error">Крайний срок: {{ formatDate(item.deadline) }}</p>
-                  <p v-if="item.submitted_at" class="text-success">Сдано: {{ formatDate(item.submitted_at) }}</p>
-                  <p v-if="item.submissions.length" class="text-muted">Сдали: {{ item.submissions.length }} учен.</p>
+                <div
+                  v-if="item.soft_deadline || item.deadline || item.submitted_at"
+                  class="mt-3 space-y-1 text-xs"
+                >
+                  <p
+                    v-if="item.soft_deadline"
+                    class="text-amber-600 dark:text-amber-400"
+                  >
+                    Мягкий срок: {{ formatDate(item.soft_deadline) }}
+                  </p>
+                  <p
+                    v-if="item.deadline"
+                    class="text-error"
+                  >
+                    Крайний срок: {{ formatDate(item.deadline) }}
+                  </p>
+                  <p
+                    v-if="item.submitted_at"
+                    class="text-success"
+                  >
+                    Сдано: {{ formatDate(item.submitted_at) }}
+                  </p>
+                  <p
+                    v-if="item.submissions.length"
+                    class="text-muted"
+                  >
+                    Сдали: {{ item.submissions.length }} учен.
+                  </p>
                 </div>
-                <p v-if="item.comment" class="mt-2 whitespace-pre-wrap text-sm text-toned">{{ item.comment }}</p>
+                <p
+                  v-if="item.comment"
+                  class="mt-2 whitespace-pre-wrap text-sm text-toned"
+                >
+                  {{ item.comment }}
+                </p>
                 <div class="mt-3 flex flex-wrap gap-2">
-                  <UButton v-if="item.meeting_url" :to="item.meeting_url" target="_blank" rel="noopener noreferrer" label="Подключиться" icon="i-lucide-video" size="xs" color="primary" variant="soft" />
-                  <UButton v-if="item.kind === 'assignment' && item.assignment_id" :to="isTeacher ? '/dashboard/assignments' : `/dashboard/assignments/${item.assignment_id}`" :label="isTeacher ? 'Открыть назначение' : 'Перейти к заданию'" icon="i-lucide-arrow-up-right" size="xs" color="neutral" variant="outline" />
-                  <UButton v-if="isTeacher && item.kind === 'lesson'" label="Изменить" icon="i-lucide-pencil" size="xs" color="neutral" variant="ghost" @click="editEvent(item)" />
+                  <UButton
+                    v-if="item.meeting_url"
+                    :to="item.meeting_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    label="Подключиться"
+                    icon="i-lucide-video"
+                    size="xs"
+                    color="primary"
+                    variant="soft"
+                  />
+                  <UButton
+                    v-if="item.kind === 'assignment' && item.assignment_id"
+                    :to="isTeacher ? '/dashboard/assignments' : `/dashboard/assignments/${item.assignment_id}`"
+                    :label="isTeacher ? 'Открыть назначение' : 'Перейти к заданию'"
+                    icon="i-lucide-arrow-up-right"
+                    size="xs"
+                    color="neutral"
+                    variant="outline"
+                  />
+                  <UButton
+                    v-if="isTeacher && item.kind === 'lesson'"
+                    label="Изменить"
+                    icon="i-lucide-pencil"
+                    size="xs"
+                    color="neutral"
+                    variant="ghost"
+                    @click="editEvent(item)"
+                  />
                 </div>
-                <div v-if="isTeacher && item.submissions.length" class="mt-3 border-t border-default pt-2">
-                  <p class="text-xs font-medium text-muted">Отправка учениками</p>
-                  <p v-for="submission in item.submissions" :key="submission.student_id" class="mt-1 text-xs text-toned">
+                <div
+                  v-if="isTeacher && item.submissions.length"
+                  class="mt-3 border-t border-default pt-2"
+                >
+                  <p class="text-xs font-medium text-muted">
+                    Отправка учениками
+                  </p>
+                  <p
+                    v-for="submission in item.submissions"
+                    :key="submission.student_id"
+                    class="mt-1 text-xs text-toned"
+                  >
                     {{ submission.student_name }} · {{ formatDate(submission.submitted_at) }}
                   </p>
                 </div>
@@ -339,42 +498,161 @@ onMounted(async () => {
       </UCard>
     </div>
 
-    <UModal v-model:open="formOpen" :title="editing ? 'Изменить занятие' : 'Новое занятие'" description="Запланируйте урок для ученика или группы." :ui="{ content: 'sm:max-w-xl' }">
+    <UModal
+      v-model:open="formOpen"
+      :title="editing ? 'Изменить занятие' : 'Новое занятие'"
+      description="Запланируйте урок для ученика или группы."
+      :ui="{ content: 'sm:max-w-xl' }"
+    >
       <template #body>
         <div class="space-y-4">
-          <UAlert v-if="formError" color="error" variant="subtle" :description="formError" />
-          <UFormField label="Название" required><UInput v-model="eventTitle" placeholder="Например, разбор домашнего задания" class="w-full" /></UFormField>
+          <UAlert
+            v-if="formError"
+            color="error"
+            variant="subtle"
+            :description="formError"
+          />
+          <UFormField
+            label="Название"
+            required
+          >
+            <UInput
+              v-model="eventTitle"
+              placeholder="Например, разбор домашнего задания"
+              class="w-full"
+            />
+          </UFormField>
           <div class="grid gap-3 sm:grid-cols-2">
-            <UFormField label="Начало" required><UInput v-model="eventStart" type="datetime-local" class="w-full" /></UFormField>
-            <UFormField label="Окончание"><UInput v-model="eventEnd" type="datetime-local" class="w-full" /></UFormField>
+            <UFormField
+              label="Начало"
+              required
+            >
+              <UInput
+                v-model="eventStart"
+                type="datetime-local"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Окончание">
+              <UInput
+                v-model="eventEnd"
+                type="datetime-local"
+                class="w-full"
+              />
+            </UFormField>
           </div>
           <template v-if="!editing">
             <UFormField label="Для кого">
               <div class="flex gap-2">
-                <UButton label="Группа" icon="i-lucide-users-round" :color="targetKind === 'group' ? 'primary' : 'neutral'" :variant="targetKind === 'group' ? 'solid' : 'outline'" @click="targetKind = 'group'" />
-                <UButton label="Ученик" icon="i-lucide-user-round" :color="targetKind === 'student' ? 'primary' : 'neutral'" :variant="targetKind === 'student' ? 'solid' : 'outline'" @click="targetKind = 'student'" />
+                <UButton
+                  label="Группа"
+                  icon="i-lucide-users-round"
+                  :color="targetKind === 'group' ? 'primary' : 'neutral'"
+                  :variant="targetKind === 'group' ? 'solid' : 'outline'"
+                  @click="targetKind = 'group'"
+                />
+                <UButton
+                  label="Ученик"
+                  icon="i-lucide-user-round"
+                  :color="targetKind === 'student' ? 'primary' : 'neutral'"
+                  :variant="targetKind === 'student' ? 'solid' : 'outline'"
+                  @click="targetKind = 'student'"
+                />
               </div>
             </UFormField>
-            <UFormField v-if="targetKind === 'group'" label="Группа" required><USelectMenu v-model="groupId" :items="groupOptions" value-key="value" placeholder="Выберите группу" class="w-full" /></UFormField>
-            <UFormField v-else label="Ученик" required><USelectMenu v-model="studentId" :items="studentOptions" value-key="value" placeholder="Выберите ученика" class="w-full" /></UFormField>
+            <UFormField
+              v-if="targetKind === 'group'"
+              label="Группа"
+              required
+            >
+              <USelectMenu
+                v-model="groupId"
+                :items="groupOptions"
+                value-key="value"
+                placeholder="Выберите группу"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField
+              v-else
+              label="Ученик"
+              required
+            >
+              <USelectMenu
+                v-model="studentId"
+                :items="studentOptions"
+                value-key="value"
+                placeholder="Выберите ученика"
+                class="w-full"
+              />
+            </UFormField>
           </template>
-          <p v-else class="text-sm text-muted">{{ editing.group_name ? `Группа: ${editing.group_name}` : `Ученик: ${editing.student_name}` }}</p>
-          <UFormField label="Ссылка для подключения"><UInput v-model="meetingUrl" type="url" placeholder="https://…" icon="i-lucide-link" class="w-full" /></UFormField>
-          <UFormField label="Комментарий"><UTextarea v-model="comment" :rows="3" placeholder="Что подготовить к занятию" class="w-full" /></UFormField>
+          <p
+            v-else
+            class="text-sm text-muted"
+          >
+            {{ editing.group_name ? `Группа: ${editing.group_name}` : `Ученик: ${editing.student_name}` }}
+          </p>
+          <UFormField label="Ссылка для подключения">
+            <UInput
+              v-model="meetingUrl"
+              type="url"
+              placeholder="https://…"
+              icon="i-lucide-link"
+              class="w-full"
+            />
+          </UFormField>
+          <UFormField label="Комментарий">
+            <UTextarea
+              v-model="comment"
+              :rows="3"
+              placeholder="Что подготовить к занятию"
+              class="w-full"
+            />
+          </UFormField>
           <UFormField label="Цвет в календаре">
             <div class="flex flex-wrap gap-2">
-              <UButton v-for="option in colorOptions" :key="option.value" :aria-label="option.label" :icon="color === option.value ? 'i-lucide-check' : undefined" :class="option.swatch" color="neutral" variant="solid" size="sm" @click="color = option.value" />
+              <UButton
+                v-for="option in colorOptions"
+                :key="option.value"
+                :aria-label="option.label"
+                :icon="color === option.value ? 'i-lucide-check' : undefined"
+                :class="option.swatch"
+                color="neutral"
+                variant="solid"
+                size="sm"
+                @click="color = option.value"
+              />
             </div>
           </UFormField>
         </div>
       </template>
       <template #footer>
         <div class="flex w-full items-center justify-between">
-          <UButton v-if="editing" label="Удалить" icon="i-lucide-trash-2" color="error" variant="ghost" :loading="deleting" @click="deleteEvent" />
+          <UButton
+            v-if="editing"
+            label="Удалить"
+            icon="i-lucide-trash-2"
+            color="error"
+            variant="ghost"
+            :loading="deleting"
+            @click="deleteEvent"
+          />
           <span v-else />
           <div class="flex gap-2">
-            <UButton label="Отмена" color="neutral" variant="ghost" @click="formOpen = false" />
-            <UButton :label="editing ? 'Сохранить' : 'Добавить'" icon="i-lucide-check" color="primary" :loading="saving" @click="saveEvent" />
+            <UButton
+              label="Отмена"
+              color="neutral"
+              variant="ghost"
+              @click="formOpen = false"
+            />
+            <UButton
+              :label="editing ? 'Сохранить' : 'Добавить'"
+              icon="i-lucide-check"
+              color="primary"
+              :loading="saving"
+              @click="saveEvent"
+            />
           </div>
         </div>
       </template>

@@ -977,7 +977,7 @@ async def check_task_answer(
         assignment.show_solution
         and (
             status == "correct"
-            or checked_count > assignment.solution_from_attempt
+            or checked_count >= assignment.solution_from_attempt
         )
     )
 
@@ -1301,7 +1301,7 @@ async def get_attempt_details(
                         and assignment.mode == "trainer"
                         and assignment.show_solution
                         and ans is not None
-                        and (ans.is_correct or ans.check_count > assignment.solution_from_attempt)
+                        and (ans.is_correct or ans.check_count >= assignment.solution_from_attempt)
                     )
                     else None
                 ),
