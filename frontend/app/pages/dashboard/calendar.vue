@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CalendarColor, CalendarEventCreate, CalendarItem, GroupResponse, StudentCredentials } from '~/types/api'
+import type { CalendarColor, CalendarEventCreate, CalendarItem, CalendarRecurrenceUnit, GroupResponse, StudentCredentials } from '~/types/api'
 import { localInputToUtc, parseUtc, utcToLocalInput } from '~/utils/datetime'
 
 definePageMeta({ title: 'Календарь-планер', layout: 'dashboard' })
@@ -32,6 +32,12 @@ const studentId = ref<string | undefined>()
 const meetingUrl = ref('')
 const comment = ref('')
 const color = ref<CalendarColor>('blue')
+const repeatEnabled = ref(false)
+const recurrenceInterval = ref(1)
+const recurrenceUnit = ref<CalendarRecurrenceUnit>('week')
+const recurrenceEndMode = ref<'until' | 'count'>('until')
+const recurrenceUntil = ref('')
+const recurrenceCount = ref(10)
 
 const monthLabel = computed(() => month.value.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }))
 const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
@@ -44,6 +50,11 @@ const colorOptions: { label: string, value: CalendarColor, swatch: string }[] = 
   { label: 'Оранжевый', value: 'orange', swatch: 'bg-orange-500' },
   { label: 'Розовый', value: 'rose', swatch: 'bg-rose-500' },
   { label: 'Бирюзовый', value: 'teal', swatch: 'bg-teal-500' }
+]
+const recurrenceUnitOptions = [
+  { label: 'дней', value: 'day' as const },
+  { label: 'недель', value: 'week' as const },
+  { label: 'месяцев', value: 'month' as const }
 ]
 
 function localDateKey(date: Date): string {
@@ -99,6 +110,17 @@ function formatDate(value?: string | null): string {
   return date ? date.toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
 }
 
+function recurrenceLabel(item: CalendarItem): string | null {
+  if (item.recurrence_interval == null || item.recurrence_unit == null) return null
+  const unit = { day: 'дн.', week: 'нед.', month: 'мес.' }[item.recurrence_unit]
+  const end = item.recurrence_count != null
+    ? `всего ${item.recurrence_count} занятий`
+    : item.recurrence_until
+      ? `до ${new Date(`${item.recurrence_until}T00:00:00`).toLocaleDateString('ru-RU')}`
+      : ''
+  return `Каждые ${item.recurrence_interval} ${unit}${end ? ` · ${end}` : ''}`
+}
+
 function rangeValue(date: Date): string {
   return date.toISOString().slice(0, 19)
 }
@@ -142,6 +164,12 @@ function startNewEvent() {
   meetingUrl.value = ''
   comment.value = ''
   color.value = 'blue'
+  repeatEnabled.value = false
+  recurrenceInterval.value = 1
+  recurrenceUnit.value = 'week'
+  recurrenceEndMode.value = 'until'
+  recurrenceUntil.value = ''
+  recurrenceCount.value = 10
   formOpen.value = true
 }
 
@@ -150,14 +178,20 @@ function editEvent(item: CalendarItem) {
   editing.value = item
   formError.value = ''
   eventTitle.value = item.title
-  eventStart.value = utcToLocalInput(item.start_time)
-  eventEnd.value = utcToLocalInput(item.end_time)
+  eventStart.value = utcToLocalInput(item.series_start_time ?? item.start_time)
+  eventEnd.value = utcToLocalInput(item.series_end_time ?? item.end_time)
   targetKind.value = item.group_id != null ? 'group' : 'student'
   groupId.value = item.group_id ?? undefined
   studentId.value = item.student_id ?? undefined
   meetingUrl.value = item.meeting_url ?? ''
   comment.value = item.comment ?? ''
   color.value = item.color
+  repeatEnabled.value = item.recurrence_interval != null
+  recurrenceInterval.value = item.recurrence_interval ?? 1
+  recurrenceUnit.value = item.recurrence_unit ?? 'week'
+  recurrenceEndMode.value = item.recurrence_count != null ? 'count' : 'until'
+  recurrenceUntil.value = item.recurrence_until ?? ''
+  recurrenceCount.value = item.recurrence_count ?? 10
   formOpen.value = true
 }
 
@@ -181,13 +215,29 @@ async function saveEvent() {
     formError.value = 'Окончание должно быть позже начала'
     return
   }
+  if (repeatEnabled.value && recurrenceEndMode.value === 'until' && !recurrenceUntil.value) {
+    formError.value = 'Укажите дату окончания повторений'
+    return
+  }
+  if (
+    repeatEnabled.value
+    && recurrenceEndMode.value === 'until'
+    && recurrenceUntil.value < eventStart.value.slice(0, 10)
+  ) {
+    formError.value = 'Дата окончания повторений не может быть раньше первого занятия'
+    return
+  }
   const body: CalendarEventCreate = {
     title: eventTitle.value.trim(), starts_at: start!, ends_at: end,
     group_id: targetKind.value === 'group' ? groupId.value : null,
     student_id: targetKind.value === 'student' ? studentId.value : null,
     meeting_url: meetingUrl.value.trim() || null,
     comment: comment.value.trim() || null,
-    color: color.value
+    color: color.value,
+    recurrence_interval: repeatEnabled.value ? recurrenceInterval.value : null,
+    recurrence_unit: repeatEnabled.value ? recurrenceUnit.value : null,
+    recurrence_until: repeatEnabled.value && recurrenceEndMode.value === 'until' ? recurrenceUntil.value : null,
+    recurrence_count: repeatEnabled.value && recurrenceEndMode.value === 'count' ? recurrenceCount.value : null
   }
   saving.value = true
   try {
@@ -391,6 +441,13 @@ onMounted(async () => {
                     variant="subtle"
                     size="xs"
                   />
+                  <UBadge
+                    v-if="item.kind === 'lesson' && recurrenceLabel(item)"
+                    :label="recurrenceLabel(item) ?? undefined"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                  />
                 </div>
                 <p class="mt-1 text-xs text-muted">
                   {{ formatTime(item.start_time) }}<template v-if="item.end_time">
@@ -537,6 +594,72 @@ onMounted(async () => {
               <UInput
                 v-model="eventEnd"
                 type="datetime-local"
+                class="w-full"
+              />
+            </UFormField>
+          </div>
+          <UCheckbox
+            v-model="repeatEnabled"
+            label="Повторять занятие"
+          />
+          <div
+            v-if="repeatEnabled"
+            class="space-y-3 rounded-xl border border-default p-3"
+          >
+            <div class="grid gap-3 sm:grid-cols-2">
+              <UFormField label="Повторять каждые">
+                <UInput
+                  v-model.number="recurrenceInterval"
+                  type="number"
+                  min="1"
+                  max="365"
+                  class="w-full"
+                />
+              </UFormField>
+              <UFormField label="Период">
+                <USelectMenu
+                  v-model="recurrenceUnit"
+                  :items="recurrenceUnitOptions"
+                  value-key="value"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              <UButton
+                label="До даты"
+                :color="recurrenceEndMode === 'until' ? 'primary' : 'neutral'"
+                :variant="recurrenceEndMode === 'until' ? 'solid' : 'outline'"
+                @click="recurrenceEndMode = 'until'"
+              />
+              <UButton
+                label="По числу занятий"
+                :color="recurrenceEndMode === 'count' ? 'primary' : 'neutral'"
+                :variant="recurrenceEndMode === 'count' ? 'solid' : 'outline'"
+                @click="recurrenceEndMode = 'count'"
+              />
+            </div>
+            <UFormField
+              v-if="recurrenceEndMode === 'until'"
+              label="Повторять до"
+              required
+            >
+              <UInput
+                v-model="recurrenceUntil"
+                type="date"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField
+              v-else
+              label="Всего занятий, включая первое"
+              required
+            >
+              <UInput
+                v-model.number="recurrenceCount"
+                type="number"
+                min="1"
+                max="1000"
                 class="w-full"
               />
             </UFormField>

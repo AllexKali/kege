@@ -1,10 +1,10 @@
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import List, Optional
 from enum import Enum as PyEnum
 
 from sqlalchemy import (
-    String, Text, Integer, Boolean, DateTime, ForeignKey, Enum, Float, Table, Column,
+    String, Text, Integer, Boolean, Date, DateTime, ForeignKey, Enum, Float, Table, Column,
     ForeignKeyConstraint, UniqueConstraint, Index, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -570,6 +570,10 @@ class CalendarEvent(Base):
     meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     color: Mapped[str] = mapped_column(String(16), default="blue", server_default="blue", nullable=False)
+    recurrence_interval: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    recurrence_unit: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
+    recurrence_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    recurrence_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False)
 
 

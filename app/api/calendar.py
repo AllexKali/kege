@@ -1,5 +1,6 @@
 """Calendar planner: lessons and assignment milestones."""
-from datetime import datetime
+from calendar import monthrange
+from datetime import date, datetime, timedelta
 import uuid
 from typing import Literal, Optional
 
@@ -37,6 +38,10 @@ class CalendarEventCreate(BaseModel):
     meeting_url: Optional[str] = Field(None, max_length=1000)
     comment: Optional[str] = Field(None, max_length=5000)
     color: str = "blue"
+    recurrence_interval: Optional[int] = Field(None, ge=1, le=365)
+    recurrence_unit: Optional[Literal["day", "week", "month"]] = None
+    recurrence_until: Optional[date] = None
+    recurrence_count: Optional[int] = Field(None, ge=1, le=1000)
 
     @model_validator(mode="after")
     def validate_event(self):
@@ -48,6 +53,12 @@ class CalendarEventCreate(BaseModel):
             raise ValueError("Недопустимый цвет события")
         if self.meeting_url and not self.meeting_url.startswith(("https://", "http://")):
             raise ValueError("Ссылка должна начинаться с http:// или https://")
+        _validate_recurrence(
+            self.recurrence_interval, self.recurrence_unit,
+            self.recurrence_until, self.recurrence_count,
+        )
+        if self.recurrence_until and self.recurrence_until < self.starts_at.date():
+            raise ValueError("Дата окончания повторений не может быть раньше первого занятия")
         return self
 
 
@@ -58,6 +69,69 @@ class CalendarEventUpdate(BaseModel):
     meeting_url: Optional[str] = Field(None, max_length=1000)
     comment: Optional[str] = Field(None, max_length=5000)
     color: Optional[str] = None
+    recurrence_interval: Optional[int] = Field(None, ge=1, le=365)
+    recurrence_unit: Optional[Literal["day", "week", "month"]] = None
+    recurrence_until: Optional[date] = None
+    recurrence_count: Optional[int] = Field(None, ge=1, le=1000)
+
+
+def _validate_recurrence(interval, unit, until, count):
+    if interval is None:
+        if any(value is not None for value in (unit, until, count)):
+            raise ValueError("Для периодичности задайте интервал")
+        return
+    if unit is None or ((until is None) == (count is None)):
+        raise ValueError("Укажите единицу повторения и дату окончания либо число повторов")
+
+
+def _add_months(value: datetime, months: int) -> datetime:
+    month_index = value.year * 12 + value.month - 1 + months
+    year, month_zero = divmod(month_index, 12)
+    month = month_zero + 1
+    return value.replace(year=year, month=month, day=min(value.day, monthrange(year, month)[1]))
+
+
+def _occurrence_start(event: CalendarEvent, index: int) -> datetime:
+    interval = event.recurrence_interval or 1
+    if event.recurrence_unit == "day":
+        return event.starts_at + timedelta(days=interval * index)
+    if event.recurrence_unit == "week":
+        return event.starts_at + timedelta(weeks=interval * index)
+    return _add_months(event.starts_at, interval * index)
+
+
+def _event_occurrences(event: CalendarEvent, start: datetime, end: datetime):
+    """Yield occurrences overlapping the range without walking from the series start."""
+    if event.recurrence_unit is None:
+        if event.ends_at is None and start <= event.starts_at < end:
+            yield event.starts_at, event.ends_at
+        elif event.ends_at is not None and event.starts_at < end and event.ends_at >= start:
+            yield event.starts_at, event.ends_at
+        return
+
+    interval = event.recurrence_interval or 1
+    if event.recurrence_unit == "day":
+        index = max(0, (start.date() - event.starts_at.date()).days // interval - 1)
+    elif event.recurrence_unit == "week":
+        index = max(0, (start.date() - event.starts_at.date()).days // (7 * interval) - 1)
+    else:
+        months_apart = (start.year - event.starts_at.year) * 12 + start.month - event.starts_at.month
+        index = max(0, months_apart // interval - 1)
+
+    duration = event.ends_at - event.starts_at if event.ends_at else None
+    while True:
+        occurrence = _occurrence_start(event, index)
+        if occurrence >= end:
+            break
+        if event.recurrence_count is not None and index >= event.recurrence_count:
+            break
+        if event.recurrence_until is not None and occurrence.date() > event.recurrence_until:
+            break
+        occurrence_end = occurrence + duration if duration is not None else None
+        overlaps = occurrence >= start if occurrence_end is None else occurrence_end >= start
+        if overlaps:
+            yield occurrence, occurrence_end
+        index += 1
 
 
 async def _validate_target(session: AsyncSession, user: User, group_id: int | None, student_id: uuid.UUID | None):
@@ -89,14 +163,27 @@ async def _validate_target(session: AsyncSession, user: User, group_id: int | No
         raise HTTPException(status_code=403, detail="Нет доступа к этому ученику")
 
 
-def _event_json(event: CalendarEvent, group_name: str | None = None, student_name: str | None = None):
+def _event_json(
+    event: CalendarEvent,
+    group_name: str | None = None,
+    student_name: str | None = None,
+    starts_at: datetime | None = None,
+    ends_at: datetime | None = None,
+):
+    occurrence_start = starts_at or event.starts_at
+    occurrence_end = ends_at if starts_at is not None else event.ends_at
     return {
-        "id": f"lesson-{event.id}", "event_id": event.id, "kind": "lesson",
-        "title": event.title, "start_time": event.starts_at, "end_time": event.ends_at,
+        "id": f"lesson-{event.id}-{occurrence_start.isoformat()}", "event_id": event.id, "kind": "lesson",
+        "title": event.title, "start_time": occurrence_start, "end_time": occurrence_end,
+        "series_start_time": event.starts_at, "series_end_time": event.ends_at,
         "group_id": event.group_id, "group_name": group_name,
         "student_id": str(event.student_id) if event.student_id else None,
         "student_name": student_name, "meeting_url": event.meeting_url,
         "comment": event.comment, "color": event.color,
+        "recurrence_interval": event.recurrence_interval,
+        "recurrence_unit": event.recurrence_unit,
+        "recurrence_until": event.recurrence_until,
+        "recurrence_count": event.recurrence_count,
         "soft_deadline": None, "deadline": None, "submitted_at": None,
         "submissions": [], "assignment_id": None,
     }
@@ -118,7 +205,11 @@ async def list_calendar(
 
     event_stmt = select(CalendarEvent).where(
         CalendarEvent.starts_at < end,
-        or_(CalendarEvent.ends_at.is_(None), CalendarEvent.ends_at >= start),
+        or_(
+            CalendarEvent.recurrence_unit.is_not(None),
+            and_(CalendarEvent.ends_at.is_(None), CalendarEvent.starts_at >= start),
+            and_(CalendarEvent.ends_at.is_not(None), CalendarEvent.ends_at >= start),
+        ),
     )
     if teacher_view:
         if not is_admin(current_user):
@@ -138,7 +229,15 @@ async def list_calendar(
         group_names = dict((await session.execute(select(Group.id, Group.name).where(Group.id.in_(group_ids)))).all())
     if student_ids:
         student_names = dict((await session.execute(select(User.id, User.username).where(User.id.in_(student_ids)))).all())
-    event_items = [_event_json(e, group_names.get(e.group_id), student_names.get(e.student_id)) for e in events]
+    for event in events:
+        for occurrence_start, occurrence_end in _event_occurrences(event, start, end):
+            event_items.append(_event_json(
+                event,
+                group_names.get(event.group_id),
+                student_names.get(event.student_id),
+                occurrence_start,
+                occurrence_end,
+            ))
 
     assignments_stmt = select(Assignment, TestTemplate.title).join(
         TestTemplate, TestTemplate.id == Assignment.test_template_id
@@ -200,10 +299,13 @@ async def list_calendar(
             "id": f"assignment-{assignment.id}", "event_id": None, "kind": "assignment",
             "title": title, "start_time": start_at,
             "end_time": None, "group_id": assignment.group_id,
+            "series_start_time": None, "series_end_time": None,
             "group_name": assignment_group_names.get(assignment.group_id),
             "student_id": str(assignment.student_id) if assignment.student_id else None,
             "student_name": assignment_student_names.get(assignment.student_id), "meeting_url": None,
             "comment": None, "color": "violet" if assignment.mode == "exam" else "teal",
+            "recurrence_interval": None, "recurrence_unit": None,
+            "recurrence_until": None, "recurrence_count": None,
             "soft_deadline": assignment.soft_deadline, "deadline": assignment.deadline,
             "submitted_at": submissions[0]["submitted_at"] if not teacher_view and submissions else None,
             "submissions": submissions, "assignment_id": assignment.id,
@@ -222,6 +324,8 @@ async def create_calendar_event(
         created_by=current_user.id, group_id=data.group_id, student_id=data.student_id,
         title=data.title, starts_at=data.starts_at, ends_at=data.ends_at,
         meeting_url=data.meeting_url, comment=data.comment, color=data.color,
+        recurrence_interval=data.recurrence_interval, recurrence_unit=data.recurrence_unit,
+        recurrence_until=data.recurrence_until, recurrence_count=data.recurrence_count,
     )
     session.add(event)
     await session.commit()
@@ -246,9 +350,21 @@ async def update_calendar_event(
     fields = data.model_fields_set
     if ("title" in fields and data.title is None) or ("starts_at" in fields and data.starts_at is None):
         raise HTTPException(status_code=422, detail="Название и время начала обязательны")
-    for field in ("title", "starts_at", "ends_at", "meeting_url", "comment", "color"):
+    for field in (
+        "title", "starts_at", "ends_at", "meeting_url", "comment", "color",
+        "recurrence_interval", "recurrence_unit", "recurrence_until", "recurrence_count",
+    ):
         if field in fields:
             setattr(event, field, getattr(data, field))
+    try:
+        _validate_recurrence(
+            event.recurrence_interval, event.recurrence_unit,
+            event.recurrence_until, event.recurrence_count,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if event.recurrence_until and event.recurrence_until < event.starts_at.date():
+        raise HTTPException(status_code=422, detail="Дата окончания повторений не может быть раньше первого занятия")
     if event.ends_at and event.ends_at <= event.starts_at:
         raise HTTPException(status_code=400, detail="Окончание должно быть позже начала")
     if event.color not in _COLORS:

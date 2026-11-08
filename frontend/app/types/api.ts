@@ -103,6 +103,7 @@ export interface GroupResponse {
 }
 
 export type CalendarColor = 'blue' | 'violet' | 'green' | 'orange' | 'rose' | 'teal'
+export type CalendarRecurrenceUnit = 'day' | 'week' | 'month'
 
 export interface CalendarItem {
   id: string
@@ -111,6 +112,8 @@ export interface CalendarItem {
   title: string
   start_time: string
   end_time: string | null
+  series_start_time: string | null
+  series_end_time: string | null
   group_id: number | null
   group_name: string | null
   student_id: string | null
@@ -118,6 +121,10 @@ export interface CalendarItem {
   meeting_url: string | null
   comment: string | null
   color: CalendarColor
+  recurrence_interval: number | null
+  recurrence_unit: CalendarRecurrenceUnit | null
+  recurrence_until: string | null
+  recurrence_count: number | null
   soft_deadline: string | null
   deadline: string | null
   submitted_at: string | null
@@ -134,6 +141,10 @@ export interface CalendarEventCreate {
   meeting_url?: string | null
   comment?: string | null
   color?: CalendarColor
+  recurrence_interval?: number | null
+  recurrence_unit?: CalendarRecurrenceUnit | null
+  recurrence_until?: string | null
+  recurrence_count?: number | null
 }
 
 export type CalendarEventUpdate = Partial<Omit<CalendarEventCreate, 'group_id' | 'student_id'>>
