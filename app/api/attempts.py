@@ -980,6 +980,15 @@ async def check_task_answer(
             or checked_count >= assignment.solution_from_attempt
         )
     )
+    # Task.solve_text is deferred; load it explicitly while the async session is active.
+    # Accessing this deferred attribute after commit triggers an implicit synchronous load
+    # and raises MissingGreenlet with AsyncSession.
+    solve_text = None
+    if solution_revealed:
+        solve_text = await session.scalar(
+            select(Task.solve_text).where(Task.id == task.id)
+        )
+    max_points = _task_max_points(task)
 
     # Сначала коммитим ответ и отпускаем FOR SHARE, затем коротко пересчитываем
     # score под advisory lock. Иначе параллельные проверки сериализовались бы
@@ -1005,12 +1014,12 @@ async def check_task_answer(
         "status": status,
         "is_correct": status == "correct",
         "points": points,
-        "max_points": _task_max_points(task),
+        "max_points": max_points,
         # Проверка сообщает только результат. Эталон доступен в разборе
         # завершённой попытки, если show_answers включён.
         "correct_key": None,
         "attempt_score": attempt.score,
-        "solve_text": task.solve_text if solution_revealed else None,
+        "solve_text": solve_text,
     }
 
 
