@@ -38,6 +38,11 @@ interface MathfieldLike extends HTMLElement {
   executeCommand: (command: string) => void
 }
 
+/** Статическая часть MathLive: настройки, общие для всех полей. */
+interface MathfieldElementStatic {
+  soundsDirectory: string | null
+}
+
 /** Глобальная виртуальная клавиатура MathLive (рендерится в `document.body`). */
 interface VirtualKeyboardLike {
   visible: boolean
@@ -61,6 +66,15 @@ function onKeyboardToggle(): void {
 }
 
 onMounted(async () => {
+  // MathLive по умолчанию ищет звуки рядом с JS-бандлом (/_nuxt/sounds/),
+  // но мы их не поставляем. Без этого каждый plonk даёт 404 в консоли.
+  const mathfieldClass = (globalThis as unknown as {
+    MathfieldElement?: MathfieldElementStatic
+  }).MathfieldElement
+  if (mathfieldClass) {
+    mathfieldClass.soundsDirectory = null
+  }
+
   const keyboard = virtualKeyboard()
   if (keyboard) {
     keyboard.addEventListener('virtual-keyboard-toggle', onKeyboardToggle)
