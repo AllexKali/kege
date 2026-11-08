@@ -381,10 +381,13 @@ services:
     container_name: kege_postgres_exporter
     restart: always
     environment:
+      # postgres-exporter v0.20.x не поддерживает флаг --datasource.uri:
+      # с ним контейнер падает с "unknown long flag" и перезапускается по кругу.
+      # Источник задаётся только переменными окружения; пользователь и пароль
+      # подставляются экспортёром в URI при подключении.
+      DATA_SOURCE_URI: db:5432/${POSTGRES_DB:-kege}?sslmode=disable
       DATA_SOURCE_USER: ${POSTGRES_USER:-postgres}
       DATA_SOURCE_PASS: ${POSTGRES_PASSWORD:?Задайте POSTGRES_PASSWORD в .env}
-    command:
-      - --datasource.uri=db:5432/${POSTGRES_DB:-kege}?sslmode=disable
     expose:
       - "9187"
     logging:
