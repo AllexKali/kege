@@ -610,6 +610,8 @@ class StudentAnswer(Base):
     status: Mapped[str] = mapped_column(String(16), default="incorrect", server_default="incorrect", nullable=False)
     # Начисленные баллы (0/1/2) — учитывают частичные ответы
     points: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
+    # Number of trainer-mode submissions checked for this task in this attempt.
+    check_count: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
     # Структурированный ответ (JSONB) для сложных типов (Часть 2, matching,
     # multi_select и др.). ``user_answer`` остаётся текстовым представлением
     # для обратной совместимости и кратких ответов.

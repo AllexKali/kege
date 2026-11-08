@@ -572,6 +572,7 @@ export interface CheckAnswerResult {
   max_points: number
   correct_key: string | null
   attempt_score: number
+  solve_text?: string | null
 }
 
 export type AnswerStatus = 'correct' | 'partial' | 'incorrect' | 'pending_review'

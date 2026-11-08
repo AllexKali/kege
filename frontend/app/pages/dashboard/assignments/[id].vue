@@ -40,6 +40,8 @@ const answers = ref<Record<string, string>>({})
 // Структурированные ответы Части 2 (подполя, план) — уходят в `payload`.
 const payloads = ref<Record<string, ExtendedAnswer>>({})
 const statuses = ref<Record<string, AnswerStatus>>({})
+const solutions = ref<Record<string, string>>({})
+const openSolutions = ref<Record<string, boolean>>({})
 const correctKeys = ref<Record<string, string>>({})
 const activeIndex = ref(0)
 const attemptScore = ref(0)
@@ -237,6 +239,8 @@ function resetRun() {
   answers.value = {}
   payloads.value = {}
   statuses.value = {}
+  solutions.value = {}
+  openSolutions.value = {}
   correctKeys.value = {}
   activeIndex.value = 0
   attemptScore.value = 0
@@ -730,6 +734,9 @@ async function checkActive() {
       answerOf(task.task_id)
     )
     statuses.value[task.task_id] = res.status
+    if (res.solve_text) {
+      solutions.value[task.task_id] = res.solve_text
+    }
     attemptScore.value = res.attempt_score
     // Сохраняем правильный ключ, но не показываем в интерфейсе
     if (res.correct_key != null) {
@@ -1169,6 +1176,20 @@ async function finishExpiredModal() {
                 ? 'Частично верно: зачтена только часть ответа. Можно попробовать ещё раз.'
                 : 'Неверно. Можно исправить ответ и ответить снова.'"
           />
+          <UButton
+            v-if="isTrainer && solutions[activeTask.task_id]"
+            :label="openSolutions[activeTask.task_id] ? 'Скрыть решение' : 'Посмотреть решение'"
+            :icon="openSolutions[activeTask.task_id] ? 'i-lucide-eye-off' : 'i-lucide-book-open'"
+            color="neutral"
+            variant="outline"
+            @click="openSolutions[activeTask.task_id] = !openSolutions[activeTask.task_id]"
+          />
+          <div
+            v-if="isTrainer && openSolutions[activeTask.task_id] && solutions[activeTask.task_id]"
+            class="task-content rounded-xl border border-default p-4 text-sm leading-relaxed [&_img]:max-w-full [&_img]:rounded-lg"
+          >
+            <TaskHtml :html="solutions[activeTask.task_id]" />
+          </div>
         </div>
 
         <!-- Навигация под ответами, чтобы не путать её с завершением попытки. -->

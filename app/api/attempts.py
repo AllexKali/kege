@@ -963,7 +963,23 @@ async def check_task_answer(
         _answer_values(attempt.id, task, data.user_answer, data.payload),
         preserve_payload=True,
     )
+    checked_count = (
+        await session.execute(
+            update(StudentAnswer)
+            .where(StudentAnswer.id == row.id)
+            .values(check_count=StudentAnswer.check_count + 1)
+            .returning(StudentAnswer.check_count)
+        )
+    ).scalar_one()
+    row.check_count = checked_count
     status, points = row.status, row.points
+    solution_revealed = bool(
+        assignment.show_solution
+        and (
+            status == "correct"
+            or checked_count > assignment.solution_from_attempt
+        )
+    )
 
     # Сначала коммитим ответ и отпускаем FOR SHARE, затем коротко пересчитываем
     # score под advisory lock. Иначе параллельные проверки сериализовались бы
@@ -994,6 +1010,7 @@ async def check_task_answer(
         # завершённой попытки, если show_answers включён.
         "correct_key": None,
         "attempt_score": attempt.score,
+        "solve_text": task.solve_text if solution_revealed else None,
     }
 
 
@@ -1198,6 +1215,7 @@ async def get_attempt_details(
                 reveal_review = False
             reveal_solutions = bool(
                 assignment.show_solution
+                and assignment.mode != "trainer"
                 and attempt.attempt_number >= assignment.solution_from_attempt
             )
 
@@ -1273,7 +1291,20 @@ async def get_attempt_details(
                 payload=ans.payload if ans else None,
                 review=review_view,
                 reference_answer=reference_by_task.get(task.id),
-                solve_text=task.solve_text if reveal_solutions else None,
+                solve_text=(
+                    task.solve_text
+                    if reveal_solutions
+                    or (
+                        is_owner
+                        and not is_staff
+                        and assignment is not None
+                        and assignment.mode == "trainer"
+                        and assignment.show_solution
+                        and ans is not None
+                        and (ans.is_correct or ans.check_count > assignment.solution_from_attempt)
+                    )
+                    else None
+                ),
             )
         )
 
