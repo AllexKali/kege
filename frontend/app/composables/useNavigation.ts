@@ -14,6 +14,7 @@ export function useDashboardNav() {
 
     if (auth.isTeacher.value) {
       main.push(
+        { label: 'Календарь', icon: 'i-lucide-calendar-days', to: '/dashboard/calendar' },
         { label: 'Группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
         { label: 'База знаний', icon: 'i-lucide-book-open', to: '/dashboard/knowledge' },
         { label: 'Варианты (КИМ)', icon: 'i-lucide-file-stack', to: '/dashboard/variants' },
@@ -31,6 +32,7 @@ export function useDashboardNav() {
       }
     } else {
       main.push(
+        { label: 'Календарь', icon: 'i-lucide-calendar-days', to: '/dashboard/calendar' },
         { label: 'Мои группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
         { label: 'Задания', icon: 'i-lucide-list-checks', to: '/dashboard/assignments' },
         { label: 'Мои результаты', icon: 'i-lucide-trophy', to: '/dashboard/results' }

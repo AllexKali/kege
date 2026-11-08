@@ -45,6 +45,7 @@ const groupIds = ref<number[]>([])
 const studentIds = ref<string[]>([])
 
 const startTime = ref('')
+const softDeadline = ref('')
 const deadline = ref('')
 const limitAttempts = ref(false)
 const maxAttempts = ref(1)
@@ -105,6 +106,7 @@ watch(open, (value) => {
     groupIds.value = a.group_id != null ? [a.group_id] : []
     studentIds.value = a.student_id != null ? [a.student_id] : []
     startTime.value = utcToLocalInput(a.start_time)
+    softDeadline.value = utcToLocalInput(a.soft_deadline)
     deadline.value = utcToLocalInput(a.deadline)
     limitAttempts.value = a.max_attempts != null
     maxAttempts.value = a.max_attempts ?? 1
@@ -121,6 +123,7 @@ watch(open, (value) => {
     groupIds.value = []
     studentIds.value = []
     startTime.value = ''
+    softDeadline.value = ''
     deadline.value = ''
     limitAttempts.value = false
     maxAttempts.value = 1
@@ -135,7 +138,7 @@ watch(open, (value) => {
   }
 })
 
-function validate(startIso: string | null, deadlineIso: string | null): string | null {
+function validate(startIso: string | null, softIso: string | null, deadlineIso: string | null): string | null {
   if (!isEdit.value) {
     if (variantId.value == null) {
       return 'Выберите вариант'
@@ -153,6 +156,12 @@ function validate(startIso: string | null, deadlineIso: string | null): string |
   if (startIso && deadlineIso && startIso >= deadlineIso) {
     return 'Время начала доступа должно быть раньше времени окончания'
   }
+  if (startIso && softIso && startIso >= softIso) {
+    return 'Мягкий срок должен быть позже начала доступа'
+  }
+  if (softIso && deadlineIso && softIso >= deadlineIso) {
+    return 'Мягкий срок должен быть раньше крайнего срока'
+  }
   return null
 }
 
@@ -160,9 +169,10 @@ async function save() {
   errorMessage.value = ''
   const a = props.assignment ?? null
   const startIso = localInputToUtc(startTime.value)
+  const softIso = localInputToUtc(softDeadline.value)
   const deadlineIso = localInputToUtc(deadline.value)
 
-  const validationError = validate(startIso, deadlineIso)
+  const validationError = validate(startIso, softIso, deadlineIso)
   if (validationError) {
     errorMessage.value = validationError
     return
@@ -174,6 +184,7 @@ async function save() {
     if (a) {
       const body: AssignmentUpdate = {
         start_time: startIso,
+        soft_deadline: softIso,
         deadline: deadlineIso,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
@@ -189,6 +200,7 @@ async function save() {
       const body: AssignmentCreate = {
         test_template_id: variantId.value as number,
         start_time: startIso,
+        soft_deadline: softIso,
         deadline: deadlineIso,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
@@ -214,6 +226,7 @@ async function save() {
           group_ids: targetType.value === 'group' ? groupIds.value : [],
           student_ids: targetType.value === 'student' ? studentIds.value : [],
           start_time: startIso,
+          soft_deadline: softIso,
           deadline: deadlineIso,
           max_attempts: limitAttempts.value ? maxAttempts.value : null,
           show_answers: showAnswers.value,
@@ -382,7 +395,7 @@ async function save() {
           </p>
         </UFormField>
 
-        <div class="grid gap-4 sm:grid-cols-2">
+        <div class="grid gap-4 sm:grid-cols-3">
           <UFormField label="Доступен с">
             <UInput
               v-model="startTime"
@@ -391,7 +404,15 @@ async function save() {
               class="w-full"
             />
           </UFormField>
-          <UFormField label="Время окончания">
+          <UFormField label="Мягкий срок">
+            <UInput
+              v-model="softDeadline"
+              type="datetime-local"
+              icon="i-lucide-calendar-heart"
+              class="w-full"
+            />
+          </UFormField>
+          <UFormField label="Крайний срок">
             <UInput
               v-model="deadline"
               type="datetime-local"

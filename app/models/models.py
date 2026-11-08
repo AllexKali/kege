@@ -520,6 +520,8 @@ class Assignment(Base):
     # Индекс нужен фоновому закрытию попыток: оно ищет назначения с истёкшим
     # сроком. Без него каждый тик сканировал всю таблицу назначений.
     deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    # РњСЏРіРєРёР№ СЂРµРєРѕРјРµРЅРґСѓРµРјС‹Р№ СЃСЂРѕРє; hard deadline РѕСЃС‚Р°С‘С‚СЃСЏ РіСЂР°РЅРёС†РµР№ РґРѕСЃС‚СѓРїР°.
+    soft_deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     # Сколько попыток разрешено ученику (None — без ограничений)
     max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Показывать ли ученику правильные ответы после сдачи
@@ -545,6 +547,30 @@ class Assignment(Base):
     show_intro: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+
+
+class CalendarEvent(Base):
+    """Урок/занятие, созданное преподавателем для группы или ученика."""
+
+    __tablename__ = "calendar_events"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    created_by: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    group_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    starts_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
+    ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    color: Mapped[str] = mapped_column(String(16), default="blue", server_default="blue", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False)
 
 
 class TestAttempt(Base):

@@ -24,6 +24,7 @@ class AssignmentCreate(BaseModel):
     group_id: Optional[int] = Field(None, description="ID группы, которой назначается вариант")
     student_id: Optional[uuid.UUID] = Field(None, description="ID ученика, которому назначается вариант")
     start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается для учеников")
+    soft_deadline: Optional[datetime] = Field(None, description="РњСЏРіРєРёР№ СЂРµРєРѕРјРµРЅРґСѓРµРјС‹Р№ СЃСЂРѕРє")
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
@@ -54,6 +55,10 @@ class AssignmentCreate(BaseModel):
             raise ValueError("Укажите ровно одно из полей: group_id или student_id")
         if self.start_time and self.deadline and self.start_time >= self.deadline:
             raise ValueError("Время начала доступа должно быть раньше времени окончания")
+        if self.start_time and self.soft_deadline and self.start_time >= self.soft_deadline:
+            raise ValueError("Мягкий срок должен быть позже начала доступа")
+        if self.soft_deadline and self.deadline and self.soft_deadline >= self.deadline:
+            raise ValueError("Мягкий срок должен быть раньше крайнего срока")
         return self
 
 
@@ -61,6 +66,7 @@ class AssignmentUpdate(BaseModel):
     """Частичное изменение настроек назначения."""
 
     start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается")
+    soft_deadline: Optional[datetime] = Field(None, description="Мягкий рекомендуемый срок")
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено")
     show_answers: Optional[bool] = Field(None, description="Показывать ли правильные ответы")
@@ -81,6 +87,7 @@ class AssignmentBulkCreate(BaseModel):
     group_ids: List[int] = Field(default_factory=list, description="ID групп")
     student_ids: List[uuid.UUID] = Field(default_factory=list, description="ID учеников")
     start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается для учеников")
+    soft_deadline: Optional[datetime] = Field(None, description="Мягкий рекомендуемый срок")
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
@@ -104,6 +111,10 @@ class AssignmentBulkCreate(BaseModel):
             raise ValueError("Укажите хотя бы одну группу или ученика")
         if self.start_time and self.deadline and self.start_time >= self.deadline:
             raise ValueError("Время начала доступа должно быть раньше времени окончания")
+        if self.start_time and self.soft_deadline and self.start_time >= self.soft_deadline:
+            raise ValueError("Мягкий срок должен быть позже начала доступа")
+        if self.soft_deadline and self.deadline and self.soft_deadline >= self.deadline:
+            raise ValueError("Мягкий срок должен быть раньше крайнего срока")
         return self
 
 
@@ -118,6 +129,7 @@ class AssignmentResponse(BaseModel):
     assigned_by: uuid.UUID
     start_time: Optional[datetime]
     deadline: Optional[datetime]
+    soft_deadline: Optional[datetime] = None
     max_attempts: Optional[int]
     show_answers: bool
     show_solution: bool = False
@@ -187,6 +199,7 @@ async def _serialize_assignments(
             student_username=user_map.get(a.student_id) if a.student_id is not None else None,
             assigned_by=a.assigned_by,
             start_time=a.start_time,
+            soft_deadline=a.soft_deadline,
             deadline=a.deadline,
             max_attempts=a.max_attempts,
             show_answers=a.show_answers,
@@ -283,6 +296,7 @@ async def create_assignment(
         student_id=assignment_in.student_id,
         assigned_by=current_user.id,
         start_time=assignment_in.start_time,
+        soft_deadline=assignment_in.soft_deadline,
         deadline=assignment_in.deadline,
         max_attempts=assignment_in.max_attempts,
         show_answers=assignment_in.show_answers,
@@ -417,6 +431,7 @@ async def create_assignments_bulk(
                 student_id=None,
                 assigned_by=current_user.id,
                 start_time=assignment_in.start_time,
+                soft_deadline=assignment_in.soft_deadline,
                 deadline=assignment_in.deadline,
                 max_attempts=assignment_in.max_attempts,
                 show_answers=assignment_in.show_answers,
@@ -436,6 +451,7 @@ async def create_assignments_bulk(
                 student_id=student_id,
                 assigned_by=current_user.id,
                 start_time=assignment_in.start_time,
+                soft_deadline=assignment_in.soft_deadline,
                 deadline=assignment_in.deadline,
                 max_attempts=assignment_in.max_attempts,
                 show_answers=assignment_in.show_answers,
@@ -558,6 +574,8 @@ async def update_assignment(
     fields = data.model_fields_set
     if "start_time" in fields:
         assignment.start_time = data.start_time
+    if "soft_deadline" in fields:
+        assignment.soft_deadline = data.soft_deadline
     if "deadline" in data.model_fields_set:
         assignment.deadline = data.deadline
     if "max_attempts" in data.model_fields_set:
@@ -585,6 +603,10 @@ async def update_assignment(
             status_code=400,
             detail="Время начала доступа должно быть раньше времени окончания",
         )
+    if assignment.start_time and assignment.soft_deadline and assignment.start_time >= assignment.soft_deadline:
+        raise HTTPException(status_code=400, detail="Мягкий срок должен быть позже начала доступа")
+    if assignment.soft_deadline and assignment.deadline and assignment.soft_deadline >= assignment.deadline:
+        raise HTTPException(status_code=400, detail="Мягкий срок должен быть раньше крайнего срока")
 
     await session.commit()
     await session.refresh(assignment)

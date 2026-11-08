@@ -1,0 +1,383 @@
+<script setup lang="ts">
+import type { CalendarColor, CalendarEventCreate, CalendarItem, GroupResponse, StudentCredentials } from '~/types/api'
+import { localInputToUtc, parseUtc, utcToLocalInput } from '~/utils/datetime'
+
+definePageMeta({ title: 'Календарь-планер', layout: 'dashboard' })
+
+const auth = useAuth()
+const calendarApi = useCalendarApi()
+const groupsApi = useGroupsApi()
+const usersApi = useUsersApi()
+const toast = useToast()
+const isTeacher = computed(() => auth.isTeacher.value)
+
+const month = ref(new Date(new Date().getFullYear(), new Date().getMonth(), 1))
+const selectedDay = ref(new Date())
+const items = ref<CalendarItem[]>([])
+const groups = ref<GroupResponse[]>([])
+const students = ref<StudentCredentials[]>([])
+const loading = ref(false)
+const errorMessage = ref('')
+const formOpen = ref(false)
+const saving = ref(false)
+const deleting = ref(false)
+const formError = ref('')
+const editing = ref<CalendarItem | null>(null)
+const targetKind = ref<'group' | 'student'>('group')
+const eventTitle = ref('')
+const eventStart = ref('')
+const eventEnd = ref('')
+const groupId = ref<number | undefined>()
+const studentId = ref<string | undefined>()
+const meetingUrl = ref('')
+const comment = ref('')
+const color = ref<CalendarColor>('blue')
+
+const monthLabel = computed(() => month.value.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }))
+const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
+const groupOptions = computed(() => groups.value.map(group => ({ label: group.name, value: group.id })))
+const studentOptions = computed(() => students.value.map(student => ({ label: student.username, value: student.id })))
+const colorOptions: { label: string, value: CalendarColor, swatch: string }[] = [
+  { label: 'Синий', value: 'blue', swatch: 'bg-sky-500' },
+  { label: 'Фиолетовый', value: 'violet', swatch: 'bg-violet-500' },
+  { label: 'Зелёный', value: 'green', swatch: 'bg-emerald-500' },
+  { label: 'Оранжевый', value: 'orange', swatch: 'bg-orange-500' },
+  { label: 'Розовый', value: 'rose', swatch: 'bg-rose-500' },
+  { label: 'Бирюзовый', value: 'teal', swatch: 'bg-teal-500' }
+]
+
+function localDateKey(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+function itemMatchesDay(item: CalendarItem, date: Date): boolean {
+  const key = localDateKey(date)
+  return [item.start_time, item.soft_deadline, item.deadline, item.submitted_at]
+    .concat(item.submissions.map(submission => submission.submitted_at))
+    .some(value => value && parseUtc(value) && localDateKey(parseUtc(value)!) === key)
+}
+
+const calendarDays = computed(() => {
+  const first = new Date(month.value.getFullYear(), month.value.getMonth(), 1)
+  const mondayOffset = (first.getDay() + 6) % 7
+  const gridStart = new Date(first.getFullYear(), first.getMonth(), 1 - mondayOffset)
+  return Array.from({ length: 42 }, (_, index) => new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + index))
+})
+
+const selectedItems = computed(() => items.value.filter(item => itemMatchesDay(item, selectedDay.value)))
+const selectedLabel = computed(() => selectedDay.value.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }))
+const todayKey = localDateKey(new Date())
+
+function itemsForDay(day: Date) {
+  return items.value.filter(item => itemMatchesDay(item, day))
+}
+
+function dayClass(day: Date): string {
+  const selected = localDateKey(day) === localDateKey(selectedDay.value)
+  const inMonth = day.getMonth() === month.value.getMonth()
+  return [
+    'min-h-24 border-b border-r border-default p-1.5 text-left transition-colors sm:min-h-32 sm:p-2',
+    selected ? 'bg-primary/5 ring-1 ring-inset ring-primary' : 'hover:bg-elevated/60',
+    !inMonth ? 'text-dimmed' : ''
+  ].filter(Boolean).join(' ')
+}
+
+function colorClass(value: CalendarColor): string {
+  return ({
+    blue: 'bg-sky-500', violet: 'bg-violet-500', green: 'bg-emerald-500',
+    orange: 'bg-orange-500', rose: 'bg-rose-500', teal: 'bg-teal-500'
+  })[value]
+}
+
+function formatTime(value?: string | null): string {
+  const date = parseUtc(value)
+  return date ? date.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : ''
+}
+
+function formatDate(value?: string | null): string {
+  const date = parseUtc(value)
+  return date ? date.toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
+}
+
+function rangeValue(date: Date): string {
+  return date.toISOString().slice(0, 19)
+}
+
+async function loadCalendar() {
+  loading.value = true
+  errorMessage.value = ''
+  const startLocal = new Date(month.value.getFullYear(), month.value.getMonth(), 1 - 7)
+  const endLocal = new Date(month.value.getFullYear(), month.value.getMonth() + 1, 8)
+  try {
+    items.value = await calendarApi.list(rangeValue(startLocal), rangeValue(endLocal))
+  } catch (error) {
+    errorMessage.value = apiErrorMessage(error, 'Не удалось загрузить календарь')
+  } finally {
+    loading.value = false
+  }
+}
+
+function changeMonth(delta: number) {
+  month.value = new Date(month.value.getFullYear(), month.value.getMonth() + delta, 1)
+  selectedDay.value = new Date(month.value)
+  void loadCalendar()
+}
+
+function goToday() {
+  const today = new Date()
+  month.value = new Date(today.getFullYear(), today.getMonth(), 1)
+  selectedDay.value = today
+  void loadCalendar()
+}
+
+function startNewEvent() {
+  editing.value = null
+  formError.value = ''
+  eventTitle.value = ''
+  eventStart.value = `${localDateKey(selectedDay.value)}T11:00`
+  eventEnd.value = `${localDateKey(selectedDay.value)}T12:00`
+  targetKind.value = 'group'
+  groupId.value = groups.value[0]?.id
+  studentId.value = undefined
+  meetingUrl.value = ''
+  comment.value = ''
+  color.value = 'blue'
+  formOpen.value = true
+}
+
+function editEvent(item: CalendarItem) {
+  if (item.kind !== 'lesson' || !isTeacher.value) return
+  editing.value = item
+  formError.value = ''
+  eventTitle.value = item.title
+  eventStart.value = utcToLocalInput(item.start_time)
+  eventEnd.value = utcToLocalInput(item.end_time)
+  targetKind.value = item.group_id != null ? 'group' : 'student'
+  groupId.value = item.group_id ?? undefined
+  studentId.value = item.student_id ?? undefined
+  meetingUrl.value = item.meeting_url ?? ''
+  comment.value = item.comment ?? ''
+  color.value = item.color
+  formOpen.value = true
+}
+
+async function saveEvent() {
+  formError.value = ''
+  if (!eventTitle.value.trim() || !eventStart.value) {
+    formError.value = 'Укажите название и время начала'
+    return
+  }
+  if (targetKind.value === 'group' && groupId.value == null) {
+    formError.value = 'Выберите группу'
+    return
+  }
+  if (targetKind.value === 'student' && !studentId.value) {
+    formError.value = 'Выберите ученика'
+    return
+  }
+  const start = localInputToUtc(eventStart.value)
+  const end = localInputToUtc(eventEnd.value)
+  if (start && end && start >= end) {
+    formError.value = 'Окончание должно быть позже начала'
+    return
+  }
+  const body: CalendarEventCreate = {
+    title: eventTitle.value.trim(), starts_at: start!, ends_at: end,
+    group_id: targetKind.value === 'group' ? groupId.value : null,
+    student_id: targetKind.value === 'student' ? studentId.value : null,
+    meeting_url: meetingUrl.value.trim() || null,
+    comment: comment.value.trim() || null,
+    color: color.value
+  }
+  saving.value = true
+  try {
+    if (editing.value?.event_id != null) {
+      await calendarApi.update(editing.value.event_id, body)
+    } else {
+      await calendarApi.create(body)
+    }
+    formOpen.value = false
+    toast.add({ title: editing.value ? 'Занятие обновлено' : 'Занятие добавлено в календарь', color: 'success' })
+    await loadCalendar()
+  } catch (error) {
+    formError.value = apiErrorMessage(error, 'Не удалось сохранить занятие')
+  } finally {
+    saving.value = false
+  }
+}
+
+async function deleteEvent() {
+  if (editing.value?.event_id == null) return
+  deleting.value = true
+  try {
+    await calendarApi.remove(editing.value.event_id)
+    formOpen.value = false
+    toast.add({ title: 'Занятие удалено', color: 'success' })
+    await loadCalendar()
+  } catch (error) {
+    formError.value = apiErrorMessage(error, 'Не удалось удалить занятие')
+  } finally {
+    deleting.value = false
+  }
+}
+
+onMounted(async () => {
+  if (isTeacher.value) {
+    try {
+      const [groupList, studentList] = await Promise.all([groupsApi.list(), usersApi.credentials()])
+      groups.value = groupList
+      students.value = studentList.items
+    } catch (error) {
+      errorMessage.value = apiErrorMessage(error, 'Не удалось загрузить список учеников и групп')
+    }
+  }
+  await loadCalendar()
+})
+</script>
+
+<template>
+  <div class="mx-auto w-full max-w-7xl space-y-6 p-4 sm:p-6">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <p class="text-sm text-muted">Расписание, дедлайны и сдачи в одном месте</p>
+        <h1 class="mt-1 text-2xl font-semibold capitalize text-highlighted">{{ monthLabel }}</h1>
+      </div>
+      <div class="flex items-center gap-2">
+        <UButton label="Сегодня" color="neutral" variant="outline" @click="goToday" />
+        <UButton icon="i-lucide-chevron-left" color="neutral" variant="outline" aria-label="Предыдущий месяц" @click="changeMonth(-1)" />
+        <UButton icon="i-lucide-chevron-right" color="neutral" variant="outline" aria-label="Следующий месяц" @click="changeMonth(1)" />
+        <UButton v-if="isTeacher" label="Добавить занятие" icon="i-lucide-plus" color="primary" @click="startNewEvent" />
+      </div>
+    </div>
+
+    <UAlert v-if="errorMessage" color="error" variant="subtle" icon="i-lucide-triangle-alert" :description="errorMessage" />
+
+    <div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_320px]">
+      <UCard :ui="{ body: 'p-0 sm:p-0' }" class="overflow-hidden">
+        <div class="grid grid-cols-7 border-b border-default bg-elevated/40">
+          <div v-for="weekday in weekdays" :key="weekday" class="py-2 text-center text-xs font-medium text-muted">{{ weekday }}</div>
+        </div>
+        <div class="grid grid-cols-7 border-l border-default">
+          <button
+            v-for="day in calendarDays"
+            :key="localDateKey(day)"
+            type="button"
+            :class="dayClass(day)"
+            @click="selectedDay = day"
+          >
+            <span :class="[
+              'inline-flex size-7 items-center justify-center rounded-full text-sm',
+              localDateKey(day) === todayKey ? 'bg-primary font-semibold text-white' : ''
+            ]">{{ day.getDate() }}</span>
+            <div class="mt-1 space-y-1">
+              <div v-for="item in itemsForDay(day).slice(0, 2)" :key="item.id" class="flex min-w-0 items-center gap-1 text-[10px] sm:text-xs">
+                <span :class="['size-1.5 shrink-0 rounded-full', colorClass(item.color)]" />
+                <span class="truncate">{{ item.title }}</span>
+              </div>
+              <p v-if="itemsForDay(day).length > 2" class="pl-2 text-[10px] text-muted">+{{ itemsForDay(day).length - 2 }} ещё</p>
+            </div>
+          </button>
+        </div>
+        <div v-if="loading" class="border-t border-default px-4 py-2 text-xs text-muted">Обновляем календарь…</div>
+      </UCard>
+
+      <UCard>
+        <template #header>
+          <div>
+            <p class="text-xs font-medium uppercase tracking-wide text-muted">План на день</p>
+            <h2 class="mt-1 font-semibold capitalize text-highlighted">{{ selectedLabel }}</h2>
+          </div>
+        </template>
+        <div v-if="!selectedItems.length" class="py-8 text-center">
+          <UIcon name="i-lucide-calendar-check" class="mx-auto size-8 text-dimmed" />
+          <p class="mt-2 text-sm text-muted">На этот день событий нет</p>
+          <UButton v-if="isTeacher" label="Запланировать занятие" variant="link" class="mt-1" @click="startNewEvent" />
+        </div>
+        <div v-else class="space-y-3">
+          <article v-for="item in selectedItems" :key="item.id" class="rounded-xl border border-default p-3">
+            <div class="flex items-start gap-3">
+              <span :class="['mt-1.5 size-2.5 shrink-0 rounded-full', colorClass(item.color)]" />
+              <div class="min-w-0 flex-1">
+                <div class="flex flex-wrap items-center gap-2">
+                  <h3 class="font-medium text-highlighted">{{ item.title }}</h3>
+                  <UBadge :label="item.kind === 'lesson' ? 'Занятие' : 'Задание'" :color="item.kind === 'lesson' ? 'primary' : 'neutral'" variant="subtle" size="xs" />
+                </div>
+                <p class="mt-1 text-xs text-muted">
+                  {{ formatTime(item.start_time) }}<template v-if="item.end_time">–{{ formatTime(item.end_time) }}</template>
+                  <template v-if="item.group_name"> · {{ item.group_name }}</template>
+                  <template v-if="item.student_name"> · {{ item.student_name }}</template>
+                </p>
+                <div v-if="item.soft_deadline || item.deadline || item.submitted_at" class="mt-3 space-y-1 text-xs">
+                  <p v-if="item.soft_deadline" class="text-amber-600 dark:text-amber-400">Мягкий срок: {{ formatDate(item.soft_deadline) }}</p>
+                  <p v-if="item.deadline" class="text-error">Крайний срок: {{ formatDate(item.deadline) }}</p>
+                  <p v-if="item.submitted_at" class="text-success">Сдано: {{ formatDate(item.submitted_at) }}</p>
+                  <p v-if="item.submissions.length" class="text-muted">Сдали: {{ item.submissions.length }} учен.</p>
+                </div>
+                <p v-if="item.comment" class="mt-2 whitespace-pre-wrap text-sm text-toned">{{ item.comment }}</p>
+                <div class="mt-3 flex flex-wrap gap-2">
+                  <UButton v-if="item.meeting_url" :to="item.meeting_url" target="_blank" rel="noopener noreferrer" label="Подключиться" icon="i-lucide-video" size="xs" color="primary" variant="soft" />
+                  <UButton v-if="item.kind === 'assignment' && item.assignment_id" :to="isTeacher ? '/dashboard/assignments' : `/dashboard/assignments/${item.assignment_id}`" :label="isTeacher ? 'Открыть назначение' : 'Перейти к заданию'" icon="i-lucide-arrow-up-right" size="xs" color="neutral" variant="outline" />
+                  <UButton v-if="isTeacher && item.kind === 'lesson'" label="Изменить" icon="i-lucide-pencil" size="xs" color="neutral" variant="ghost" @click="editEvent(item)" />
+                </div>
+                <div v-if="isTeacher && item.submissions.length" class="mt-3 border-t border-default pt-2">
+                  <p class="text-xs font-medium text-muted">Отправка учениками</p>
+                  <p v-for="submission in item.submissions" :key="submission.student_id" class="mt-1 text-xs text-toned">
+                    {{ submission.student_name }} · {{ formatDate(submission.submitted_at) }}
+                  </p>
+                </div>
+              </div>
+            </div>
+          </article>
+        </div>
+        <template #footer>
+          <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted">
+            <span class="inline-flex items-center gap-1.5"><i class="size-2 rounded-full bg-sky-500" />Занятия</span>
+            <span class="inline-flex items-center gap-1.5"><i class="size-2 rounded-full bg-violet-500" />Проверочные</span>
+            <span class="inline-flex items-center gap-1.5"><i class="size-2 rounded-full bg-teal-500" />Тренажёры</span>
+          </div>
+        </template>
+      </UCard>
+    </div>
+
+    <UModal v-model:open="formOpen" :title="editing ? 'Изменить занятие' : 'Новое занятие'" description="Запланируйте урок для ученика или группы." :ui="{ content: 'sm:max-w-xl' }">
+      <template #body>
+        <div class="space-y-4">
+          <UAlert v-if="formError" color="error" variant="subtle" :description="formError" />
+          <UFormField label="Название" required><UInput v-model="eventTitle" placeholder="Например, разбор домашнего задания" class="w-full" /></UFormField>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <UFormField label="Начало" required><UInput v-model="eventStart" type="datetime-local" class="w-full" /></UFormField>
+            <UFormField label="Окончание"><UInput v-model="eventEnd" type="datetime-local" class="w-full" /></UFormField>
+          </div>
+          <template v-if="!editing">
+            <UFormField label="Для кого">
+              <div class="flex gap-2">
+                <UButton label="Группа" icon="i-lucide-users-round" :color="targetKind === 'group' ? 'primary' : 'neutral'" :variant="targetKind === 'group' ? 'solid' : 'outline'" @click="targetKind = 'group'" />
+                <UButton label="Ученик" icon="i-lucide-user-round" :color="targetKind === 'student' ? 'primary' : 'neutral'" :variant="targetKind === 'student' ? 'solid' : 'outline'" @click="targetKind = 'student'" />
+              </div>
+            </UFormField>
+            <UFormField v-if="targetKind === 'group'" label="Группа" required><USelectMenu v-model="groupId" :items="groupOptions" value-key="value" placeholder="Выберите группу" class="w-full" /></UFormField>
+            <UFormField v-else label="Ученик" required><USelectMenu v-model="studentId" :items="studentOptions" value-key="value" placeholder="Выберите ученика" class="w-full" /></UFormField>
+          </template>
+          <p v-else class="text-sm text-muted">{{ editing.group_name ? `Группа: ${editing.group_name}` : `Ученик: ${editing.student_name}` }}</p>
+          <UFormField label="Ссылка для подключения"><UInput v-model="meetingUrl" type="url" placeholder="https://…" icon="i-lucide-link" class="w-full" /></UFormField>
+          <UFormField label="Комментарий"><UTextarea v-model="comment" :rows="3" placeholder="Что подготовить к занятию" class="w-full" /></UFormField>
+          <UFormField label="Цвет в календаре">
+            <div class="flex flex-wrap gap-2">
+              <UButton v-for="option in colorOptions" :key="option.value" :aria-label="option.label" :icon="color === option.value ? 'i-lucide-check' : undefined" :class="option.swatch" color="neutral" variant="solid" size="sm" @click="color = option.value" />
+            </div>
+          </UFormField>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex w-full items-center justify-between">
+          <UButton v-if="editing" label="Удалить" icon="i-lucide-trash-2" color="error" variant="ghost" :loading="deleting" @click="deleteEvent" />
+          <span v-else />
+          <div class="flex gap-2">
+            <UButton label="Отмена" color="neutral" variant="ghost" @click="formOpen = false" />
+            <UButton :label="editing ? 'Сохранить' : 'Добавить'" icon="i-lucide-check" color="primary" :loading="saving" @click="saveEvent" />
+          </div>
+        </div>
+      </template>
+    </UModal>
+  </div>
+</template>

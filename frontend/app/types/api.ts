@@ -102,6 +102,42 @@ export interface GroupResponse {
   teacher_id: string
 }
 
+export type CalendarColor = 'blue' | 'violet' | 'green' | 'orange' | 'rose' | 'teal'
+
+export interface CalendarItem {
+  id: string
+  event_id: number | null
+  kind: 'lesson' | 'assignment'
+  title: string
+  start_time: string
+  end_time: string | null
+  group_id: number | null
+  group_name: string | null
+  student_id: string | null
+  student_name: string | null
+  meeting_url: string | null
+  comment: string | null
+  color: CalendarColor
+  soft_deadline: string | null
+  deadline: string | null
+  submitted_at: string | null
+  submissions: { student_id: string, student_name: string, submitted_at: string }[]
+  assignment_id: number | null
+}
+
+export interface CalendarEventCreate {
+  title: string
+  starts_at: string
+  ends_at?: string | null
+  group_id?: number | null
+  student_id?: string | null
+  meeting_url?: string | null
+  comment?: string | null
+  color?: CalendarColor
+}
+
+export type CalendarEventUpdate = Partial<Omit<CalendarEventCreate, 'group_id' | 'student_id'>>
+
 export interface GroupStudent {
   id: string
   username: string
@@ -432,6 +468,7 @@ export interface AssignmentResponse {
   assigned_by: string
   start_time: string | null
   deadline: string | null
+  soft_deadline?: string | null
   max_attempts: number | null
   show_answers: boolean
   /** Показывать ли ученику авторское решение после сдачи. */
@@ -458,6 +495,7 @@ export interface AssignmentCreate {
   group_id?: number
   student_id?: string
   start_time?: string | null
+  soft_deadline?: string | null
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
@@ -475,6 +513,7 @@ export interface AssignmentBulkCreate {
   group_ids?: number[]
   student_ids?: string[]
   start_time?: string | null
+  soft_deadline?: string | null
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
@@ -493,6 +532,7 @@ export interface AssignmentBulkResponse {
 
 export interface AssignmentUpdate {
   start_time?: string | null
+  soft_deadline?: string | null
   deadline?: string | null
   max_attempts?: number | null
   show_answers?: boolean
