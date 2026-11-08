@@ -321,8 +321,9 @@ docker compose -f docker-compose.prod.yml logs --since 1h nginx | grep -Ei 'erro
   `Retry-After` (backend отдаёт его при 503 «База данных занята»);
 - `submit` идемпотентен: повтор уже завершённой попытки возвращает тот же
   результат, поэтому повтор безопасен;
-- nginx держит keep-alive дольше браузера (`keepalive_timeout 180s`) и не
-  рвёт HTTP/2-сессию на 1000 запросах (`keepalive_requests 10000`).
+- nginx держит keep-alive дольше браузера (`keepalive_timeout 1h`,
+  `so_keepalive=30s:10s:3`) и не рвёт HTTP/2-сессию на 1000 запросах
+  (`keepalive_requests 10000`).
 
 Если ошибка появляется **на загрузке страницы** (страница ошибки Firefox, а
 не тост в приложении) — это обрыв между браузером и nginx, и его нужно искать
