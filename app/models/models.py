@@ -577,6 +577,28 @@ class CalendarEvent(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False)
 
 
+class CalendarEventOverride(Base):
+    """Cancellation or edited values for one occurrence in a calendar series."""
+
+    __tablename__ = "calendar_event_overrides"
+    __table_args__ = (
+        UniqueConstraint("event_id", "occurrence_start", name="uq_calendar_event_override_occurrence"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("calendar_events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    occurrence_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    is_cancelled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
+    title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    starts_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    color: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+
+
 class TestAttempt(Base):
     __tablename__ = "test_attempts"
     # Индексы под реальные запросы прохождения:

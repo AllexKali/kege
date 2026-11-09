@@ -104,6 +104,7 @@ export interface GroupResponse {
 
 export type CalendarColor = 'blue' | 'violet' | 'green' | 'orange' | 'rose' | 'teal'
 export type CalendarRecurrenceUnit = 'day' | 'week' | 'month'
+export type CalendarEventScope = 'series' | 'occurrence'
 
 export interface CalendarItem {
   id: string
@@ -112,8 +113,13 @@ export interface CalendarItem {
   title: string
   start_time: string
   end_time: string | null
+  occurrence_start: string | null
   series_start_time: string | null
   series_end_time: string | null
+  series_title: string | null
+  series_meeting_url: string | null
+  series_comment: string | null
+  series_color: CalendarColor | null
   group_id: number | null
   group_name: string | null
   student_id: string | null
@@ -146,6 +152,9 @@ export interface CalendarEventCreate {
   recurrence_until?: string | null
   recurrence_count?: number | null
 }
+
+export type CalendarOccurrenceUpdate = Required<Pick<CalendarEventCreate, 'title' | 'starts_at'>>
+  & Pick<CalendarEventCreate, 'ends_at' | 'meeting_url' | 'comment' | 'color'>
 
 export type CalendarEventUpdate = Partial<Omit<CalendarEventCreate, 'group_id' | 'student_id'>>
 

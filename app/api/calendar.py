@@ -6,7 +6,7 @@ from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, model_validator
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import is_admin
@@ -15,6 +15,7 @@ from app.core.database import get_db
 from app.models.models import (
     Assignment,
     CalendarEvent,
+    CalendarEventOverride,
     Group,
     Role,
     TestAttempt,
@@ -75,6 +76,15 @@ class CalendarEventUpdate(BaseModel):
     recurrence_count: Optional[int] = Field(None, ge=1, le=1000)
 
 
+class CalendarOccurrenceUpdate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=200)
+    starts_at: datetime
+    ends_at: Optional[datetime] = None
+    meeting_url: Optional[str] = Field(None, max_length=1000)
+    comment: Optional[str] = Field(None, max_length=5000)
+    color: str = "blue"
+
+
 def _validate_recurrence(interval, unit, until, count):
     if interval is None:
         if any(value is not None for value in (unit, until, count)):
@@ -98,6 +108,36 @@ def _occurrence_start(event: CalendarEvent, index: int) -> datetime:
     if event.recurrence_unit == "week":
         return event.starts_at + timedelta(weeks=interval * index)
     return _add_months(event.starts_at, interval * index)
+
+
+def _occurrence_index(event: CalendarEvent, occurrence_start: datetime) -> int | None:
+    if event.recurrence_unit is None:
+        return 0 if occurrence_start == event.starts_at else None
+    if occurrence_start < event.starts_at:
+        return None
+    interval = event.recurrence_interval or 1
+    if event.recurrence_unit == "day":
+        delta = occurrence_start - event.starts_at
+        if delta.total_seconds() % (interval * 86400):
+            return None
+        index = int(delta.total_seconds() // (interval * 86400))
+    elif event.recurrence_unit == "week":
+        delta = occurrence_start - event.starts_at
+        if delta.total_seconds() % (interval * 7 * 86400):
+            return None
+        index = int(delta.total_seconds() // (interval * 7 * 86400))
+    else:
+        months_apart = (occurrence_start.year - event.starts_at.year) * 12 + occurrence_start.month - event.starts_at.month
+        if months_apart < 0 or months_apart % interval:
+            return None
+        index = months_apart // interval
+    if _occurrence_start(event, index) != occurrence_start:
+        return None
+    if event.recurrence_count is not None and index >= event.recurrence_count:
+        return None
+    if event.recurrence_until is not None and occurrence_start.date() > event.recurrence_until:
+        return None
+    return index
 
 
 def _event_occurrences(event: CalendarEvent, start: datetime, end: datetime):
@@ -132,6 +172,12 @@ def _event_occurrences(event: CalendarEvent, start: datetime, end: datetime):
         if overlaps:
             yield occurrence, occurrence_end
         index += 1
+
+
+def _overlaps_range(starts_at: datetime, ends_at: datetime | None, start: datetime, end: datetime) -> bool:
+    if ends_at is None:
+        return start <= starts_at < end
+    return starts_at < end and ends_at >= start
 
 
 async def _validate_target(session: AsyncSession, user: User, group_id: int | None, student_id: uuid.UUID | None):
@@ -169,17 +215,26 @@ def _event_json(
     student_name: str | None = None,
     starts_at: datetime | None = None,
     ends_at: datetime | None = None,
+    occurrence_start: datetime | None = None,
+    override: CalendarEventOverride | None = None,
 ):
-    occurrence_start = starts_at or event.starts_at
-    occurrence_end = ends_at if starts_at is not None else event.ends_at
+    series_occurrence_start = occurrence_start or starts_at or event.starts_at
+    occurrence_start = override.starts_at if override and override.starts_at else (starts_at or event.starts_at)
+    occurrence_end = override.ends_at if override else (ends_at if starts_at is not None else event.ends_at)
     return {
-        "id": f"lesson-{event.id}-{occurrence_start.isoformat()}", "event_id": event.id, "kind": "lesson",
-        "title": event.title, "start_time": occurrence_start, "end_time": occurrence_end,
+        "id": f"lesson-{event.id}-{series_occurrence_start.isoformat()}", "event_id": event.id, "kind": "lesson",
+        "title": override.title if override and override.title is not None else event.title,
+        "start_time": occurrence_start, "end_time": occurrence_end,
+        "occurrence_start": series_occurrence_start,
         "series_start_time": event.starts_at, "series_end_time": event.ends_at,
+        "series_title": event.title, "series_meeting_url": event.meeting_url,
+        "series_comment": event.comment, "series_color": event.color,
         "group_id": event.group_id, "group_name": group_name,
         "student_id": str(event.student_id) if event.student_id else None,
-        "student_name": student_name, "meeting_url": event.meeting_url,
-        "comment": event.comment, "color": event.color,
+        "student_name": student_name,
+        "meeting_url": override.meeting_url if override else event.meeting_url,
+        "comment": override.comment if override else event.comment,
+        "color": override.color if override and override.color else event.color,
         "recurrence_interval": event.recurrence_interval,
         "recurrence_unit": event.recurrence_unit,
         "recurrence_until": event.recurrence_until,
@@ -203,7 +258,7 @@ async def list_calendar(
     roles = {role.name for role in current_user.roles}
     teacher_view = "teacher" in roles or "admin" in roles
 
-    event_stmt = select(CalendarEvent).where(
+    scheduled_event_in_range = and_(
         CalendarEvent.starts_at < end,
         or_(
             CalendarEvent.recurrence_unit.is_not(None),
@@ -211,6 +266,14 @@ async def list_calendar(
             and_(CalendarEvent.ends_at.is_not(None), CalendarEvent.ends_at >= start),
         ),
     )
+    moved_occurrence_in_range = exists(select(CalendarEventOverride.id).where(
+        CalendarEventOverride.event_id == CalendarEvent.id,
+        CalendarEventOverride.is_cancelled.is_(False),
+        CalendarEventOverride.starts_at.is_not(None),
+        CalendarEventOverride.starts_at < end,
+        or_(CalendarEventOverride.ends_at.is_(None), CalendarEventOverride.ends_at >= start),
+    ))
+    event_stmt = select(CalendarEvent).where(or_(scheduled_event_in_range, moved_occurrence_in_range))
     if teacher_view:
         if not is_admin(current_user):
             event_stmt = event_stmt.where(CalendarEvent.created_by == current_user.id)
@@ -229,15 +292,44 @@ async def list_calendar(
         group_names = dict((await session.execute(select(Group.id, Group.name).where(Group.id.in_(group_ids)))).all())
     if student_ids:
         student_names = dict((await session.execute(select(User.id, User.username).where(User.id.in_(student_ids)))).all())
+    overrides_by_event: dict[int, dict[datetime, CalendarEventOverride]] = {}
+    if events:
+        override_rows = (await session.execute(
+            select(CalendarEventOverride).where(
+                CalendarEventOverride.event_id.in_([event.id for event in events])
+            )
+        )).scalars().all()
+        for override in override_rows:
+            overrides_by_event.setdefault(override.event_id, {})[override.occurrence_start] = override
+
     for event in events:
+        event_overrides = overrides_by_event.get(event.id, {})
+        emitted_occurrences: set[datetime] = set()
         for occurrence_start, occurrence_end in _event_occurrences(event, start, end):
+            emitted_occurrences.add(occurrence_start)
+            override = event_overrides.get(occurrence_start)
+            if override and override.is_cancelled:
+                continue
+            display_start = override.starts_at if override and override.starts_at else occurrence_start
+            display_end = override.ends_at if override else occurrence_end
+            if not _overlaps_range(display_start, display_end, start, end):
+                continue
             event_items.append(_event_json(
-                event,
-                group_names.get(event.group_id),
-                student_names.get(event.student_id),
-                occurrence_start,
-                occurrence_end,
+                event, group_names.get(event.group_id), student_names.get(event.student_id),
+                occurrence_start, occurrence_end, occurrence_start, override,
             ))
+
+        # An occurrence moved into this date range may have its original scheduled date outside it.
+        for original_start, override in event_overrides.items():
+            if original_start in emitted_occurrences or override.is_cancelled or override.starts_at is None:
+                continue
+            if _occurrence_index(event, original_start) is None:
+                continue
+            if _overlaps_range(override.starts_at, override.ends_at, start, end):
+                event_items.append(_event_json(
+                    event, group_names.get(event.group_id), student_names.get(event.student_id),
+                    override.starts_at, override.ends_at, original_start, override,
+                ))
 
     assignments_stmt = select(Assignment, TestTemplate.title).join(
         TestTemplate, TestTemplate.id == Assignment.test_template_id
@@ -299,7 +391,10 @@ async def list_calendar(
             "id": f"assignment-{assignment.id}", "event_id": None, "kind": "assignment",
             "title": title, "start_time": start_at,
             "end_time": None, "group_id": assignment.group_id,
+            "occurrence_start": None,
             "series_start_time": None, "series_end_time": None,
+            "series_title": None, "series_meeting_url": None,
+            "series_comment": None, "series_color": None,
             "group_name": assignment_group_names.get(assignment.group_id),
             "student_id": str(assignment.student_id) if assignment.student_id else None,
             "student_name": assignment_student_names.get(assignment.student_id), "meeting_url": None,
@@ -339,6 +434,8 @@ async def create_calendar_event(
 async def update_calendar_event(
     event_id: int,
     data: CalendarEventUpdate,
+    scope: Literal["series", "occurrence"] = Query("series"),
+    occurrence_start: Optional[datetime] = Query(None),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
@@ -348,8 +445,51 @@ async def update_calendar_event(
     if not is_admin(current_user) and event.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="Нет доступа к событию")
     fields = data.model_fields_set
+    if scope == "occurrence" and event.recurrence_unit is not None:
+        if occurrence_start is None:
+            raise HTTPException(status_code=422, detail="Не указана дата исходного занятия")
+        if _occurrence_index(event, occurrence_start) is None:
+            raise HTTPException(status_code=404, detail="Занятие не входит в эту последовательность")
+        if fields.intersection({"recurrence_interval", "recurrence_unit", "recurrence_until", "recurrence_count"}):
+            raise HTTPException(status_code=422, detail="Периодичность меняется для всей последовательности")
+        if "title" not in fields or "starts_at" not in fields or data.title is None or data.starts_at is None:
+            raise HTTPException(status_code=422, detail="Для изменения занятия нужны название и время начала")
+        if data.ends_at and data.ends_at <= data.starts_at:
+            raise HTTPException(status_code=400, detail="Окончание должно быть позже начала")
+        if data.color not in _COLORS:
+            raise HTTPException(status_code=400, detail="Недопустимый цвет события")
+        if data.meeting_url and not data.meeting_url.startswith(("https://", "http://")):
+            raise HTTPException(status_code=400, detail="Ссылка должна начинаться с http:// или https://")
+        override = await session.scalar(select(CalendarEventOverride).where(
+            CalendarEventOverride.event_id == event.id,
+            CalendarEventOverride.occurrence_start == occurrence_start,
+        ))
+        if override is None:
+            override = CalendarEventOverride(event_id=event.id, occurrence_start=occurrence_start)
+            session.add(override)
+        override.is_cancelled = False
+        override.title = data.title
+        override.starts_at = data.starts_at
+        override.ends_at = data.ends_at
+        override.meeting_url = data.meeting_url
+        override.comment = data.comment
+        override.color = data.color
+        await session.commit()
+        await session.refresh(override)
+        await session.refresh(event)
+        group = await session.get(Group, event.group_id) if event.group_id else None
+        student = await session.get(User, event.student_id) if event.student_id else None
+        return _event_json(
+            event, group.name if group else None, student.username if student else None,
+            data.starts_at, data.ends_at, occurrence_start, override,
+        )
+
     if ("title" in fields and data.title is None) or ("starts_at" in fields and data.starts_at is None):
         raise HTTPException(status_code=422, detail="Название и время начала обязательны")
+    previous_schedule = (
+        event.starts_at, event.recurrence_interval, event.recurrence_unit,
+        event.recurrence_until, event.recurrence_count,
+    )
     for field in (
         "title", "starts_at", "ends_at", "meeting_url", "comment", "color",
         "recurrence_interval", "recurrence_unit", "recurrence_until", "recurrence_count",
@@ -371,6 +511,14 @@ async def update_calendar_event(
         raise HTTPException(status_code=400, detail="Недопустимый цвет события")
     if event.meeting_url and not event.meeting_url.startswith(("https://", "http://")):
         raise HTTPException(status_code=400, detail="Ссылка должна начинаться с http:// или https://")
+    current_schedule = (
+        event.starts_at, event.recurrence_interval, event.recurrence_unit,
+        event.recurrence_until, event.recurrence_count,
+    )
+    if current_schedule != previous_schedule:
+        await session.execute(
+            delete(CalendarEventOverride).where(CalendarEventOverride.event_id == event.id)
+        )
     await session.commit()
     await session.refresh(event)
     group = await session.get(Group, event.group_id) if event.group_id else None
@@ -381,6 +529,8 @@ async def update_calendar_event(
 @router.delete("/events/{event_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_calendar_event(
     event_id: int,
+    scope: Literal["series", "occurrence"] = Query("series"),
+    occurrence_start: Optional[datetime] = Query(None),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
@@ -389,5 +539,20 @@ async def delete_calendar_event(
         raise HTTPException(status_code=404, detail="Событие не найдено")
     if not is_admin(current_user) and event.created_by != current_user.id:
         raise HTTPException(status_code=403, detail="Нет доступа к событию")
+    if scope == "occurrence" and event.recurrence_unit is not None:
+        if occurrence_start is None:
+            raise HTTPException(status_code=422, detail="Не указана дата исходного занятия")
+        if _occurrence_index(event, occurrence_start) is None:
+            raise HTTPException(status_code=404, detail="Занятие не входит в эту последовательность")
+        override = await session.scalar(select(CalendarEventOverride).where(
+            CalendarEventOverride.event_id == event.id,
+            CalendarEventOverride.occurrence_start == occurrence_start,
+        ))
+        if override is None:
+            override = CalendarEventOverride(event_id=event.id, occurrence_start=occurrence_start)
+            session.add(override)
+        override.is_cancelled = True
+        await session.commit()
+        return
     await session.delete(event)
     await session.commit()

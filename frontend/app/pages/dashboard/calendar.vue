@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CalendarColor, CalendarEventCreate, CalendarItem, CalendarRecurrenceUnit, GroupResponse, StudentCredentials } from '~/types/api'
+import type { CalendarColor, CalendarEventCreate, CalendarEventScope, CalendarItem, CalendarRecurrenceUnit, GroupResponse, StudentCredentials } from '~/types/api'
 import { localInputToUtc, parseUtc, utcToLocalInput } from '~/utils/datetime'
 
 definePageMeta({ title: 'Календарь-планер', layout: 'dashboard' })
@@ -23,6 +23,10 @@ const saving = ref(false)
 const deleting = ref(false)
 const formError = ref('')
 const editing = ref<CalendarItem | null>(null)
+const editingScope = ref<CalendarEventScope>('series')
+const scopeDialogOpen = ref(false)
+const scopeTarget = ref<CalendarItem | null>(null)
+const scopeAction = ref<'edit' | 'delete'>('edit')
 const targetKind = ref<'group' | 'student'>('group')
 const eventTitle = ref('')
 const eventStart = ref('')
@@ -154,6 +158,7 @@ function goToday() {
 
 function startNewEvent() {
   editing.value = null
+  editingScope.value = 'series'
   formError.value = ''
   eventTitle.value = ''
   eventStart.value = `${localDateKey(selectedDay.value)}T11:00`
@@ -173,19 +178,41 @@ function startNewEvent() {
   formOpen.value = true
 }
 
-function editEvent(item: CalendarItem) {
+function requestEventAction(item: CalendarItem, action: 'edit' | 'delete') {
   if (item.kind !== 'lesson' || !isTeacher.value) return
+  if (item.recurrence_unit) {
+    scopeTarget.value = item
+    scopeAction.value = action
+    scopeDialogOpen.value = true
+    return
+  }
+  if (action === 'edit') openEventForm(item, 'series')
+  else void deleteCalendarEvent(item, 'series')
+}
+
+function chooseEventScope(scope: CalendarEventScope) {
+  const item = scopeTarget.value
+  scopeDialogOpen.value = false
+  scopeTarget.value = null
+  if (!item) return
+  if (scopeAction.value === 'edit') openEventForm(item, scope)
+  else void deleteCalendarEvent(item, scope)
+}
+
+function openEventForm(item: CalendarItem, scope: CalendarEventScope) {
   editing.value = item
+  editingScope.value = scope
   formError.value = ''
-  eventTitle.value = item.title
-  eventStart.value = utcToLocalInput(item.series_start_time ?? item.start_time)
-  eventEnd.value = utcToLocalInput(item.series_end_time ?? item.end_time)
+  const isOccurrence = scope === 'occurrence'
+  eventTitle.value = isOccurrence ? item.title : item.series_title ?? item.title
+  eventStart.value = utcToLocalInput(isOccurrence ? item.start_time : item.series_start_time ?? item.start_time)
+  eventEnd.value = utcToLocalInput(isOccurrence ? item.end_time : item.series_end_time ?? item.end_time)
   targetKind.value = item.group_id != null ? 'group' : 'student'
   groupId.value = item.group_id ?? undefined
   studentId.value = item.student_id ?? undefined
-  meetingUrl.value = item.meeting_url ?? ''
-  comment.value = item.comment ?? ''
-  color.value = item.color
+  meetingUrl.value = (isOccurrence ? item.meeting_url : item.series_meeting_url ?? item.meeting_url) ?? ''
+  comment.value = (isOccurrence ? item.comment : item.series_comment ?? item.comment) ?? ''
+  color.value = isOccurrence ? item.color : item.series_color ?? item.color
   repeatEnabled.value = item.recurrence_interval != null
   recurrenceInterval.value = item.recurrence_interval ?? 1
   recurrenceUnit.value = item.recurrence_unit ?? 'week'
@@ -215,12 +242,14 @@ async function saveEvent() {
     formError.value = 'Окончание должно быть позже начала'
     return
   }
-  if (repeatEnabled.value && recurrenceEndMode.value === 'until' && !recurrenceUntil.value) {
+  const managesSeries = !editing.value || editingScope.value === 'series'
+  if (managesSeries && repeatEnabled.value && recurrenceEndMode.value === 'until' && !recurrenceUntil.value) {
     formError.value = 'Укажите дату окончания повторений'
     return
   }
   if (
-    repeatEnabled.value
+    managesSeries
+    && repeatEnabled.value
     && recurrenceEndMode.value === 'until'
     && recurrenceUntil.value < eventStart.value.slice(0, 10)
   ) {
@@ -233,16 +262,18 @@ async function saveEvent() {
     student_id: targetKind.value === 'student' ? studentId.value : null,
     meeting_url: meetingUrl.value.trim() || null,
     comment: comment.value.trim() || null,
-    color: color.value,
-    recurrence_interval: repeatEnabled.value ? recurrenceInterval.value : null,
-    recurrence_unit: repeatEnabled.value ? recurrenceUnit.value : null,
-    recurrence_until: repeatEnabled.value && recurrenceEndMode.value === 'until' ? recurrenceUntil.value : null,
-    recurrence_count: repeatEnabled.value && recurrenceEndMode.value === 'count' ? recurrenceCount.value : null
+    color: color.value
+  }
+  if (!editing.value || editingScope.value === 'series') {
+    body.recurrence_interval = repeatEnabled.value ? recurrenceInterval.value : null
+    body.recurrence_unit = repeatEnabled.value ? recurrenceUnit.value : null
+    body.recurrence_until = repeatEnabled.value && recurrenceEndMode.value === 'until' ? recurrenceUntil.value : null
+    body.recurrence_count = repeatEnabled.value && recurrenceEndMode.value === 'count' ? recurrenceCount.value : null
   }
   saving.value = true
   try {
     if (editing.value?.event_id != null) {
-      await calendarApi.update(editing.value.event_id, body)
+      await calendarApi.update(editing.value.event_id, body, editingScope.value, editing.value.occurrence_start)
     } else {
       await calendarApi.create(body)
     }
@@ -256,19 +287,26 @@ async function saveEvent() {
   }
 }
 
-async function deleteEvent() {
-  if (editing.value?.event_id == null) return
+async function deleteCalendarEvent(item: CalendarItem, scope: CalendarEventScope) {
+  if (item.event_id == null) return
   deleting.value = true
   try {
-    await calendarApi.remove(editing.value.event_id)
-    formOpen.value = false
-    toast.add({ title: 'Занятие удалено', color: 'success' })
+    await calendarApi.remove(item.event_id, scope, item.occurrence_start)
+    if (editing.value?.event_id === item.event_id) formOpen.value = false
+    toast.add({
+      title: scope === 'series' && item.recurrence_unit ? 'Последовательность удалена' : 'Занятие удалено',
+      color: 'success'
+    })
     await loadCalendar()
   } catch (error) {
     formError.value = apiErrorMessage(error, 'Не удалось удалить занятие')
   } finally {
     deleting.value = false
   }
+}
+
+async function deleteEvent() {
+  if (editing.value) await deleteCalendarEvent(editing.value, editingScope.value)
 }
 
 onMounted(async () => {
@@ -523,7 +561,16 @@ onMounted(async () => {
                     size="xs"
                     color="neutral"
                     variant="ghost"
-                    @click="editEvent(item)"
+                    @click="requestEventAction(item, 'edit')"
+                  />
+                  <UButton
+                    v-if="isTeacher && item.kind === 'lesson'"
+                    label="Удалить"
+                    icon="i-lucide-trash-2"
+                    size="xs"
+                    color="error"
+                    variant="ghost"
+                    @click="requestEventAction(item, 'delete')"
                   />
                 </div>
                 <div
@@ -599,11 +646,12 @@ onMounted(async () => {
             </UFormField>
           </div>
           <UCheckbox
+            v-if="!editing || editingScope === 'series'"
             v-model="repeatEnabled"
             label="Повторять занятие"
           />
           <div
-            v-if="repeatEnabled"
+            v-if="repeatEnabled && (!editing || editingScope === 'series')"
             class="space-y-3 rounded-xl border border-default p-3"
           >
             <div class="grid gap-3 sm:grid-cols-2">
@@ -754,7 +802,7 @@ onMounted(async () => {
         <div class="flex w-full items-center justify-between">
           <UButton
             v-if="editing"
-            label="Удалить"
+            :label="editingScope === 'occurrence' || !editing.recurrence_unit ? 'Удалить занятие' : 'Удалить серию'"
             icon="i-lucide-trash-2"
             color="error"
             variant="ghost"
@@ -777,6 +825,32 @@ onMounted(async () => {
               @click="saveEvent"
             />
           </div>
+        </div>
+      </template>
+    </UModal>
+
+    <UModal
+      v-model:open="scopeDialogOpen"
+      :title="scopeAction === 'edit' ? 'Что изменить?' : 'Что удалить?'"
+      description="Выберите, применить действие к одному занятию или ко всей последовательности."
+      :ui="{ content: 'sm:max-w-md' }"
+    >
+      <template #body>
+        <p class="text-sm text-muted">
+          {{ scopeTarget?.title }} · {{ formatDate(scopeTarget?.start_time) }}
+        </p>
+        <div class="mt-4 grid gap-2">
+          <UButton
+            :label="scopeAction === 'edit' ? 'Только это занятие' : 'Удалить только это занятие'"
+            color="primary"
+            variant="outline"
+            @click="chooseEventScope('occurrence')"
+          />
+          <UButton
+            :label="scopeAction === 'edit' ? 'Всю последовательность' : 'Удалить всю последовательность'"
+            color="primary"
+            @click="chooseEventScope('series')"
+          />
         </div>
       </template>
     </UModal>
