@@ -38,27 +38,31 @@ const quickLinks = computed(() => navigation.items.value
 
 <template>
   <div class="space-y-6">
-    <UCard>
-      <div class="flex items-center gap-4">
-        <UAvatar
-          :alt="auth.displayName.value"
-          size="xl"
-        />
-        <div>
-          <h1 class="text-xl font-semibold text-highlighted">
-            Здравствуйте, {{ auth.displayName.value }}!
-          </h1>
-          <p class="mt-1 text-sm text-muted">
-            Вы вошли в платформу КЕГЭ как
-            <UBadge
-              :label="roleLabel(auth.primaryRole.value)"
-              color="primary"
-              variant="subtle"
-            />
-          </p>
+    <div class="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
+      <UCard class="lg:self-start">
+        <div class="flex items-center gap-4">
+          <UAvatar
+            :alt="auth.displayName.value"
+            size="xl"
+          />
+          <div>
+            <h1 class="text-xl font-semibold text-highlighted">
+              Здравствуйте, {{ auth.displayName.value }}!
+            </h1>
+            <p class="mt-1 text-sm text-muted">
+              Вы вошли в платформу КЕГЭ как
+              <UBadge
+                :label="roleLabel(auth.primaryRole.value)"
+                color="primary"
+                variant="subtle"
+              />
+            </p>
+          </div>
         </div>
-      </div>
-    </UCard>
+      </UCard>
+
+      <DashboardMiniCalendar class="lg:self-start" />
+    </div>
 
     <section class="space-y-3">
       <div>
