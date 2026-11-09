@@ -13,6 +13,7 @@ from app.models.models import (
     Assignment,
     Group,
     Role,
+    StudentProfile,
     Subject,
     TestAttempt,
     User,
@@ -145,7 +146,11 @@ async def list_student_credentials(
     """
     stmt = select(User).join(user_roles, user_roles.c.user_id == User.id).join(
         Role, Role.id == user_roles.c.role_id
-    ).where(Role.name == "student").options(selectinload(User.roles))
+    ).where(Role.name == "student").options(
+        selectinload(User.roles),
+        selectinload(User.student_profile).selectinload(StudentProfile.source),
+        selectinload(User.student_profile).selectinload(StudentProfile.private_group),
+    )
 
     # Учитель видит логины и пароли только созданных им учеников.
     if not _is_admin(current_user):
@@ -165,15 +170,25 @@ async def list_student_credentials(
         stmt = stmt.where(User.username.ilike(f"%{search}%"))
 
     users = (await session.execute(stmt.order_by(User.username))).scalars().unique().all()
-    items = [
-        StudentCredentials(
-            id=u.id,
-            username=u.username,
-            is_active=u.is_active,
-            must_change_password=u.must_change_password,
+    items = []
+    for u in users:
+        profile = u.student_profile
+        items.append(
+            StudentCredentials(
+                id=u.id,
+                username=u.username,
+                is_active=u.is_active,
+                must_change_password=u.must_change_password,
+                category=profile.category if profile else "regular",
+                payment_type=profile.payment_type if profile else None,
+                source_name=(
+                    profile.source.name
+                    if profile and profile.source
+                    else None
+                ),
+                private_group_id=profile.private_group_id if profile else None,
+            )
         )
-        for u in users
-    ]
     return StudentCredentialsList(total=len(items), items=items)
 
 

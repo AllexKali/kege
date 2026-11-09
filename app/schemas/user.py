@@ -111,6 +111,16 @@ class StudentCredentials(BaseModel):
     must_change_password: bool = Field(
         False, description="Пароль выдал учитель и ученик ещё не сменил его сам"
     )
+    category: str = Field(
+        "regular", description="regular — «мой студент», private — частный ученик"
+    )
+    payment_type: Optional[str] = Field(
+        None, description="Формат оплаты частного ученика"
+    )
+    source_name: Optional[str] = Field(None, description="Источник, откуда пришёл ученик")
+    private_group_id: Optional[int] = Field(
+        None, description="Группа частных учеников"
+    )
 
 
 class StudentCredentialsList(BaseModel):

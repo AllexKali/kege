@@ -15,6 +15,7 @@ from app.core.database import AsyncSessionLocal, engine, get_db
 from app.api.files import router as files_router
 from app.api.auth import router as auth_router
 from app.api.users import router as users_router
+from app.api.student_profiles import router as student_profiles_router
 from app.api.groups import router as groups_router
 from app.api.assignments import router as assignments_router
 from app.api.attempts import router as attempts_router
@@ -177,6 +178,7 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
     app.include_router(files_router)
     app.include_router(auth_router)
     app.include_router(users_router)
+    app.include_router(student_profiles_router)
     app.include_router(groups_router)
     app.include_router(assignments_router)
     app.include_router(attempts_router)

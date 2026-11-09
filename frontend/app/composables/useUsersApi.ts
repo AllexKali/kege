@@ -5,6 +5,10 @@ import type {
   DeleteUserResponse,
   RoleName,
   StudentCredentialsList,
+  StudentProfile,
+  StudentProfileUpdate,
+  StudentSource,
+  StudentSourceCreate,
   UserCreate,
   UserListResponse,
   UserResponse,
@@ -35,6 +39,20 @@ export function useUsersApi() {
       request<UserResponse>(`/api/v1/users/${id}`, { method: 'PATCH', body }),
 
     remove: (id: string) =>
-      request<DeleteUserResponse>(`/api/v1/users/${id}`, { method: 'DELETE' })
+      request<DeleteUserResponse>(`/api/v1/users/${id}`, { method: 'DELETE' }),
+
+    /** Профиль ученика в кабинете репетитора. */
+    getProfile: (id: string) =>
+      request<StudentProfile>(`/api/v1/users/${id}/profile`),
+
+    updateProfile: (id: string, body: StudentProfileUpdate) =>
+      request<StudentProfile>(`/api/v1/users/${id}/profile`, { method: 'PUT', body }),
+
+    /** Источники, откуда приходят ученики. */
+    listSources: () =>
+      request<StudentSource[]>('/api/v1/student-sources'),
+
+    createSource: (body: StudentSourceCreate) =>
+      request<StudentSource>('/api/v1/student-sources', { method: 'POST', body })
   }
 }

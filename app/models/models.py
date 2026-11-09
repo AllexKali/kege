@@ -58,6 +58,9 @@ class User(Base):
     roles: Mapped[List[Role]] = relationship(Role, secondary=user_roles, back_populates="users")
     managed_groups: Mapped[List["Group"]] = relationship("Group", back_populates="teacher")
     groups: Mapped[List["Group"]] = relationship("Group", secondary="group_students", back_populates="students")
+    student_profile: Mapped[Optional["StudentProfile"]] = relationship(
+        "StudentProfile", back_populates="student", uselist=False, cascade="all, delete-orphan"
+    )
 
 
 # ----------------------------------------------------------------------
@@ -187,6 +190,74 @@ class Group(Base):
 
     teacher: Mapped[User] = relationship(User, back_populates="managed_groups")
     students: Mapped[List[User]] = relationship(User, secondary=group_students, back_populates="groups")
+
+
+# ----------------------------------------------------------------------
+# 2b. КАБИНЕТ РЕПЕТИТОРА: ИСТОЧНИКИ И ПРОФИЛЬ УЧЕНИКА
+# ----------------------------------------------------------------------
+
+class StudentSource(Base):
+    """Источник, откуда ученик пришёл к преподавателю.
+
+    Учитель ведёт свой список источников (школа, рекомендация, площадка),
+    администратор может создавать общие источники. Удаление источника не
+    удаляет профиль ученика — ссылка просто обнуляется.
+    """
+
+    __tablename__ = "student_sources"
+    __table_args__ = (
+        UniqueConstraint("created_by_id", "name", name="uq_student_sources_owner_name"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # NULL — общий источник, созданный администратором и видимый всем учителям.
+    created_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    creator: Mapped[Optional[User]] = relationship("User")
+
+
+class StudentProfile(Base):
+    """Профиль ученика в кабинете репетитора (one-to-one с ``users``).
+
+    ``category``:
+    - ``regular`` — «мой студент» (например, занимается в группе/на курсе);
+    - ``private`` — частный ученик.
+
+    Для частного ученика дополнительно хранятся основание занятий и формат
+    оплаты: за занятие, абонемент или участие в группе частных учеников.
+    """
+
+    __tablename__ = "student_profiles"
+
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("student_sources.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_note: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    category: Mapped[str] = mapped_column(
+        String(16), default="regular", server_default="regular", nullable=False
+    )
+    private_basis: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    payment_type: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    payment_note: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    private_group_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("groups.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    student: Mapped[User] = relationship("User", back_populates="student_profile")
+    source: Mapped[Optional[StudentSource]] = relationship("StudentSource")
+    private_group: Mapped[Optional[Group]] = relationship("Group")
 
 
 # ----------------------------------------------------------------------

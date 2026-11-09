@@ -1084,11 +1084,57 @@ export interface ScoreScaleConvert {
   test_score: number | null
 }
 
+export type StudentCategory = 'regular' | 'private'
+export type StudentPaymentType = 'per_lesson' | 'subscription' | 'private_group'
+
+export interface StudentSource {
+  id: number
+  name: string
+  note: string | null
+  created_by_id: string | null
+  created_at: string
+}
+
+export interface StudentSourceCreate {
+  name: string
+  note?: string | null
+}
+
+export interface StudentProfile {
+  student_id: string
+  username: string
+  source_id: number | null
+  source: StudentSource | null
+  source_note: string | null
+  category: StudentCategory
+  private_basis: string | null
+  payment_type: StudentPaymentType | null
+  payment_note: string | null
+  private_group_id: number | null
+  private_group_name: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface StudentProfileUpdate {
+  source_id?: number | null
+  source_note?: string | null
+  category: StudentCategory
+  private_basis?: string | null
+  payment_type?: StudentPaymentType | null
+  payment_note?: string | null
+  private_group_id?: number | null
+}
+
 export interface StudentCredentials {
   id: string
   username: string
   is_active: boolean
   must_change_password: boolean
+  category: StudentCategory
+  payment_type: StudentPaymentType | null
+  source_name: string | null
+  private_group_id: number | null
 }
 
 export interface StudentCredentialsList {

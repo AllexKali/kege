@@ -25,6 +25,7 @@ const createOpen = ref(false)
 const bulkOpen = ref(false)
 const passwordOpen = ref(false)
 const addGroupOpen = ref(false)
+const profileOpen = ref(false)
 const resultOpen = ref(false)
 const blockOpen = ref(false)
 const deleteOpen = ref(false)
@@ -36,6 +37,7 @@ const actionLoading = ref(false)
 
 const columns: TableColumn<StudentCredentials>[] = [
   { accessorKey: 'username', header: sortableHeader('Логин'), enableSorting: true },
+  { id: 'category', header: sortableHeader('Кабинет'), enableSorting: true, accessorFn: row => categoryLabel(row.category) },
   { id: 'password', header: 'Пароль' },
   { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => (row.is_active ? 'Активен' : 'Заблокирован') },
   { id: 'actions', header: '' }
@@ -45,6 +47,23 @@ const groupItems = computed(() => [
   { label: 'Все группы', value: 'all' },
   ...groups.value.map(group => ({ label: group.name, value: String(group.id) }))
 ])
+
+function categoryLabel(category: StudentCredentials['category']) {
+  return category === 'private' ? 'Частный ученик' : 'Мой студент'
+}
+
+function paymentLabel(paymentType: StudentCredentials['payment_type']) {
+  if (paymentType === 'per_lesson') {
+    return 'за занятие'
+  }
+  if (paymentType === 'subscription') {
+    return 'абонемент'
+  }
+  if (paymentType === 'private_group') {
+    return 'группа'
+  }
+  return ''
+}
 
 async function loadStudents(silent = false) {
   if (!silent) {
@@ -112,6 +131,11 @@ function openCard(student: StudentCredentials) {
   cardOpen.value = true
 }
 
+function openProfile(student: StudentCredentials) {
+  selected.value = student
+  profileOpen.value = true
+}
+
 function askBlock(student: StudentCredentials) {
   selected.value = student
   blockOpen.value = true
@@ -125,6 +149,10 @@ function askDelete(student: StudentCredentials) {
 function menuItems(student: StudentCredentials): DropdownMenuItem[][] {
   return [
     [{
+      label: 'Профиль ученика',
+      icon: 'i-lucide-contact-round',
+      onSelect: () => openProfile(student)
+    }, {
       label: 'Сбросить пароль',
       icon: 'i-lucide-key-round',
       onSelect: () => openResetPassword(student)
@@ -341,6 +369,29 @@ async function confirmDelete() {
           </div>
         </template>
 
+        <template #category-cell="{ row }">
+          <div class="flex flex-col items-start gap-1">
+            <UBadge
+              :label="categoryLabel(row.original.category)"
+              :color="row.original.category === 'private' ? 'warning' : 'neutral'"
+              variant="subtle"
+              size="sm"
+            />
+            <span
+              v-if="row.original.category === 'private' && row.original.payment_type"
+              class="text-xs text-muted"
+            >
+              {{ paymentLabel(row.original.payment_type) }}
+            </span>
+            <span
+              v-else-if="row.original.source_name"
+              class="text-xs text-muted"
+            >
+              {{ row.original.source_name }}
+            </span>
+          </div>
+        </template>
+
         <template #password-cell="{ row }">
           <div class="flex items-center gap-2">
             <UBadge
@@ -427,6 +478,13 @@ async function confirmDelete() {
       v-model:open="cardOpen"
       :student-id="selected?.id ?? null"
       :username="selected?.username ?? null"
+    />
+
+    <StudentProfileModal
+      v-model:open="profileOpen"
+      :student="selected"
+      :groups="groups"
+      @saved="loadStudents(true)"
     />
 
     <ConfirmModal
