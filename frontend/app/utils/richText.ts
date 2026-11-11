@@ -27,6 +27,29 @@ export function looksLikeHtml(value: string | null | undefined): boolean {
   return typeof value === 'string' && HTML_TAG_RE.test(value)
 }
 
+/** Экранирует спецсимволы HTML — для обычного текста в rich-редакторе. */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
+/**
+ * Преобразует обычный текст в HTML для rich-редактора: каждая строка
+ * становится абзацем, пустые строки сохраняются. Нужно для старых
+ * комментариев, сохранённых до перехода на TipTap.
+ */
+export function plainTextToHtml(value: string | null | undefined): string {
+  if (!value) return ''
+  if (looksLikeHtml(value)) return value
+  return value
+    .split(/\r?\n/)
+    .map(line => line ? `<p>${escapeHtml(line)}</p>` : '<p></p>')
+    .join('')
+}
+
 /**
  * Текст из HTML с сохранением абзацев: так проверка видит ответ ученика,
  * а замечания преподавателя работают по смещениям в этом же тексте.

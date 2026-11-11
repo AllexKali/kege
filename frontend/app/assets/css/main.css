@@ -57,6 +57,75 @@
   margin-top: 0.25rem;
 }
 
+/*
+ * HTML из rich-редактора вне условий задач (комментарии к занятиям и т.п.).
+ * Preflight обнуляет отступы, поэтому возвращаем читаемое оформление.
+ */
+.rich-text-content p {
+  margin: 0.375rem 0;
+}
+
+.rich-text-content p:first-child {
+  margin-top: 0;
+}
+
+.rich-text-content p:last-child {
+  margin-bottom: 0;
+}
+
+.rich-text-content h1,
+.rich-text-content h2,
+.rich-text-content h3 {
+  margin: 0.75rem 0 0.375rem;
+  font-weight: 600;
+}
+
+.rich-text-content blockquote {
+  margin: 0.5rem 0;
+  border-left: 2px solid var(--ui-border);
+  padding-left: 0.75rem;
+  font-style: italic;
+}
+
+.rich-text-content pre {
+  margin: 0.5rem 0;
+  overflow-x: auto;
+}
+
+.rich-text-content code {
+  border-radius: 0.25rem;
+  background: var(--ui-bg-elevated);
+  padding: 0.125rem 0.25rem;
+  font-size: 0.875em;
+}
+
+.rich-text-content a {
+  color: var(--ui-primary);
+  text-decoration: underline;
+}
+
+.rich-text-content img {
+  max-width: 100%;
+  border-radius: 0.5rem;
+}
+
+.rich-text-content table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.rich-text-content th,
+.rich-text-content td {
+  border: 1px solid var(--ui-border);
+  padding: 0.25rem 0.5rem;
+  vertical-align: top;
+}
+
+.rich-text-content th {
+  background: var(--ui-bg-elevated);
+  font-weight: 600;
+}
+
 :root, .light {
   --ui-bg: var(--ui-color-neutral-50);
   --ui-bg-muted: var(--ui-color-neutral-100);

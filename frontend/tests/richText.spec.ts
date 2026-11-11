@@ -1,7 +1,7 @@
 // Тесты преобразований HTML-текста rich-редактора (`utils/richText.ts`).
 import { describe, expect, it } from 'vitest'
 
-import { looksLikeHtml, richTextCharCount, richTextToText } from '../app/utils/richText'
+import { looksLikeHtml, plainTextToHtml, richTextCharCount, richTextToText } from '../app/utils/richText'
 
 describe('looksLikeHtml', () => {
   it('узнаёт разметку редактора', () => {
@@ -16,6 +16,23 @@ describe('looksLikeHtml', () => {
     expect(looksLikeHtml('5 > 3 && 2 < 4')).toBe(false)
     expect(looksLikeHtml('')).toBe(false)
     expect(looksLikeHtml(null)).toBe(false)
+  })
+})
+
+describe('plainTextToHtml', () => {
+  it('превращает строки обычного текста в абзацы', () => {
+    expect(plainTextToHtml('Первая\nВторая')).toBe('<p>Первая</p><p>Вторая</p>')
+    expect(plainTextToHtml('Первая\r\n\r\nВторая')).toBe('<p>Первая</p><p></p><p>Вторая</p>')
+  })
+
+  it('экранирует HTML-символы в обычном тексте', () => {
+    expect(plainTextToHtml('5 > 3 && 2 < 4')).toBe('<p>5 &gt; 3 &amp;&amp; 2 &lt; 4</p>')
+  })
+
+  it('не трогает готовую разметку rich-редактора', () => {
+    expect(plainTextToHtml('<p><strong>Готово</strong></p>')).toBe('<p><strong>Готово</strong></p>')
+    expect(plainTextToHtml('')).toBe('')
+    expect(plainTextToHtml(null)).toBe('')
   })
 })
 

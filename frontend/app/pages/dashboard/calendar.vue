@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { CalendarColor, CalendarEventCreate, CalendarEventScope, CalendarItem, CalendarRecurrenceUnit, GroupResponse, StudentCredentials } from '~/types/api'
 import { localInputToUtc, parseUtc, utcToLocalInput } from '~/utils/datetime'
+import { looksLikeHtml, plainTextToHtml, richTextToText } from '~/utils/richText'
 
 definePageMeta({ title: 'Календарь-планер', layout: 'dashboard' })
 
@@ -211,7 +212,7 @@ function openEventForm(item: CalendarItem, scope: CalendarEventScope) {
   groupId.value = item.group_id ?? undefined
   studentId.value = item.student_id ?? undefined
   meetingUrl.value = (isOccurrence ? item.meeting_url : item.series_meeting_url ?? item.meeting_url) ?? ''
-  comment.value = (isOccurrence ? item.comment : item.series_comment ?? item.comment) ?? ''
+  comment.value = plainTextToHtml((isOccurrence ? item.comment : item.series_comment ?? item.comment) ?? '')
   color.value = isOccurrence ? item.color : item.series_color ?? item.color
   repeatEnabled.value = item.recurrence_interval != null
   recurrenceInterval.value = item.recurrence_interval ?? 1
@@ -256,12 +257,14 @@ async function saveEvent() {
     formError.value = 'Дата окончания повторений не может быть раньше первого занятия'
     return
   }
+  const commentHtml = comment.value.trim()
+  const hasComment = richTextToText(commentHtml).trim().length > 0
   const body: CalendarEventCreate = {
     title: eventTitle.value.trim(), starts_at: start!, ends_at: end,
     group_id: targetKind.value === 'group' ? groupId.value : null,
     student_id: targetKind.value === 'student' ? studentId.value : null,
     meeting_url: meetingUrl.value.trim() || null,
-    comment: comment.value.trim() || null,
+    comment: hasComment ? commentHtml : null,
     color: color.value
   }
   if (!editing.value || editingScope.value === 'series') {
@@ -527,12 +530,21 @@ onMounted(async () => {
                     Сдали: {{ item.submissions.length }} учен.
                   </p>
                 </div>
-                <p
-                  v-if="item.comment"
-                  class="mt-2 whitespace-pre-wrap text-sm text-toned"
+                <div
+                  v-if="item.comment && richTextToText(item.comment).trim()"
+                  class="task-content rich-text-content mt-2 text-sm leading-relaxed text-toned"
                 >
-                  {{ item.comment }}
-                </p>
+                  <TaskHtml
+                    v-if="looksLikeHtml(item.comment)"
+                    :html="item.comment"
+                  />
+                  <p
+                    v-else
+                    class="whitespace-pre-wrap"
+                  >
+                    {{ item.comment }}
+                  </p>
+                </div>
                 <div class="mt-3 flex flex-wrap gap-2">
                   <UButton
                     v-if="item.meeting_url"
@@ -773,12 +785,15 @@ onMounted(async () => {
               class="w-full"
             />
           </UFormField>
-          <UFormField label="Комментарий">
-            <UTextarea
+          <UFormField
+            label="Комментарий"
+            help="Можно использовать форматирование, списки, формулы, таблицы и изображения"
+          >
+            <RichTextEditor
               v-model="comment"
-              :rows="3"
+              :max-length="5000"
               placeholder="Что подготовить к занятию"
-              class="w-full"
+              aria-label="Комментарий к занятию"
             />
           </UFormField>
           <UFormField label="Цвет в календаре">

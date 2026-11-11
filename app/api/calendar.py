@@ -37,7 +37,7 @@ class CalendarEventCreate(BaseModel):
     group_id: Optional[int] = None
     student_id: Optional[uuid.UUID] = None
     meeting_url: Optional[str] = Field(None, max_length=1000)
-    comment: Optional[str] = Field(None, max_length=5000)
+    comment: Optional[str] = Field(None, max_length=50000)
     color: str = "blue"
     recurrence_interval: Optional[int] = Field(None, ge=1, le=365)
     recurrence_unit: Optional[Literal["day", "week", "month"]] = None
@@ -68,7 +68,7 @@ class CalendarEventUpdate(BaseModel):
     starts_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
     meeting_url: Optional[str] = Field(None, max_length=1000)
-    comment: Optional[str] = Field(None, max_length=5000)
+    comment: Optional[str] = Field(None, max_length=50000)
     color: Optional[str] = None
     recurrence_interval: Optional[int] = Field(None, ge=1, le=365)
     recurrence_unit: Optional[Literal["day", "week", "month"]] = None
@@ -81,7 +81,7 @@ class CalendarOccurrenceUpdate(BaseModel):
     starts_at: datetime
     ends_at: Optional[datetime] = None
     meeting_url: Optional[str] = Field(None, max_length=1000)
-    comment: Optional[str] = Field(None, max_length=5000)
+    comment: Optional[str] = Field(None, max_length=50000)
     color: str = "blue"
 
 
