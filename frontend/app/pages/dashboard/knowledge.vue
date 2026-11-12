@@ -376,10 +376,11 @@ function openGroupEdit(stimulusId: string) {
         @click="openCreate"
       />
       <UButton
-        label="Свободное задание"
+        label="Без шаблона предмета"
         icon="i-lucide-file-plus-2"
         color="neutral"
         variant="outline"
+        :disabled="!subjectFilter"
         @click="openFreeCreate"
       />
     </div>
@@ -473,11 +474,12 @@ function openGroupEdit(stimulusId: string) {
           @click="openCreate"
         />
         <UButton
-          label="Свободное задание"
+          label="Без шаблона предмета"
           icon="i-lucide-file-plus-2"
           color="neutral"
           variant="outline"
           class="w-full justify-center"
+          :disabled="!subjectFilter"
           @click="openFreeCreate"
         />
       </div>
@@ -567,6 +569,18 @@ function openGroupEdit(stimulusId: string) {
                     :label="task.answer_type"
                     color="neutral"
                     variant="outline"
+                  />
+                  <UBadge
+                    v-if="task.is_free_response"
+                    label="без шаблона"
+                    color="warning"
+                    variant="subtle"
+                  />
+                  <UBadge
+                    v-if="task.files.length"
+                    :label="`файлов: ${task.files.length}`"
+                    color="neutral"
+                    variant="subtle"
                   />
                   <UBadge
                     v-if="task.uses_count"

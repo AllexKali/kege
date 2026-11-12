@@ -272,6 +272,8 @@ export interface TaskFilePreview {
   id: string
   name: string
   relative_url: string
+  /** Заполнен для файлов, загруженных в собственное хранилище. */
+  media_asset_id?: string | null
 }
 
 export interface TaskPreview {
@@ -354,6 +356,8 @@ export interface KnowledgeTask {
   author_id: string | null
   author_username: string | null
   external_task_id: number | null
+  /** Файлы задания: внешние kompege и загруженные вложения. */
+  files: TaskFilePreview[]
   uses_count: number
   created_at: string | null
 }

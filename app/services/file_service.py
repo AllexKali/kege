@@ -23,6 +23,7 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import settings
 from app.models.models import Task, TaskFile, TestTemplateTask
+from app.services.media_service import read_media
 
 KOMPEGE_BASE_URL = "https://kompege.ru"
 
@@ -158,7 +159,16 @@ async def fetch_remote_file(relative_url: str) -> bytes:
 
 
 async def fetch_task_file_content(task_file: TaskFile) -> bytes:
-    """Скачивает содержимое файла задачи с kompege.ru (с дисковым кэшем)."""
+    """Возвращает содержимое файла задания.
+
+    Файлы, загруженные в наше хранилище, читаются с локального тома; внешние
+    файлы kompege по-прежнему скачиваются по ``relative_url`` с дисковым кэшем.
+    """
+    if task_file.media_asset is not None:
+        try:
+            return read_media(task_file.media_asset)
+        except FileNotFoundError as exc:
+            raise FileFetchError("Файл задания отсутствует в хранилище") from exc
     return await fetch_remote_file(task_file.relative_url)
 
 
@@ -203,12 +213,12 @@ async def build_variant_archive(session: AsyncSession, template_id: int) -> Tupl
     variant_files = await list_variant_files(session, template_id)
     semaphore = asyncio.Semaphore(ARCHIVE_DOWNLOAD_CONCURRENCY)
 
-    async def download(relative_url: str) -> bytes:
+    async def download(task_file: TaskFile) -> bytes:
         async with semaphore:
-            return await fetch_remote_file(relative_url)
+            return await fetch_task_file_content(task_file)
 
     contents = await asyncio.gather(
-        *(download(task_file.relative_url) for _, task_file in variant_files)
+        *(download(task_file) for _, task_file in variant_files)
     )
 
     buffer = io.BytesIO()

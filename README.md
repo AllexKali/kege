@@ -142,6 +142,8 @@ Backend пишет их с машиночитаемым полем `event` (`app
 | Tasks | `PATCH /api/v1/tasks/variants/{id}` | автор/admin | Переименовать и/или сменить доступ варианта (`is_public`) |
 | Tasks | `DELETE /api/v1/tasks/variants/{id}` | автор/admin | Удалить вариант (`?force=true` — вместе с историей) |
 | Tasks | `PATCH /api/v1/tasks/{id}` | teacher/admin | Правка задачи: ключ, текст, решение, скрытие |
+| Tasks | `POST /api/v1/tasks/{id}/files` | автор/admin | Прикрепить загруженный файл к заданию (PDF, документ, таблица, архив, изображение) |
+| Tasks | `DELETE /api/v1/tasks/{id}/files/{file_id}` | автор/admin | Удалить файл задания (внешний или загруженный) |
 | Assignments | `POST /api/v1/assignments/` | teacher/admin | Назначить вариант группе (`group_id`) **или** ученику (`student_id`); опции: `mode` (`trainer`/`exam`), `start_time`, `deadline`, `max_attempts`, `show_answers`, `allow_resubmit_part2` |
 | Assignments | `GET /api/v1/assignments/` | авторизованные | Свои назначения (ученик — групповые и персональные) |
 | Assignments | `GET /api/v1/assignments/{id}` | участники | Карточка назначения |

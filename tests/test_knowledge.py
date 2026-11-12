@@ -6,9 +6,19 @@
 """
 import uuid
 
+import pytest
+
+from app.core.config import settings
 from tests.conftest import get_user_id
 
 EXTENDED_SPEC = {"fields": [{"label": "Аргумент", "type": "text", "max_length": 100}]}
+
+
+@pytest.fixture
+def media_root(tmp_path, monkeypatch):
+    """Изолирует хранилище вложений во временном каталоге."""
+    monkeypatch.setattr(settings, "MEDIA_ROOT", str(tmp_path))
+    return tmp_path
 
 
 async def _create_kb_task(client, headers, subject="informatics", exam_number=1, **extra):
@@ -671,6 +681,130 @@ async def test_variant_detail_exposes_task_author(client, admin_headers, teacher
     assert detail.status_code == 200, detail.text
     preview = next(t for t in detail.json()["tasks"] if t["task_id"] == task_id)
     assert preview["author_id"] == own_task.json()["author_id"]
+
+
+# ------------------------------------------------ задания без шаблона предмета
+
+
+async def test_free_response_task_custom_scoring_and_answer_type(client, admin_headers):
+    """Задание без шаблона принимает любой тип ответа и свои правила проверки."""
+    created = await _create_kb_task(
+        client,
+        admin_headers,
+        exam_number=None,
+        is_free_response=True,
+        answer_type="short_text",
+        key="Неман; Немана",
+        scoring_config={"strategy": "exact", "mode": "strict"},
+    )
+    assert created.status_code == 201, created.text
+    body = created.json()
+    assert body["is_free_response"] is True
+    assert body["exam_number"] is None
+    assert body["scoring_config"] == {"strategy": "exact", "mode": "strict"}
+    assert body["files"] == []
+
+    patched = await client.patch(
+        f"/api/v1/knowledge/tasks/{body['task_id']}",
+        json={
+            "answer_type": "multi_select",
+            "answer_spec": {"options": ["1", "2", "3"]},
+            "key": "13",
+            "scoring_config": {"strategy": "set", "partial_score": 0.5},
+        },
+        headers=admin_headers,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["answer_type"] == "multi_select"
+    assert patched.json()["scoring_config"] == {"strategy": "set", "partial_score": 0.5}
+
+
+async def test_free_response_task_requires_valid_custom_rules(client, admin_headers):
+    """Неизвестная стратегия проверки отклоняется до сохранения."""
+    resp = await _create_kb_task(
+        client,
+        admin_headers,
+        exam_number=None,
+        is_free_response=True,
+        answer_type="text",
+        key="42",
+        scoring_config={"strategy": "unknown"},
+    )
+    assert resp.status_code == 422, resp.text
+
+
+async def test_task_attachment_upload_download_and_delete(
+    client, admin_headers, media_root
+):
+    """Загруженный файл прикрепляется к заданию, виден в ответе и скачивается."""
+    created = await _create_kb_task(
+        client, admin_headers, exam_number=None, is_free_response=True
+    )
+    task_id = created.json()["task_id"]
+    payload = b"%PDF-1.4\nattachment"
+
+    uploaded = await client.post(
+        f"/api/v1/tasks/{task_id}/files",
+        files={"file": ("solution.pdf", payload, "application/pdf")},
+        headers=admin_headers,
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    file_id = uploaded.json()["id"]
+    assert uploaded.json()["name"] == "solution.pdf"
+    assert uploaded.json()["media_asset_id"] is not None
+
+    got = await client.get(f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers)
+    assert got.status_code == 200, got.text
+    assert [item["id"] for item in got.json()["files"]] == [file_id]
+
+    downloaded = await client.get(f"/api/v1/files/{file_id}")
+    assert downloaded.status_code == 200, downloaded.text
+    assert downloaded.content == payload
+    assert downloaded.headers["x-content-type-options"] == "nosniff"
+
+    deleted = await client.delete(
+        f"/api/v1/tasks/{task_id}/files/{file_id}", headers=admin_headers
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert list(media_root.iterdir()) == []
+
+    gone = await client.get(f"/api/v1/files/{file_id}")
+    assert gone.status_code == 404
+
+
+async def test_task_attachment_forbidden_for_other_author(
+    client, admin_headers, teacher_headers, teacher2_headers, media_root
+):
+    """Прикреплять файлы к чужому заданию нельзя."""
+    created = await _create_kb_task(client, teacher_headers, exam_number=1)
+    task_id = created.json()["task_id"]
+    resp = await client.post(
+        f"/api/v1/tasks/{task_id}/files",
+        files={"file": ("solution.pdf", b"%PDF", "application/pdf")},
+        headers=teacher2_headers,
+    )
+    assert resp.status_code == 403, resp.text
+
+
+async def test_delete_task_removes_attachment_file(client, admin_headers, media_root):
+    """Удаление задания убирает и загруженный файл с диска."""
+    created = await _create_kb_task(
+        client, admin_headers, exam_number=None, is_free_response=True
+    )
+    task_id = created.json()["task_id"]
+    uploaded = await client.post(
+        f"/api/v1/tasks/{task_id}/files",
+        files={"file": ("solution.pdf", b"%PDF", "application/pdf")},
+        headers=admin_headers,
+    )
+    assert uploaded.status_code == 201, uploaded.text
+    assert len(list(media_root.iterdir())) == 1
+
+    deleted = await client.delete(
+        f"/api/v1/knowledge/tasks/{task_id}", headers=admin_headers
+    )
+    assert deleted.status_code == 204, deleted.text
+    assert list(media_root.iterdir()) == []
 
 
 

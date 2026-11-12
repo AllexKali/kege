@@ -64,9 +64,9 @@ async def download_variant_files_archive(
     """
     Скачать все файлы варианта одним ZIP-архивом.
 
-    Содержимое всегда заново скачивается с kompege.ru (файлы у нас не хранятся).
-    Доступ: администратор — любой вариант; учитель — общий или свой личный;
-    ученик — вариант, по которому у него уже есть попытка прохождения.
+    Файлы kompege скачиваются с внешнего сайта, загруженные вложения читаются
+    из локального хранилища. Доступ: администратор — любой вариант; учитель —
+    общий или свой личный; ученик — вариант, по которому у него уже есть попытка.
     """
     template = (
         await session.execute(select(TestTemplate).where(TestTemplate.id == template_id))
@@ -102,9 +102,9 @@ async def download_task_file(
     """
     Эндпоинт «прямой» загрузки файла задачи.
 
-    Файл каждый раз скачивается с kompege.ru и отдаётся пользователю —
-    на нашем сервере он не сохраняется. Авторизация не требуется: ссылка
-    строится по непредсказуемому UUID файла (нужна и для <img src>).
+    Файл kompege скачивается с внешнего сайта, загруженное вложение читается
+    из локального хранилища. Авторизация не требуется: ссылка строится по
+    непредсказуемому UUID файла (нужна и для <img src>).
     """
     try:
         task_file = await get_task_file(session, file_id)
@@ -132,11 +132,16 @@ async def download_task_file(
         )
         raise HTTPException(status_code=500, detail=f"Внутренняя ошибка сервера: {str(e)}")
 
-    media_type = mimetypes.guess_type(task_file.name)[0] or "application/octet-stream"
+    media_type = (
+        task_file.media_asset.content_type
+        if task_file.media_asset is not None
+        else mimetypes.guess_type(task_file.name)[0] or "application/octet-stream"
+    )
     headers = {
         "Content-Disposition": _content_disposition(task_file.name),
         # Файл приходит по непредсказуемому UUID и редко меняется: разрешаем
         # браузеру кэшировать его на час, чтобы не качать при каждом открытии.
         "Cache-Control": "private, max-age=3600",
+        "X-Content-Type-Options": "nosniff",
     }
     return Response(content=content, media_type=media_type, headers=headers)

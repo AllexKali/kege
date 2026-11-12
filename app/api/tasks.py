@@ -1,7 +1,7 @@
 import logging
 from typing import Dict, List, Optional
 import uuid
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy import delete, func, or_
@@ -24,12 +24,18 @@ from app.models.models import (
     Assignment,
     Stimulus,
     Task,
+    TaskFile,
     TestAttempt,
     TestTemplate,
     TestTemplateTask,
     User,
 )
 from app.services.kege_importer import import_kim_to_db, KEGEImportError
+from app.services.media_service import (
+    MediaValidationError,
+    delete_media_file,
+    store_media,
+)
 
 router = APIRouter(prefix="/api/v1/tasks", tags=["Tasks / Import"])
 
@@ -269,9 +275,122 @@ class TaskFilePreview(BaseModel):
     id: uuid.UUID
     name: str
     relative_url: str
+    media_asset_id: Optional[uuid.UUID] = None
 
     class Config:
         from_attributes = True
+
+
+@router.post(
+    "/{task_id}/files",
+    response_model=TaskFilePreview,
+    status_code=status.HTTP_201_CREATED,
+)
+async def upload_task_attachment(
+    task_id: uuid.UUID,
+    file: UploadFile = File(..., description="Файл задания: документ, архив, изображение или PDF"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Прикрепляет загруженный файл к заданию.
+
+    В отличие от файлов kompege (``task_files.relative_url``), содержимое
+    хранится в собственном медиахранилище. Файл доступен по той же ссылке
+    ``/api/v1/files/{id}``, что и остальные файлы задания, поэтому его видят
+    ученики в предпросмотре и в ZIP-архиве варианта.
+    """
+    task = (
+        await session.execute(select(Task).where(Task.id == task_id))
+    ).scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    if not await can_manage_task(session, current_user, task):
+        raise HTTPException(status_code=403, detail="Нет доступа к заданию")
+
+    data = await file.read()
+    try:
+        asset = store_media(
+            filename=file.filename or "file",
+            content_type=file.content_type or "application/octet-stream",
+            data=data,
+            subject=task.subject,
+            author_id=current_user.id,
+        )
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    try:
+        session.add(asset)
+        await session.flush()
+        task_file = TaskFile(
+            task_id=task.id,
+            name=asset.filename,
+            relative_url=f"/api/v1/media/{asset.id}",
+            media_asset_id=asset.id,
+        )
+        session.add(task_file)
+        await session.commit()
+        await session.refresh(task_file)
+    except Exception:
+        # Сначала убираем файл, пока объект asset ещё не «протух» после rollback.
+        try:
+            delete_media_file(asset)
+        finally:
+            await session.rollback()
+        raise
+
+    log_event(
+        "task_attachment_uploaded",
+        "к заданию прикреплён файл",
+        username=current_user.username,
+        task_id=str(task.id),
+        file_id=str(task_file.id),
+        file_name=task_file.name,
+        size=asset.size,
+    )
+    return TaskFilePreview.model_validate(task_file)
+
+
+@router.delete("/{task_id}/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_task_attachment(
+    task_id: uuid.UUID,
+    file_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Удаляет файл задания (внешний или загруженный)."""
+    task = (
+        await session.execute(select(Task).where(Task.id == task_id))
+    ).scalar_one_or_none()
+    if not task:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    if not await can_manage_task(session, current_user, task):
+        raise HTTPException(status_code=403, detail="Нет доступа к заданию")
+
+    task_file = (
+        await session.execute(
+            select(TaskFile).where(TaskFile.id == file_id, TaskFile.task_id == task.id)
+        )
+    ).scalar_one_or_none()
+    if not task_file:
+        raise HTTPException(status_code=404, detail="Файл не найден")
+
+    asset = task_file.media_asset
+    await session.delete(task_file)
+    if asset is not None:
+        # Запись media_asset удалится каскадом вместе с TaskFile; с диска
+        # файл убираем явно.
+        delete_media_file(asset)
+    await session.commit()
+
+    log_event(
+        "task_attachment_deleted",
+        "файл задания удалён",
+        username=current_user.username,
+        task_id=str(task.id),
+        file_id=str(file_id),
+    )
+    return None
 
 
 class TaskPreview(BaseModel):

@@ -497,9 +497,21 @@ class TaskFile(Base):
     task_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"), nullable=False)
     name: Mapped[str] = mapped_column(String(255), nullable=False)         # Напр. "9.ods"
     relative_url: Mapped[str] = mapped_column(String(500), nullable=False) # "/files/c_vO-Q9as.ods"
-    # Файлы не хранятся у нас: содержимое каждый раз скачивается с kompege.ru по relative_url.
+    # Файл задания может быть внешним (kompege) или загруженным в наше
+    # хранилище. Во втором случае media_asset_id указывает на ``media_assets``,
+    # а relative_url остаётся ссылкой для совместимости со старыми ответами.
+    media_asset_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_assets.id", ondelete="CASCADE"),
+        nullable=True, index=True,
+    )
 
     task: Mapped[Task] = relationship(Task, back_populates="files")
+    # ``joined`` — чтобы раздача/архив не делали ленивую загрузку в async-сессии.
+    # ``delete-orphan`` удаляет запись медиа вместе с вложением задания; сам файл
+    # с диска удаляет вызывающий код (media API или удаление вложения).
+    media_asset: Mapped[Optional["MediaAsset"]] = relationship(
+        "MediaAsset", lazy="joined", cascade="all, delete-orphan", single_parent=True,
+    )
 
 
 # ----------------------------------------------------------------------

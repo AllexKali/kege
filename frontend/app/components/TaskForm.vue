@@ -5,11 +5,14 @@ import type {
   RubricPayload,
   StimulusResponse,
   SubjectProfile,
+  TaskFilePreview,
   TaskPreview
 } from '~/types/api'
 import { defaultScoringConfig } from '~/utils/taskSpec'
+import { fileDownloadUrl } from '~/utils/files'
 import { shouldShowStimulus, stimulusSelectLabel } from '~/utils/stimulus'
 import RichTextEditor from '~/components/RichTextEditor.vue'
+import ScoringConfigEditor from '~/components/ScoringConfigEditor.vue'
 
 /**
  * Форма задания конструктора (Этап 2, ТЗ разделы 5, 8): создание и правка.
@@ -82,6 +85,16 @@ const optionsText = ref('')
 const cellsText = ref('')
 const itemsText = ref('')
 const extendedFields = ref<Array<{ label: string, type: string, max_length: number | null }>>([])
+
+// --- правила проверки (для заданий без шаблона предмета)
+const scoringConfig = ref<Record<string, unknown> | null>(null)
+
+// --- вложения задания (загружаются в собственное хранилище)
+const attachments = ref<TaskFilePreview[]>([])
+const pendingAttachments = ref<File[]>([])
+const attachmentInput = ref<HTMLInputElement | null>(null)
+const uploadingAttachment = ref(false)
+const ATTACHMENT_ACCEPT = '.pdf,.png,.jpg,.jpeg,.webp,.svg,.txt,.csv,.rtf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.zip,.gz'
 
 // --- группа номеров (общее условие, stimulus)
 const stimuli = ref<StimulusResponse[]>([])
@@ -177,7 +190,9 @@ const allowedTypes = computed(
  */
 const answerTypeOptions = computed(() => {
   return allowedTypes.value
-    .filter(value => value !== 'gap_table' || answerType.value === 'gap_table')
+    // ``gap_table`` пока скрыт в экзаменационных профилях, но для задания
+    // без шаблона доступен наравне с остальными типами ответа.
+    .filter(value => props.freeResponse || value !== 'gap_table' || answerType.value === 'gap_table')
     .map(value => ({ label: ANSWER_TYPE_LABELS[value] ?? value, value }))
 })
 
@@ -197,6 +212,16 @@ watch(examNumber, () => {
     answerType.value = allowedTypes.value[0] ?? 'text'
   }
 })
+
+// Для задания без шаблона предмета правила проверки редактируются вручную.
+// Смена типа ответа сбрасывает их на безопасный пресет, чтобы не оставить
+// конфигурацию от другого виджета. ``flush: 'sync'`` важен: при заполнении
+// формы из сохранённого задания мы затем перезаписываем конфиг из БД.
+watch(answerType, (value) => {
+  if (props.freeResponse) {
+    scoringConfig.value = defaultScoringConfig(value, freeTaskMaxScore.value)
+  }
+}, { flush: 'sync' })
 
 onMounted(async () => {
   errorMessage.value = ''
@@ -242,6 +267,11 @@ function fillDefaults() {
   cellsText.value = ''
   itemsText.value = ''
   extendedFields.value = []
+  scoringConfig.value = props.freeResponse
+    ? defaultScoringConfig(answerType.value, freeTaskMaxScore.value)
+    : null
+  attachments.value = []
+  pendingAttachments.value = []
   // Быстрое создание из группы: сразу подставляем её общее условие.
   stimulusId.value = props.initialStimulusId ?? ''
   resetRubric()
@@ -282,6 +312,11 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
       max_length: typeof item.max_length === 'number' ? item.max_length : null
     }
   })
+  scoringConfig.value = props.freeResponse
+    ? (task.scoring_config ?? defaultScoringConfig(answerType.value, freeTaskMaxScore.value))
+    : null
+  attachments.value = [...(task.files ?? [])]
+  pendingAttachments.value = []
   resetRubric()
 }
 
@@ -514,6 +549,65 @@ async function onMediaSelected(event: Event) {
   }
 }
 
+function pickAttachment() {
+  attachmentInput.value?.click()
+}
+
+async function onAttachmentSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) {
+    return
+  }
+  // У нового задания ещё нет id — файл загрузим сразу после сохранения.
+  if (!props.task) {
+    pendingAttachments.value = [...pendingAttachments.value, file]
+    return
+  }
+  uploadingAttachment.value = true
+  errorMessage.value = ''
+  try {
+    const saved = await api.uploadTaskFile(props.task.task_id, file)
+    attachments.value = [...attachments.value, saved]
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось прикрепить файл')
+  } finally {
+    uploadingAttachment.value = false
+  }
+}
+
+function removePendingAttachment(index: number) {
+  pendingAttachments.value = pendingAttachments.value.filter((_, i) => i !== index)
+}
+
+async function removeSavedAttachment(file: TaskFilePreview) {
+  if (!props.task) {
+    return
+  }
+  errorMessage.value = ''
+  try {
+    await api.deleteTaskFile(props.task.task_id, file.id)
+    attachments.value = attachments.value.filter(item => item.id !== file.id)
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось удалить файл')
+  }
+}
+
+async function uploadPendingAttachments(taskId: string) {
+  const errors: string[] = []
+  for (const file of pendingAttachments.value) {
+    try {
+      const saved = await api.uploadTaskFile(taskId, file)
+      attachments.value = [...attachments.value, saved]
+    } catch (err) {
+      errors.push(`${file.name}: ${apiErrorMessage(err, 'ошибка загрузки')}`)
+    }
+  }
+  pendingAttachments.value = []
+  return errors
+}
+
 function buildAnswerSpec(): Record<string, unknown> | null {
   switch (answerType.value) {
     case 'matching':
@@ -552,11 +646,15 @@ function buildAnswerSpec(): Record<string, unknown> | null {
 const previewAnswerSpec = computed<Record<string, unknown> | null>(() => buildAnswerSpec())
 
 /**
- * Конфигурация проверки выбирается автоматически по типу ответа — стратегию и
- * её параметры преподаватель не задаёт (готовый пресет, см. `taskSpec.ts`).
+ * Конфигурация проверки. Для заданий без шаблона предмета преподаватель
+ * настраивает стратегию вручную (``ScoringConfigEditor``); для заданий
+ * экзаменационного профиля остаётся готовый пресет по типу ответа.
  */
 function buildScoring(): Record<string, unknown> | null {
-  return defaultScoringConfig(answerType.value, props.freeResponse ? freeTaskMaxScore.value : currentSpec.value?.max_score ?? null)
+  if (props.freeResponse) {
+    return scoringConfig.value
+  }
+  return defaultScoringConfig(answerType.value, currentSpec.value?.max_score ?? null)
 }
 
 async function save() {
@@ -629,6 +727,18 @@ async function save() {
         solve_text: solveText.value || null
       })
       savedTaskId = created.task_id
+    }
+
+    // Файлы, выбранные до первого сохранения, загружаем после появления id.
+    const attachmentErrors = pendingAttachments.value.length
+      ? await uploadPendingAttachments(savedTaskId)
+      : []
+    if (attachmentErrors.length) {
+      toast.add({
+        title: 'Задание сохранено',
+        description: `Не удалось прикрепить файлы: ${attachmentErrors.join('; ')}`,
+        color: 'warning'
+      })
     }
 
     if (answerType.value === 'extended') {
@@ -765,7 +875,7 @@ async function save() {
             @change="onMediaSelected"
           >
           <UButton
-            label="Загрузить файл"
+            label="Вставить файл в текст"
             icon="i-lucide-upload"
             color="neutral"
             variant="subtle"
@@ -773,7 +883,100 @@ async function save() {
             :loading="uploading"
             @click="pickMedia"
           />
-          <span class="text-xs text-muted">Файл встраивается в текст задания.</span>
+          <span class="text-xs text-muted">Изображение или PDF появится внутри условия.</span>
+        </div>
+
+        <!-- Вложения задания: отдельные файлы, которые ученик скачивает -->
+        <div class="space-y-3 rounded-lg border border-default p-4">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <p class="text-sm font-medium text-highlighted">
+                Файлы задания
+              </p>
+              <p class="mt-1 text-xs text-muted">
+                Документы, таблицы, архивы и изображения. Ученик увидит их рядом с заданием и в архиве варианта.
+              </p>
+            </div>
+            <input
+              ref="attachmentInput"
+              type="file"
+              :accept="ATTACHMENT_ACCEPT"
+              class="hidden"
+              @change="onAttachmentSelected"
+            >
+            <UButton
+              label="Прикрепить файл"
+              icon="i-lucide-paperclip"
+              color="neutral"
+              variant="subtle"
+              size="sm"
+              :loading="uploadingAttachment"
+              @click="pickAttachment"
+            />
+          </div>
+
+          <div
+            v-if="attachments.length || pendingAttachments.length"
+            class="space-y-2"
+          >
+            <div
+              v-for="file in attachments"
+              :key="file.id"
+              class="flex items-center gap-2 rounded-md border border-default px-3 py-2"
+            >
+              <UIcon
+                name="i-lucide-file"
+                class="size-4 shrink-0 text-muted"
+              />
+              <a
+                :href="fileDownloadUrl(file.id)"
+                target="_blank"
+                rel="noopener"
+                class="min-w-0 flex-1 truncate text-sm text-primary hover:underline"
+              >
+                {{ file.name }}
+              </a>
+              <UButton
+                icon="i-lucide-trash-2"
+                color="error"
+                variant="ghost"
+                size="sm"
+                aria-label="Удалить файл"
+                @click="removeSavedAttachment(file)"
+              />
+            </div>
+            <div
+              v-for="(file, index) in pendingAttachments"
+              :key="`${file.name}:${index}`"
+              class="flex items-center gap-2 rounded-md border border-dashed border-default px-3 py-2"
+            >
+              <UIcon
+                name="i-lucide-clock"
+                class="size-4 shrink-0 text-muted"
+              />
+              <span class="min-w-0 flex-1 truncate text-sm text-toned">{{ file.name }}</span>
+              <UBadge
+                label="загрузится после сохранения"
+                color="neutral"
+                variant="subtle"
+                size="sm"
+              />
+              <UButton
+                icon="i-lucide-x"
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                aria-label="Убрать файл"
+                @click="removePendingAttachment(index)"
+              />
+            </div>
+          </div>
+          <p
+            v-else
+            class="text-xs text-muted"
+          >
+            Файлов пока нет.
+          </p>
         </div>
 
         <!-- Разметка ответа по типу -->
@@ -1238,8 +1441,28 @@ async function save() {
           />
         </UFormField>
 
-        <!-- Правила проверки задаются автоматически по типу ответа -->
-        <p class="text-xs text-muted">
+        <!-- Правила проверки: для задания без шаблона — настраиваемые -->
+        <div
+          v-if="freeResponse"
+          class="space-y-3 rounded-lg border border-default p-4"
+        >
+          <div>
+            <p class="text-sm font-medium text-highlighted">
+              Правила проверки
+            </p>
+            <p class="mt-1 text-xs text-muted">
+              Задание не привязано к шаблону предмета, поэтому стратегию и частичные баллы можно настроить вручную.
+            </p>
+          </div>
+          <ScoringConfigEditor
+            v-model="scoringConfig"
+            :answer-type="answerType"
+          />
+        </div>
+        <p
+          v-else
+          class="text-xs text-muted"
+        >
           Стратегия автопроверки выбирается автоматически по типу ответа:
           соответствие/пропуски/последовательность — позиционная проверка,
           множественный выбор — по множеству, короткий текст — точное совпадение.
@@ -1363,13 +1586,22 @@ async function save() {
       <div class="space-y-4">
         <div class="flex flex-wrap items-center gap-2">
           <UBadge
-            :label="`№${examNumber}`"
+            :label="freeResponse
+              ? (freeTaskNumber ? `№${freeTaskNumber}` : 'Без номера')
+              : `№${examNumber}`"
             color="primary"
             variant="solid"
             size="sm"
           />
           <UBadge
-            v-if="currentSpec?.max_score"
+            v-if="freeResponse"
+            :label="`${freeTaskMaxScore} б.`"
+            color="neutral"
+            variant="subtle"
+            size="sm"
+          />
+          <UBadge
+            v-else-if="currentSpec?.max_score"
             :label="`${currentSpec.max_score} б.`"
             color="neutral"
             variant="subtle"
@@ -1426,6 +1658,40 @@ async function save() {
           :answer-type="answerType"
           :spec="previewAnswerSpec"
         />
+
+        <div
+          v-if="attachments.length || pendingAttachments.length"
+          class="space-y-1 border-t border-default pt-3"
+        >
+          <p class="text-xs font-medium text-muted uppercase tracking-wide">
+            Файлы задания
+          </p>
+          <a
+            v-for="file in attachments"
+            :key="file.id"
+            :href="fileDownloadUrl(file.id)"
+            target="_blank"
+            rel="noopener"
+            class="flex items-center gap-2 text-sm text-primary hover:underline"
+          >
+            <UIcon
+              name="i-lucide-paperclip"
+              class="size-3.5 shrink-0"
+            />
+            <span class="truncate">{{ file.name }}</span>
+          </a>
+          <span
+            v-for="(file, index) in pendingAttachments"
+            :key="`preview:${file.name}:${index}`"
+            class="flex items-center gap-2 text-sm text-muted"
+          >
+            <UIcon
+              name="i-lucide-clock"
+              class="size-3.5 shrink-0"
+            />
+            <span class="truncate">{{ file.name }}</span>
+          </span>
+        </div>
 
         <div
           v-if="answerType !== 'extended' && key.trim()"

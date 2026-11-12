@@ -6,6 +6,7 @@ import type {
   StimulusCreate,
   StimulusResponse,
   TaskCreate,
+  TaskFilePreview,
   TaskResponse,
   TaskUpdate,
   VariantCreate,
@@ -99,6 +100,20 @@ export function useConstructorApi() {
     /** Удалить медиафайл (автор или администратор). */
     deleteMedia: (id: string) =>
       request<null>(`/api/v1/media/${id}`, { method: 'DELETE' }),
+
+    /** Прикрепить загруженный файл к заданию (не встраивая его в текст). */
+    uploadTaskFile: (taskId: string, file: File) => {
+      const form = new FormData()
+      form.append('file', file)
+      return request<TaskFilePreview>(`/api/v1/tasks/${taskId}/files`, {
+        method: 'POST',
+        body: form
+      })
+    },
+
+    /** Удалить файл задания (внешний или загруженный). */
+    deleteTaskFile: (taskId: string, fileId: string) =>
+      request<null>(`/api/v1/tasks/${taskId}/files/${fileId}`, { method: 'DELETE' }),
 
     /** Рубрика задания Части 2 (пустая структура, если ещё не заведена). */
     getRubric: (taskId: string) =>

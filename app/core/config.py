@@ -72,10 +72,26 @@ class Settings(BaseSettings):
     MEDIA_ROOT: str = "media"
     MEDIA_MAX_BYTES: int = 20 * 1024 * 1024  # 20 МБ на файл
     # Белый список типов файлов медиа (по MIME) и разрешённые расширения.
+    # Кроме изображений и PDF разрешаем безопасные офисные документы и архивы:
+    # они нужны для вложений к заданиям. Активное содержимое (HTML/JS/EXE)
+    # по-прежнему отклоняется.
     MEDIA_ALLOWED_TYPES: str = (
-        "image/png,image/jpeg,image/svg+xml,image/webp,application/pdf"
+        "image/png,image/jpeg,image/svg+xml,image/webp,application/pdf,"
+        "text/plain,text/csv,application/rtf,"
+        "application/msword,"
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document,"
+        "application/vnd.ms-excel,"
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,"
+        "application/vnd.ms-powerpoint,"
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation,"
+        "application/vnd.oasis.opendocument.text,"
+        "application/vnd.oasis.opendocument.spreadsheet,"
+        "application/zip,application/x-zip-compressed,application/gzip"
     )
-    MEDIA_ALLOWED_EXTENSIONS: str = ".png,.jpg,.jpeg,.svg,.webp,.pdf"
+    MEDIA_ALLOWED_EXTENSIONS: str = (
+        ".png,.jpg,.jpeg,.svg,.webp,.pdf,.txt,.csv,.rtf,"
+        ".doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.zip,.gz"
+    )
 
     @property
     def media_allowed_types(self) -> set[str]:

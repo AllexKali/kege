@@ -36,17 +36,24 @@ from app.api.constructor import (
     _variant_response,
 )
 from app.api.deps import require_role
-from app.api.tasks import TaskUpdate, VariantResponse, _task_validation_errors
+from app.api.tasks import (
+    TaskFilePreview,
+    TaskUpdate,
+    VariantResponse,
+    _task_validation_errors,
+)
 from app.core.business_log import log_event
 from app.core.database import get_db
 from app.models.models import (
     Stimulus,
     StudentAnswer,
     Task,
+    TaskFile,
     TestTemplate,
     TestTemplateTask,
     User,
 )
+from app.services.media_service import delete_media_file
 from app.services.numbering import next_task_kb_number
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["Knowledge Base"])
@@ -115,6 +122,7 @@ class KnowledgeTaskResponse(BaseModel):
     author_id: Optional[uuid.UUID] = None
     author_username: Optional[str] = None
     external_task_id: Optional[int] = None
+    files: List[TaskFilePreview] = Field(default_factory=list)
     uses_count: int = 0
     created_at: Optional[datetime] = None
 
@@ -174,6 +182,15 @@ async def _build_responses(
         )
         usernames = {row[0]: row[1] for row in rows}
 
+    file_rows = (
+        await session.execute(select(TaskFile).where(TaskFile.task_id.in_(ids)))
+    ).scalars().all()
+    files: Dict[uuid.UUID, List[TaskFilePreview]] = {}
+    for task_file in file_rows:
+        files.setdefault(task_file.task_id, []).append(
+            TaskFilePreview.model_validate(task_file)
+        )
+
     responses: List[KnowledgeTaskResponse] = []
     for task in tasks:
         stimulus = stimuli.get(task.stimulus_id) if task.stimulus_id else None
@@ -201,6 +218,7 @@ async def _build_responses(
                 author_id=task.author_id,
                 author_username=usernames.get(task.author_id) if task.author_id else None,
                 external_task_id=task.external_task_id,
+                files=files.get(task.id, []),
                 uses_count=uses.get(task.id, 0),
                 created_at=task.created_at,
             )
@@ -498,6 +516,14 @@ async def delete_knowledge_task(
         )
 
     subject = task.subject
+    # Вместе с заданием каскадно удаляются TaskFile и их MediaAsset. Записи
+    # в БД уберёт SQLAlchemy, а файлы с диска нужно удалить явно.
+    task_files = (
+        await session.execute(select(TaskFile).where(TaskFile.task_id == task.id))
+    ).scalars().all()
+    for task_file in task_files:
+        if task_file.media_asset is not None:
+            delete_media_file(task_file.media_asset)
     await session.delete(task)
     await session.commit()
 

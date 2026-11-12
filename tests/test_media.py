@@ -53,7 +53,7 @@ async def test_upload_and_download(client, admin_headers, media_root):
 async def test_upload_rejects_bad_type(client, admin_headers, media_root):
     resp = await client.post(
         "/api/v1/media",
-        files={"file": ("notes.txt", b"hello", "text/plain")},
+        files={"file": ("installer.exe", b"MZ", "application/x-msdownload")},
         headers=admin_headers,
     )
     assert resp.status_code == 400
