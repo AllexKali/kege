@@ -673,7 +673,12 @@ def _task_validation_errors(task: Task, data: TaskUpdate) -> list[str]:
         answer_spec = data.answer_spec if data.answer_spec is not None else task.answer_spec
         scoring_config = data.scoring_config if data.scoring_config is not None else task.scoring_config
         key = data.key if data.key is not None else task.key
-        errors = validate_task_config(answer_type, answer_spec, scoring_config, key)
+        errors = validate_task_config(
+            answer_type=answer_type,
+            answer_spec=answer_spec,
+            scoring_config=scoring_config,
+            key=key,
+        )
         if data.max_score is not None and data.max_score <= 0:
             errors.append("Максимум баллов должен быть больше нуля")
         return errors
