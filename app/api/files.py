@@ -132,9 +132,10 @@ async def download_task_file(
         )
         raise HTTPException(status_code=500, detail=f"Внутренняя ошибка сервера: {str(e)}")
 
+    media_asset = getattr(task_file, "media_asset", None)
     media_type = (
-        task_file.media_asset.content_type
-        if task_file.media_asset is not None
+        media_asset.content_type
+        if media_asset is not None
         else mimetypes.guess_type(task_file.name)[0] or "application/octet-stream"
     )
     headers = {

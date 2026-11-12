@@ -4,8 +4,8 @@ from typing import List, Optional
 from enum import Enum as PyEnum
 
 from sqlalchemy import (
-    String, Text, Integer, Boolean, Date, DateTime, ForeignKey, Enum, Float, Table, Column,
-    ForeignKeyConstraint, UniqueConstraint, Index, func, text,
+    String, Text, Integer, Boolean, Date, DateTime, ForeignKey, Enum, Float, Numeric,
+    Table, Column, ForeignKeyConstraint, UniqueConstraint, Index, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -250,6 +250,26 @@ class StudentProfile(Base):
     private_group_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("groups.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    # --- кабинет репетитора (фаза 1) ---
+    display_name: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    subject_code: Mapped[Optional[str]] = mapped_column(
+        String(50), ForeignKey("subjects.code", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), default="active", server_default="active", nullable=False
+    )
+    start_level: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    lesson_format: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    parent_name: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    parent_phone: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    parent_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    board_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
+    resources: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    teacher_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    started_at: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
@@ -258,6 +278,244 @@ class StudentProfile(Base):
     student: Mapped[User] = relationship("User", back_populates="student_profile")
     source: Mapped[Optional[StudentSource]] = relationship("StudentSource")
     private_group: Mapped[Optional[Group]] = relationship("Group")
+    subject: Mapped[Optional[Subject]] = relationship("Subject", lazy="joined")
+
+
+# ----------------------------------------------------------------------
+# 2c. КАБИНЕТ РЕПЕТИТОРА: ЦЕЛИ, ПРОГРЕСС, МАРШРУТ, ОПЛАТА, УРОКИ, ДЗ
+# ----------------------------------------------------------------------
+
+class StudentGoal(Base):
+    """Цель ученика в кабинете репетитора."""
+
+    __tablename__ = "student_goals"
+    __table_args__ = (
+        Index("ix_student_goals_student_status_order", "student_id", "status", "order"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    current_value: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    target_value: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    unit: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    deadline: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="active", server_default="active", nullable=False
+    )
+    order: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+
+class StudentProgressEntry(Base):
+    """Один замер метрики прогресса ученика."""
+
+    __tablename__ = "student_progress_entries"
+    __table_args__ = (
+        UniqueConstraint(
+            "student_id", "metric_key", "measured_at",
+            name="uq_student_progress_student_metric_date",
+        ),
+        Index("ix_student_progress_student_measured", "student_id", "measured_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    metric_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    label: Mapped[str] = mapped_column(String(150), nullable=False)
+    unit: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    direction: Mapped[str] = mapped_column(
+        String(8), default="up", server_default="up", nullable=False
+    )
+    target_value: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    value: Mapped[float] = mapped_column(Float, nullable=False)
+    measured_at: Mapped[date] = mapped_column(Date, nullable=False)
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class StudentPlanItem(Base):
+    """Пункт маршрута ученика на конкретный месяц."""
+
+    __tablename__ = "student_plan_items"
+    __table_args__ = (
+        Index("ix_student_plan_student_month_order", "student_id", "month", "order"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    month: Mapped[date] = mapped_column(Date, nullable=False)
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    goal_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("student_goals.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(16), default="planned", server_default="planned", nullable=False
+    )
+    order: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    goal: Mapped[Optional[StudentGoal]] = relationship("StudentGoal", lazy="joined")
+
+
+class StudentPackage(Base):
+    """Пакет уроков, купленный учеником."""
+
+    __tablename__ = "student_packages"
+    __table_args__ = (
+        Index("ix_student_packages_student_status", "student_id", "status"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(150), nullable=False)
+    lessons_total: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Optional[float]] = mapped_column(Numeric(10, 2), nullable=True)
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    starts_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    ends_on: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="active", server_default="active", nullable=False
+    )
+    note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+
+class LessonRecord(Base):
+    """Накладная на конкретное вхождение события календаря."""
+
+    __tablename__ = "lesson_records"
+    __table_args__ = (
+        UniqueConstraint(
+            "event_id", "occurrence_start", name="uq_lesson_records_event_occurrence"
+        ),
+        Index("ix_lesson_records_paid_occurrence", "paid_status", "occurrence_start"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("calendar_events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    occurrence_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    topic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="planned", server_default="planned", nullable=False
+    )
+    paid_status: Mapped[str] = mapped_column(
+        String(16), default="unpaid", server_default="unpaid", nullable=False
+    )
+    package_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("student_packages.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    price: Mapped[Optional[float]] = mapped_column(Numeric(10, 2), nullable=True)
+    paid_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    homework_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    mastery: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    teacher_note: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    event: Mapped["CalendarEvent"] = relationship("CalendarEvent")
+    package: Mapped[Optional[StudentPackage]] = relationship("StudentPackage")
+
+
+class StudentTask(Base):
+    """Недельное или разовое задание ученику."""
+
+    __tablename__ = "student_tasks"
+    __table_args__ = (
+        Index("ix_student_tasks_student_status_due", "student_id", "status", "due_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    lesson_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("lesson_records.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    kind: Mapped[str] = mapped_column(
+        String(16), default="weekly", server_default="weekly", nullable=False
+    )
+    title: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    steps: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text("'[]'::jsonb"), nullable=False
+    )
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="assigned", server_default="assigned", nullable=False
+    )
+    submission_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    feedback: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+    submitted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    reviewed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    lesson: Mapped[Optional[LessonRecord]] = relationship("LessonRecord")
+
+
+class ReportShareLink(Base):
+    """Отзываемая ссылка на публичный отчёт для родителя."""
+
+    __tablename__ = "report_share_links"
+    __table_args__ = (
+        Index("ix_report_share_links_student_revoked", "student_id", "revoked_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    created_by_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    token_hash: Mapped[str] = mapped_column(
+        String(64), unique=True, index=True, nullable=False
+    )
+    label: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    sections: Mapped[list] = mapped_column(
+        JSONB, default=list, server_default=text(
+            "'[\"progress\", \"goals\", \"lessons\", \"homework\"]'::jsonb"
+        ), nullable=False,
+    )
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_accessed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    access_count: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    pin_hash: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+    student: Mapped[User] = relationship("User", foreign_keys=[student_id])
+    created_by: Mapped[Optional[User]] = relationship("User", foreign_keys=[created_by_id])
 
 
 # ----------------------------------------------------------------------

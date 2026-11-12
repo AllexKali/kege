@@ -165,7 +165,14 @@ async def test_media_events(client, admin_headers, media_root):
             files={"file": ("a.txt", b"hi", "text/plain")},
             headers=admin_headers,
         )
-        assert rejected.status_code == 400
+        assert rejected.status_code == 201, rejected.text
+
+        rejected = await client.post(
+            "/api/v1/media",
+            files={"file": ("a.exe", b"hi", "application/x-msdownload")},
+            headers=admin_headers,
+        )
+        assert rejected.status_code == 400, rejected.text
 
     uploaded = _find(handler, "media_uploaded")[0]
     assert uploaded["content_type"] == "image/png"
@@ -173,7 +180,7 @@ async def test_media_events(client, admin_headers, media_root):
 
     rejected_event = _find(handler, "media_rejected")[0]
     assert rejected_event["level"] == "warning"
-    assert rejected_event["file_name"] == "a.txt"
+    assert rejected_event["file_name"] == "a.exe"
 
 
 async def test_teacher_subjects_changed_event(client, admin_headers, teacher_headers):
