@@ -20,6 +20,7 @@
  */
 import http2 from 'node:http2'
 import https from 'node:https'
+import net from 'node:net'
 import tls from 'node:tls'
 
 function arg(name, fallback) {
@@ -34,6 +35,7 @@ const heartbeatSeconds = Number(arg('heartbeat', '0'))
 const protocol = arg('protocol', 'h2').toLowerCase()
 const timeoutMs = Number(arg('timeout', '20000'))
 const requestPath = arg('path', '/nginx-health')
+const proxyUrl = arg('proxy', '')
 
 function stamp() {
   return new Date().toISOString()
@@ -250,7 +252,6 @@ async function checkTlsResume() {
     // Во время ожидания не трогаем соединение: тикет уже сохранён.
     return 204
   }, 'TLS resume')
-  console.log(`[${stamp()}] ждём ${idleSeconds} с, затем подключаемся с сохранённым тикетом...`)
 
   const second = await run(first.session)
   console.log(`[${stamp()}] второй handshake: HTTP ${second.status}, reused=${second.reused}`)
@@ -261,8 +262,129 @@ async function checkTlsResume() {
   }
 }
 
+/**
+ * Проверяет тот же путь, которым ходят браузеры: HTTP CONNECT через
+ * локальный прокси (например, Happ/xray на 127.0.0.1:10809).
+ *
+ * Если без прокси соединение живёт, а через прокси умирает — виноват
+ * локальный прокси/его idle timeout, а не сервер и не MTU.
+ */
+async function checkProxyIdle() {
+  const host = url.hostname
+  const port = Number(url.port) || 443
+  const proxy = new URL(proxyUrl)
+  const proxyPort = Number(proxy.port) || 8080
+
+  const connectProxy = () => new Promise((resolve, reject) => {
+    const socket = net.connect(proxyPort, proxy.hostname)
+    let buffer = ''
+    let settled = false
+
+    const finish = (error) => {
+      if (settled) return
+      settled = true
+      socket.off('data', onData)
+      socket.off('error', onError)
+      if (error) {
+        socket.destroy()
+        reject(error)
+      } else {
+        socket.setTimeout(0)
+        resolve(socket)
+      }
+    }
+
+    const onData = (chunk) => {
+      buffer += chunk.toString('utf8')
+      if (!buffer.includes('\r\n\r\n')) return
+      if (!/^HTTP\/1\.[01] 200/.test(buffer)) {
+        finish(new Error(`CONNECT отклонён: ${buffer.split('\r\n')[0]}`))
+        return
+      }
+      finish(null)
+    }
+    const onError = (error) => finish(error)
+
+    socket.setTimeout(timeoutMs, () => finish(new Error(`таймаут прокси ${timeoutMs} мс`)))
+    socket.on('data', onData)
+    socket.on('error', onError)
+    socket.write(
+      `CONNECT ${host}:${port} HTTP/1.1\r\n` +
+      `Host: ${host}:${port}\r\n` +
+      'Proxy-Connection: Keep-Alive\r\n\r\n'
+    )
+  })
+
+  const requestOn = (socket) => new Promise((resolve, reject) => {
+    let buffer = ''
+    let settled = false
+
+    const cleanup = () => {
+      socket.off('data', onData)
+      socket.off('error', onError)
+      socket.off('close', onClose)
+    }
+    const finish = (error, result) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (error) reject(error)
+      else resolve(result)
+    }
+    const onData = (chunk) => {
+      buffer += chunk.toString('utf8')
+      const headerEnd = buffer.indexOf('\r\n\r\n')
+      if (headerEnd === -1) return
+      const headers = buffer.slice(0, headerEnd)
+      const statusMatch = headers.match(/^HTTP\/1\.[01] (\d{3})/)
+      const lengthMatch = headers.match(/\r\nContent-Length:\s*(\d+)/i)
+      const length = lengthMatch ? Number(lengthMatch[1]) : 0
+      if (buffer.length < headerEnd + 4 + length) return
+      finish(null, { status: statusMatch ? Number(statusMatch[1]) : null })
+    }
+    const onError = (error) => finish(error)
+    const onClose = () => finish(new Error('сокет закрыт'))
+
+    socket.on('data', onData)
+    socket.on('error', onError)
+    socket.on('close', onClose)
+    socket.write(
+      `GET ${requestPath} HTTP/1.1\r\n` +
+      `Host: ${url.host}\r\n` +
+      'User-Agent: kege-idle-check/1.0\r\n' +
+      'Connection: keep-alive\r\n\r\n'
+    )
+  })
+
+  console.log(`[${stamp()}] proxy ${proxy.origin} -> ${host}:${port}${requestPath}`)
+  const proxySocket = await connectProxy()
+  const tlsSocket = tls.connect({
+    socket: proxySocket,
+    servername: host,
+    rejectUnauthorized: false,
+    ALPNProtocols: ['http/1.1']
+  })
+
+  await new Promise((resolve, reject) => {
+    tlsSocket.once('secureConnect', resolve)
+    tlsSocket.once('error', reject)
+  })
+
+  const socketInfo = `${tlsSocket.remoteAddress}:${tlsSocket.remotePort} -> ${tlsSocket.localAddress}:${tlsSocket.localPort}`
+  const first = await withTimeout(requestOn(tlsSocket), timeoutMs, 'первый запрос через прокси')
+  console.log(`[${stamp()}] первый запрос через прокси: HTTP ${first.status}, сокет ${socketInfo}`)
+
+  await waitIdle(() => withTimeout(requestOn(tlsSocket), timeoutMs, 'heartbeat через прокси'), 'proxy')
+  const second = await withTimeout(requestOn(tlsSocket), timeoutMs, 'второй запрос через прокси')
+  console.log(`[${stamp()}] второй запрос через прокси: HTTP ${second.status}, сокет ${socketInfo}`)
+  console.log('ИТОГ: соединение через локальный прокси пережило простой')
+  tlsSocket.destroy()
+}
+
 try {
-  if (protocol === 'tls-resume' || protocol === 'resume' || protocol === 'tls') {
+  if (proxyUrl) {
+    await checkProxyIdle()
+  } else if (protocol === 'tls-resume' || protocol === 'resume' || protocol === 'tls') {
     await checkTlsResume()
   } else if (protocol === 'h1' || protocol === 'http1' || protocol === 'http1.1') {
     await checkHttp1()
