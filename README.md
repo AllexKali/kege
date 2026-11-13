@@ -1,10 +1,24 @@
 # KEGE Platform API
 
-Backend-платформа для проведения тренировочных вариантов ЕГЭ по информатике (КЕГЭ).
+Backend-платформа для проведения тренировочных вариантов ЕГЭ по информатике (КЕГЭ),
+а также по истории и обществознанию.
 Импортирует варианты с [kompege.ru](https://kompege.ru), позволяет учителям назначать
 их группам, а ученикам — проходить и получать автоматическую проверку.
 
 Стек: **FastAPI · SQLAlchemy 2 (async) · PostgreSQL · Alembic · JWT**.
+
+---
+
+## Документация
+
+| Документ | Для кого | Что внутри |
+|----------|----------|------------|
+| [`docs/documentation-index.md`](docs/documentation-index.md) | Все | Индекс документации, дорожная карта, быстрый поиск по вопросам |
+| [`docs/business-domain.md`](docs/business-domain.md) | BA, SA, тестировщик | Акторы, сущности, процессы, бизнес-правила `BR-*`, состояния, права, кабинет репетитора как следующий этап |
+| [`docs/backend-architecture.md`](docs/backend-architecture.md) | SA, разработчик, тестировщик, девопс | Структура `app/`, запуск, конфигурация, БД, права, каталог эндпоинтов, сервисы, тесты |
+| [`docs/data-model.md`](docs/data-model.md) | Все | Схема БД: таблицы, поля, FK, индексы, миграции |
+| [`docs/answer-types.md`](docs/answer-types.md) | BA, SA, разработчик | Типы ответов, `answer_spec`, `key`, `scoring_config` |
+| [`DEPLOY.md`](DEPLOY.md) · [`RUNBOOK.md`](RUNBOOK.md) · [`DEVOPS.md`](DEVOPS.md) | Девопс | CI/CD, продакшн, операции, производительность |
 
 ---
 
