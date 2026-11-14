@@ -111,6 +111,7 @@ export interface CalendarItem {
   event_id: number | null
   kind: 'lesson' | 'assignment'
   title: string
+  event_type: string
   start_time: string
   end_time: string | null
   occurrence_start: string | null
@@ -140,6 +141,7 @@ export interface CalendarItem {
 
 export interface CalendarEventCreate {
   title: string
+  event_type?: string
   starts_at: string
   ends_at?: string | null
   group_id?: number | null
@@ -153,7 +155,7 @@ export interface CalendarEventCreate {
   recurrence_count?: number | null
 }
 
-export type CalendarOccurrenceUpdate = Required<Pick<CalendarEventCreate, 'title' | 'starts_at'>>
+export type CalendarOccurrenceUpdate = Required<Pick<CalendarEventCreate, 'title' | 'event_type' | 'starts_at'>>
   & Pick<CalendarEventCreate, 'ends_at' | 'meeting_url' | 'comment' | 'color'>
 
 export type CalendarEventUpdate = Partial<Omit<CalendarEventCreate, 'group_id' | 'student_id'>>

@@ -32,6 +32,7 @@ _COLORS = {"blue", "violet", "green", "orange", "rose", "teal"}
 
 class CalendarEventCreate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
+    event_type: str = Field("Занятие", min_length=1, max_length=50)
     starts_at: datetime
     ends_at: Optional[datetime] = None
     group_id: Optional[int] = None
@@ -65,6 +66,7 @@ class CalendarEventCreate(BaseModel):
 
 class CalendarEventUpdate(BaseModel):
     title: Optional[str] = Field(None, min_length=1, max_length=200)
+    event_type: Optional[str] = Field(None, min_length=1, max_length=50)
     starts_at: Optional[datetime] = None
     ends_at: Optional[datetime] = None
     meeting_url: Optional[str] = Field(None, max_length=1000)
@@ -78,11 +80,17 @@ class CalendarEventUpdate(BaseModel):
 
 class CalendarOccurrenceUpdate(BaseModel):
     title: str = Field(..., min_length=1, max_length=200)
+    event_type: str = Field("Занятие", min_length=1, max_length=50)
     starts_at: datetime
     ends_at: Optional[datetime] = None
     meeting_url: Optional[str] = Field(None, max_length=1000)
     comment: Optional[str] = Field(None, max_length=50000)
     color: str = "blue"
+
+
+def _clean_event_type(value: str | None) -> str:
+    """Нормализует тип события: пустое значение заменяется на «Занятие»."""
+    return (value or "").strip() or "Занятие"
 
 
 def _validate_recurrence(interval, unit, until, count):
@@ -224,6 +232,11 @@ def _event_json(
     return {
         "id": f"lesson-{event.id}-{series_occurrence_start.isoformat()}", "event_id": event.id, "kind": "lesson",
         "title": override.title if override and override.title is not None else event.title,
+        "event_type": (
+            override.event_type
+            if override and override.event_type
+            else event.event_type
+        ),
         "start_time": occurrence_start, "end_time": occurrence_end,
         "occurrence_start": series_occurrence_start,
         "series_start_time": event.starts_at, "series_end_time": event.ends_at,
@@ -398,7 +411,9 @@ async def list_calendar(
             "group_name": assignment_group_names.get(assignment.group_id),
             "student_id": str(assignment.student_id) if assignment.student_id else None,
             "student_name": assignment_student_names.get(assignment.student_id), "meeting_url": None,
-            "comment": None, "color": "violet" if assignment.mode == "exam" else "teal",
+            "comment": None,
+            "event_type": "Проверочная" if assignment.mode == "exam" else "Тренажёр",
+            "color": "violet" if assignment.mode == "exam" else "teal",
             "recurrence_interval": None, "recurrence_unit": None,
             "recurrence_until": None, "recurrence_count": None,
             "soft_deadline": assignment.soft_deadline, "deadline": assignment.deadline,
@@ -417,7 +432,8 @@ async def create_calendar_event(
     await _validate_target(session, current_user, data.group_id, data.student_id)
     event = CalendarEvent(
         created_by=current_user.id, group_id=data.group_id, student_id=data.student_id,
-        title=data.title, starts_at=data.starts_at, ends_at=data.ends_at,
+        title=data.title, event_type=_clean_event_type(data.event_type),
+        starts_at=data.starts_at, ends_at=data.ends_at,
         meeting_url=data.meeting_url, comment=data.comment, color=data.color,
         recurrence_interval=data.recurrence_interval, recurrence_unit=data.recurrence_unit,
         recurrence_until=data.recurrence_until, recurrence_count=data.recurrence_count,
@@ -447,13 +463,15 @@ async def update_calendar_event(
     fields = data.model_fields_set
     if scope == "occurrence" and event.recurrence_unit is not None:
         if occurrence_start is None:
-            raise HTTPException(status_code=422, detail="Не указана дата исходного занятия")
+            raise HTTPException(status_code=422, detail="Не указана дата исходного события")
         if _occurrence_index(event, occurrence_start) is None:
-            raise HTTPException(status_code=404, detail="Занятие не входит в эту последовательность")
+            raise HTTPException(status_code=404, detail="Событие не входит в эту последовательность")
         if fields.intersection({"recurrence_interval", "recurrence_unit", "recurrence_until", "recurrence_count"}):
             raise HTTPException(status_code=422, detail="Периодичность меняется для всей последовательности")
         if "title" not in fields or "starts_at" not in fields or data.title is None or data.starts_at is None:
-            raise HTTPException(status_code=422, detail="Для изменения занятия нужны название и время начала")
+            raise HTTPException(status_code=422, detail="Для изменения события нужны название и время начала")
+        if "event_type" in fields and data.event_type is None:
+            raise HTTPException(status_code=422, detail="Тип события не может быть пустым")
         if data.ends_at and data.ends_at <= data.starts_at:
             raise HTTPException(status_code=400, detail="Окончание должно быть позже начала")
         if data.color not in _COLORS:
@@ -469,6 +487,8 @@ async def update_calendar_event(
             session.add(override)
         override.is_cancelled = False
         override.title = data.title
+        if "event_type" in fields:
+            override.event_type = _clean_event_type(data.event_type)
         override.starts_at = data.starts_at
         override.ends_at = data.ends_at
         override.meeting_url = data.meeting_url
@@ -484,18 +504,26 @@ async def update_calendar_event(
             data.starts_at, data.ends_at, occurrence_start, override,
         )
 
-    if ("title" in fields and data.title is None) or ("starts_at" in fields and data.starts_at is None):
-        raise HTTPException(status_code=422, detail="Название и время начала обязательны")
+    if (
+        ("title" in fields and data.title is None)
+        or ("starts_at" in fields and data.starts_at is None)
+        or ("event_type" in fields and data.event_type is None)
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="Название, тип события и время начала обязательны",
+        )
     previous_schedule = (
         event.starts_at, event.recurrence_interval, event.recurrence_unit,
         event.recurrence_until, event.recurrence_count,
     )
     for field in (
-        "title", "starts_at", "ends_at", "meeting_url", "comment", "color",
+        "title", "event_type", "starts_at", "ends_at", "meeting_url", "comment", "color",
         "recurrence_interval", "recurrence_unit", "recurrence_until", "recurrence_count",
     ):
         if field in fields:
             setattr(event, field, getattr(data, field))
+    event.event_type = _clean_event_type(event.event_type)
     try:
         _validate_recurrence(
             event.recurrence_interval, event.recurrence_unit,
@@ -541,9 +569,9 @@ async def delete_calendar_event(
         raise HTTPException(status_code=403, detail="Нет доступа к событию")
     if scope == "occurrence" and event.recurrence_unit is not None:
         if occurrence_start is None:
-            raise HTTPException(status_code=422, detail="Не указана дата исходного занятия")
+            raise HTTPException(status_code=422, detail="Не указана дата исходного события")
         if _occurrence_index(event, occurrence_start) is None:
-            raise HTTPException(status_code=404, detail="Занятие не входит в эту последовательность")
+            raise HTTPException(status_code=404, detail="Событие не входит в эту последовательность")
         override = await session.scalar(select(CalendarEventOverride).where(
             CalendarEventOverride.event_id == event.id,
             CalendarEventOverride.occurrence_start == occurrence_start,

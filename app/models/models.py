@@ -648,6 +648,10 @@ class CalendarEvent(Base):
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
     )
     title: Mapped[str] = mapped_column(String(200), nullable=False)
+    # Тип события: занятие, проверочная, ДЗ, тренажёр, «Другое» или свой тип.
+    event_type: Mapped[str] = mapped_column(
+        String(50), default="Занятие", server_default="Занятие", nullable=False
+    )
     starts_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, index=True)
     ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
@@ -675,6 +679,7 @@ class CalendarEventOverride(Base):
     occurrence_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     is_cancelled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
     title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    event_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     starts_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     ends_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)

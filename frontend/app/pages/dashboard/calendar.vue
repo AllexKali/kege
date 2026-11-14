@@ -36,6 +36,9 @@ const groupId = ref<number | undefined>()
 const studentId = ref<string | undefined>()
 const meetingUrl = ref('')
 const comment = ref('')
+const eventType = ref('Занятие')
+const customEventTypes = ref<string[]>([])
+const selectedTypes = ref<string[]>([])
 const color = ref<CalendarColor>('blue')
 const repeatEnabled = ref(false)
 const recurrenceInterval = ref(1)
@@ -56,6 +59,27 @@ const colorOptions: { label: string, value: CalendarColor, swatch: string }[] = 
   { label: 'Розовый', value: 'rose', swatch: 'bg-rose-500' },
   { label: 'Бирюзовый', value: 'teal', swatch: 'bg-teal-500' }
 ]
+const defaultEventTypes: { label: string, value: string, color: CalendarColor }[] = [
+  { label: 'Занятие', value: 'Занятие', color: 'blue' },
+  { label: 'Проверочная', value: 'Проверочная', color: 'violet' },
+  { label: 'Домашнее задание', value: 'Домашнее задание', color: 'orange' },
+  { label: 'Тренажёр', value: 'Тренажёр', color: 'teal' },
+  { label: 'Другое', value: 'Другое', color: 'rose' }
+]
+const eventTypeOptions = computed(() => {
+  const values = new Set([
+    ...defaultEventTypes.map(item => item.value),
+    ...customEventTypes.value
+  ])
+  for (const item of items.value) {
+    values.add(item.event_type)
+  }
+  return [...values].map(value => ({ label: value, value }))
+})
+const filteredItems = computed(() => selectedTypes.value.length
+  ? items.value.filter(item => selectedTypes.value.includes(item.event_type))
+  : items.value
+)
 const recurrenceUnitOptions = [
   { label: 'дней', value: 'day' as const },
   { label: 'недель', value: 'week' as const },
@@ -80,12 +104,12 @@ const calendarDays = computed(() => {
   return Array.from({ length: 42 }, (_, index) => new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + index))
 })
 
-const selectedItems = computed(() => items.value.filter(item => itemMatchesDay(item, selectedDay.value)))
+const selectedItems = computed(() => filteredItems.value.filter(item => itemMatchesDay(item, selectedDay.value)))
 const selectedLabel = computed(() => selectedDay.value.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' }))
 const todayKey = localDateKey(new Date())
 
 function itemsForDay(day: Date) {
-  return items.value.filter(item => itemMatchesDay(item, day))
+  return filteredItems.value.filter(item => itemMatchesDay(item, day))
 }
 
 function dayClass(day: Date): string {
@@ -103,6 +127,32 @@ function colorClass(value: CalendarColor): string {
     blue: 'bg-sky-500', violet: 'bg-violet-500', green: 'bg-emerald-500',
     orange: 'bg-orange-500', rose: 'bg-rose-500', teal: 'bg-teal-500'
   })[value]
+}
+
+function defaultColorForType(value: string): CalendarColor {
+  return defaultEventTypes.find(item => item.value === value)?.color ?? 'rose'
+}
+
+function onEventTypeChange(value?: string) {
+  if (value) color.value = defaultColorForType(value)
+}
+
+function createEventType(value: string | { label?: string, value?: string }) {
+  const type = (typeof value === 'string' ? value : value.value ?? value.label ?? '').trim()
+  if (!type) return
+  if (!customEventTypes.value.includes(type)) {
+    customEventTypes.value.push(type)
+  }
+  eventType.value = type
+  color.value = defaultColorForType(type)
+}
+
+function eventTypeBadgeColor(value: string): 'primary' | 'warning' | 'success' | 'info' | 'neutral' {
+  if (value === 'Занятие') return 'primary'
+  if (value === 'Проверочная') return 'warning'
+  if (value === 'Тренажёр') return 'success'
+  if (value === 'Домашнее задание') return 'info'
+  return 'neutral'
 }
 
 function formatTime(value?: string | null): string {
@@ -169,6 +219,7 @@ function startNewEvent() {
   studentId.value = undefined
   meetingUrl.value = ''
   comment.value = ''
+  eventType.value = 'Занятие'
   color.value = 'blue'
   repeatEnabled.value = false
   recurrenceInterval.value = 1
@@ -213,6 +264,7 @@ function openEventForm(item: CalendarItem, scope: CalendarEventScope) {
   studentId.value = item.student_id ?? undefined
   meetingUrl.value = (isOccurrence ? item.meeting_url : item.series_meeting_url ?? item.meeting_url) ?? ''
   comment.value = plainTextToHtml((isOccurrence ? item.comment : item.series_comment ?? item.comment) ?? '')
+  eventType.value = item.event_type
   color.value = isOccurrence ? item.color : item.series_color ?? item.color
   repeatEnabled.value = item.recurrence_interval != null
   recurrenceInterval.value = item.recurrence_interval ?? 1
@@ -227,6 +279,10 @@ async function saveEvent() {
   formError.value = ''
   if (!eventTitle.value.trim() || !eventStart.value) {
     formError.value = 'Укажите название и время начала'
+    return
+  }
+  if (!eventType.value.trim()) {
+    formError.value = 'Укажите тип события'
     return
   }
   if (targetKind.value === 'group' && groupId.value == null) {
@@ -254,13 +310,16 @@ async function saveEvent() {
     && recurrenceEndMode.value === 'until'
     && recurrenceUntil.value < eventStart.value.slice(0, 10)
   ) {
-    formError.value = 'Дата окончания повторений не может быть раньше первого занятия'
+    formError.value = 'Дата окончания повторений не может быть раньше первого события'
     return
   }
   const commentHtml = comment.value.trim()
   const hasComment = richTextToText(commentHtml).trim().length > 0
   const body: CalendarEventCreate = {
-    title: eventTitle.value.trim(), starts_at: start!, ends_at: end,
+    title: eventTitle.value.trim(),
+    event_type: eventType.value.trim(),
+    starts_at: start!,
+    ends_at: end,
     group_id: targetKind.value === 'group' ? groupId.value : null,
     student_id: targetKind.value === 'student' ? studentId.value : null,
     meeting_url: meetingUrl.value.trim() || null,
@@ -281,10 +340,10 @@ async function saveEvent() {
       await calendarApi.create(body)
     }
     formOpen.value = false
-    toast.add({ title: editing.value ? 'Занятие обновлено' : 'Занятие добавлено в календарь', color: 'success' })
+    toast.add({ title: editing.value ? 'Событие обновлено' : 'Событие добавлено в календарь', color: 'success' })
     await loadCalendar()
   } catch (error) {
-    formError.value = apiErrorMessage(error, 'Не удалось сохранить занятие')
+    formError.value = apiErrorMessage(error, 'Не удалось сохранить событие')
   } finally {
     saving.value = false
   }
@@ -297,12 +356,12 @@ async function deleteCalendarEvent(item: CalendarItem, scope: CalendarEventScope
     await calendarApi.remove(item.event_id, scope, item.occurrence_start)
     if (editing.value?.event_id === item.event_id) formOpen.value = false
     toast.add({
-      title: scope === 'series' && item.recurrence_unit ? 'Последовательность удалена' : 'Занятие удалено',
+      title: scope === 'series' && item.recurrence_unit ? 'Последовательность удалена' : 'Событие удалено',
       color: 'success'
     })
     await loadCalendar()
   } catch (error) {
-    formError.value = apiErrorMessage(error, 'Не удалось удалить занятие')
+    formError.value = apiErrorMessage(error, 'Не удалось удалить событие')
   } finally {
     deleting.value = false
   }
@@ -358,9 +417,18 @@ onMounted(async () => {
           aria-label="Следующий месяц"
           @click="changeMonth(1)"
         />
+        <USelectMenu
+          v-model="selectedTypes"
+          :items="eventTypeOptions"
+          value-key="value"
+          multiple
+          placeholder="Все типы"
+          icon="i-lucide-filter"
+          class="w-44"
+        />
         <UButton
           v-if="isTeacher"
-          label="Добавить занятие"
+          label="Добавить событие"
           icon="i-lucide-plus"
           color="primary"
           @click="startNewEvent"
@@ -454,7 +522,7 @@ onMounted(async () => {
           </p>
           <UButton
             v-if="isTeacher"
-            label="Запланировать занятие"
+            label="Запланировать событие"
             variant="link"
             class="mt-1"
             @click="startNewEvent"
@@ -477,8 +545,8 @@ onMounted(async () => {
                     {{ item.title }}
                   </h3>
                   <UBadge
-                    :label="item.kind === 'lesson' ? 'Занятие' : 'Задание'"
-                    :color="item.kind === 'lesson' ? 'primary' : 'neutral'"
+                    :label="item.event_type"
+                    :color="eventTypeBadgeColor(item.event_type)"
                     variant="subtle"
                     size="xs"
                   />
@@ -605,10 +673,15 @@ onMounted(async () => {
           </article>
         </div>
         <template #footer>
-          <div class="flex flex-wrap gap-x-4 gap-y-2 text-xs text-muted">
-            <span class="inline-flex items-center gap-1.5"><i class="size-2 rounded-full bg-sky-500" />Занятия</span>
-            <span class="inline-flex items-center gap-1.5"><i class="size-2 rounded-full bg-violet-500" />Проверочные</span>
-            <span class="inline-flex items-center gap-1.5"><i class="size-2 rounded-full bg-teal-500" />Тренажёры</span>
+          <div class="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted">
+            <span
+              v-for="option in defaultEventTypes"
+              :key="option.value"
+              class="inline-flex items-center gap-1.5"
+            >
+              <i :class="['size-2 rounded-full', colorClass(option.color)]" />{{ option.label }}
+            </span>
+            <span class="ml-auto">{{ filteredItems.length }} из {{ items.length }}</span>
           </div>
         </template>
       </UCard>
@@ -616,8 +689,8 @@ onMounted(async () => {
 
     <UModal
       v-model:open="formOpen"
-      :title="editing ? 'Изменить занятие' : 'Новое занятие'"
-      description="Запланируйте урок для ученика или группы."
+      :title="editing ? 'Изменить событие' : 'Новое событие'"
+      description="Запланируйте занятие, проверочную, ДЗ, тренажёр или своё событие."
       :ui="{ content: 'sm:max-w-xl' }"
     >
       <template #body>
@@ -634,8 +707,24 @@ onMounted(async () => {
           >
             <UInput
               v-model="eventTitle"
-              placeholder="Например, разбор домашнего задания"
+              placeholder="Например, консультация или разбор домашнего задания"
               class="w-full"
+            />
+          </UFormField>
+          <UFormField
+            label="Тип события"
+            required
+          >
+            <USelectMenu
+              v-model="eventType"
+              :items="eventTypeOptions"
+              value-key="value"
+              create-item
+              placeholder="Выберите или создайте тип"
+              icon="i-lucide-tag"
+              class="w-full"
+              @create="createEventType"
+              @update:model-value="onEventTypeChange"
             />
           </UFormField>
           <div class="grid gap-3 sm:grid-cols-2">
@@ -660,7 +749,7 @@ onMounted(async () => {
           <UCheckbox
             v-if="!editing || editingScope === 'series'"
             v-model="repeatEnabled"
-            label="Повторять занятие"
+            label="Повторять событие"
           />
           <div
             v-if="repeatEnabled && (!editing || editingScope === 'series')"
@@ -693,7 +782,7 @@ onMounted(async () => {
                 @click="recurrenceEndMode = 'until'"
               />
               <UButton
-                label="По числу занятий"
+                label="По числу событий"
                 :color="recurrenceEndMode === 'count' ? 'primary' : 'neutral'"
                 :variant="recurrenceEndMode === 'count' ? 'solid' : 'outline'"
                 @click="recurrenceEndMode = 'count'"
@@ -712,7 +801,7 @@ onMounted(async () => {
             </UFormField>
             <UFormField
               v-else
-              label="Всего занятий, включая первое"
+              label="Всего событий, включая первое"
               required
             >
               <UInput
@@ -792,8 +881,8 @@ onMounted(async () => {
             <RichTextEditor
               v-model="comment"
               :max-length="5000"
-              placeholder="Что подготовить к занятию"
-              aria-label="Комментарий к занятию"
+              placeholder="Что подготовить к событию"
+              aria-label="Комментарий к событию"
             />
           </UFormField>
           <UFormField label="Цвет в календаре">
@@ -817,7 +906,7 @@ onMounted(async () => {
         <div class="flex w-full items-center justify-between">
           <UButton
             v-if="editing"
-            :label="editingScope === 'occurrence' || !editing.recurrence_unit ? 'Удалить занятие' : 'Удалить серию'"
+            :label="editingScope === 'occurrence' || !editing.recurrence_unit ? 'Удалить событие' : 'Удалить серию'"
             icon="i-lucide-trash-2"
             color="error"
             variant="ghost"
@@ -847,7 +936,7 @@ onMounted(async () => {
     <UModal
       v-model:open="scopeDialogOpen"
       :title="scopeAction === 'edit' ? 'Что изменить?' : 'Что удалить?'"
-      description="Выберите, применить действие к одному занятию или ко всей последовательности."
+      description="Выберите, применить действие к одному событию или ко всей последовательности."
       :ui="{ content: 'sm:max-w-md' }"
     >
       <template #body>
@@ -856,7 +945,7 @@ onMounted(async () => {
         </p>
         <div class="mt-4 grid gap-2">
           <UButton
-            :label="scopeAction === 'edit' ? 'Только это занятие' : 'Удалить только это занятие'"
+            :label="scopeAction === 'edit' ? 'Только это событие' : 'Удалить только это событие'"
             color="primary"
             variant="outline"
             @click="chooseEventScope('occurrence')"
