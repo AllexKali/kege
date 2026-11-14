@@ -250,7 +250,7 @@ async function checkTlsResume() {
     // Во время ожидания не трогаем соединение: тикет уже сохранён.
     return 204
   }, 'TLS resume')
-  console.log(`[${stamp()}] ждём ${idleSeconds} с, затем подключаемся с сохранённым тикетом...`)
+  console.log(`[${stamp()}] подключаемся с сохранённым тикетом...`)
 
   const second = await run(first.session)
   console.log(`[${stamp()}] второй handshake: HTTP ${second.status}, reused=${second.reused}`)

@@ -3,16 +3,18 @@
 # Examples:
 #   powershell -ExecutionPolicy Bypass -File .\scripts\diagnose-idle.ps1
 #   powershell -ExecutionPolicy Bypass -File .\scripts\diagnose-idle.ps1 -Mode h1
+#   powershell -ExecutionPolicy Bypass -File .\scripts\diagnose-idle.ps1 -Mode tls-resume
 #   powershell -ExecutionPolicy Bypass -File .\scripts\diagnose-idle.ps1 -Mode all
 #
 # Mode:
-#   h2        - one HTTP/2 connection, idle 330 s (default)
-#   h1        - one HTTP/1.1 connection, idle 330 s
-#   heartbeat - HTTP/2 + a request every 60 s (checks NAT/firewall mapping)
-#   all       - all three sequentially (about 16.5 minutes)
+#   h2         - one HTTP/2 connection, idle 330 s (default)
+#   h1         - one HTTP/1.1 connection, idle 330 s
+#   heartbeat  - HTTP/2 + a request every 60 s (checks NAT/firewall mapping)
+#   tls-resume - TLS session resumption after idle (the path browsers use)
+#   all        - h2 + h1 + heartbeat sequentially (about 16.5 minutes)
 
 param(
-  [ValidateSet('h2', 'h1', 'heartbeat', 'all')]
+  [ValidateSet('h2', 'h1', 'heartbeat', 'tls-resume', 'all')]
   [string]$Mode = 'h2',
 
   [int]$Idle = 330,
@@ -158,6 +160,7 @@ $tests = switch ($Mode) {
   'h2' { @(@{ Protocol = 'h2'; Heartbeat = 0; Label = 'HTTP/2, no heartbeat' }) }
   'h1' { @(@{ Protocol = 'h1'; Heartbeat = 0; Label = 'HTTP/1.1, no heartbeat' }) }
   'heartbeat' { @(@{ Protocol = 'h2'; Heartbeat = 60; Label = 'HTTP/2, heartbeat every 60 s' }) }
+  'tls-resume' { @(@{ Protocol = 'tls-resume'; Heartbeat = 0; Label = 'TLS session resumption' }) }
   'all' {
     @(
       @{ Protocol = 'h2'; Heartbeat = 0; Label = 'HTTP/2, no heartbeat' },
@@ -170,17 +173,29 @@ $tests = switch ($Mode) {
 $failed = $false
 foreach ($test in $tests) {
   Write-Log "--- $($test.Label) ---"
-  $args = @(
+  $nodeArgs = @(
     $nodeScript,
     '--url', $Url,
     '--idle', "$Idle",
     '--protocol', $test.Protocol
   )
   if ($test.Heartbeat -gt 0) {
-    $args += @('--heartbeat', "$($test.Heartbeat)")
+    $nodeArgs += @('--heartbeat', "$($test.Heartbeat)")
   }
 
-  & node @args 2>&1 | ForEach-Object { Write-Log $_ }
+  # Native stderr must not abort the script: the failing case is exactly the
+  # one we need in the log. Temporarily relax ErrorActionPreference, capture
+  # both streams as text, then restore it.
+  $previousErrorActionPreference = $ErrorActionPreference
+  $ErrorActionPreference = 'Continue'
+  try {
+    $nodeOutput = & node @nodeArgs 2>&1 | Out-String
+  } finally {
+    $ErrorActionPreference = $previousErrorActionPreference
+  }
+  if ($nodeOutput.Trim()) {
+    Write-Log $nodeOutput.TrimEnd()
+  }
   if ($LASTEXITCODE -ne 0) {
     $failed = $true
     Write-Log "RESULT: FAILED (exit code $LASTEXITCODE)"
