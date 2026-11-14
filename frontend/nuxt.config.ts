@@ -82,5 +82,15 @@ export default defineNuxtConfig({
         braceStyle: '1tbs'
       }
     }
+  },
+
+  // Иконки берём из локального пакета @iconify-json/lucide, а не с api.iconify.design.
+  // Иначе при недоступном внешнем API весь интерфейс остаётся без иконок.
+  icon: {
+    provider: 'none',
+    clientBundle: {
+      scan: true,
+      sizeLimitKb: 512
+    }
   }
 })
