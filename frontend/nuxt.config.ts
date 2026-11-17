@@ -89,7 +89,12 @@ export default defineNuxtConfig({
   icon: {
     provider: 'none',
     clientBundle: {
-      scan: true,
+      // По умолчанию сканер не смотрит в .ts-файлы. Из-за этого иконки,
+      // заданные только в composable/константах (меню сайдбара, таблицы),
+      // не попадали в клиентский бандл. Добавляем ts/js в обход.
+      scan: {
+        globInclude: ['**/*.{vue,jsx,tsx,js,ts,md,mdc,mdx,yml,yaml}']
+      },
       sizeLimitKb: 512
     }
   }
