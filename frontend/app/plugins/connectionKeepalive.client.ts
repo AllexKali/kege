@@ -1,17 +1,21 @@
 import {
   KEEPALIVE_PATH,
-  KEEPALIVE_TIMEOUT_MS,
   nextKeepaliveDelay,
   shouldSendKeepalive
 } from '~/utils/connectionKeepalive'
 
 /**
- * Пока страница открыта, раз в 2–3 минуты шлём лёгкий GET на /nginx-health.
+ * Пока страница открыта, раз в ~2 минуты шлём лёгкий GET на /nginx-health.
  *
  * Это не «лечит» NAT/фильтр, который рвёт простаивающие соединения, но не
  * даёт ему забыть mapping. В отличие от TCP keepalive, здесь идёт обычный
  * HTTP-запрос, поэтому его замечают и те middlebox'ы, которые считают
  * только прикладной трафик.
+ *
+ * Сигнал отправляется и из скрытой/свёрнутой вкладки: ученики часто
+ * сворачивают браузер, чтобы работать в Python/Excel, и соединение не должно
+ * умирать на это время. При возврате на вкладку сигнал отправляется сразу,
+ * если с прошлого прошло больше интервала.
  *
  * В dev-режиме Nuxt сам отдаёт /nginx-health как 404, поэтому плагин выключен:
  * проверять его нужно на собранном фронтенде за nginx.
@@ -22,43 +26,54 @@ export default defineNuxtPlugin(() => {
   }
 
   let lastSentAt: number | null = null
+  let inFlight = false
 
   async function ping(): Promise<void> {
+    // Если предыдущий сигнал ещё не завершился (например, сеть «зависла»),
+    // не плодим параллельные запросы. Следующий тик попробует снова.
+    if (inFlight) {
+      return
+    }
+    inFlight = true
     lastSentAt = Date.now()
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), KEEPALIVE_TIMEOUT_MS)
 
     try {
+      // Намеренно без AbortController: при обрыве Firefox показывает
+      // NS_BINDING_ABORTED именно на принудительно отменённый запрос.
+      // Для health-check это только пугает в DevTools и ничего не лечит.
       await fetch(KEEPALIVE_PATH, {
         method: 'GET',
         cache: 'no-store',
         credentials: 'omit',
-        headers: { 'X-Keepalive': '1' },
-        signal: controller.signal
+        headers: { 'X-Keepalive': '1' }
       })
     } catch {
       // Сигнал может не дойти, если сеть уже оборвалась. Это не ошибка
       // пользователя: обычные запросы и их retry покажут проблему сами.
     } finally {
-      clearTimeout(timeout)
+      inFlight = false
+    }
+  }
+
+  function pingIfStale(): void {
+    if (shouldSendKeepalive(Date.now(), lastSentAt)) {
+      void ping()
     }
   }
 
   function scheduleNext(): void {
     setTimeout(() => {
-      if (shouldSendKeepalive(document.visibilityState, Date.now(), lastSentAt)) {
-        void ping()
-      }
+      pingIfStale()
       scheduleNext()
     }, nextKeepaliveDelay())
   }
 
-  function onVisibilityChange(): void {
-    if (shouldSendKeepalive(document.visibilityState, Date.now(), lastSentAt)) {
-      void ping()
-    }
-  }
+  // Возврат на вкладку/окно, восстановление после bfcache или сети — хороший
+  // момент, чтобы сразу обновить соединение, не дожидаясь очередного тика.
+  document.addEventListener('visibilitychange', pingIfStale)
+  window.addEventListener('focus', pingIfStale)
+  window.addEventListener('pageshow', pingIfStale)
+  window.addEventListener('online', pingIfStale)
 
-  document.addEventListener('visibilitychange', onVisibilityChange)
   scheduleNext()
 })

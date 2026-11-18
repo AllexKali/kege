@@ -2,7 +2,8 @@
  * Политика повторов HTTP-запросов на клиенте.
  *
  * Зачем: соединение браузер↔nginx может оборваться на транспортном уровне
- * (`NS_ERROR_NET_RESET`, сброс NAT, кратковременный перезапуск контейнера).
+ * (`NS_ERROR_NET_RESET`, `NS_BINDING_ABORTED`, сброс NAT, кратковременный
+ * перезапуск контейнера).
  * Такой обрыв не виден ни в логах приложения, ни в Grafana, но для ученика это
  * потерянный сохранённый ответ или ошибка при сдаче работы. Повтор делает сбой
  * незаметным — при условии, что запрос идемпотентен.
@@ -74,8 +75,34 @@ export function httpStatus(err: unknown): number | null {
   return Number.isFinite(status) && status > 0 ? status : null
 }
 
+/**
+ * Firefox: запрос отменён самим браузером (возврат на вкладку, сворачивание,
+ * обрыв) и отдаётся `NS_BINDING_ABORTED`. Это не осознанная отмена
+ * пользователем, поэтому такой запрос имеет смысл повторить.
+ */
+export function isBindingAborted(err: unknown): boolean {
+  const error = err as {
+    name?: unknown
+    message?: unknown
+    code?: unknown
+    cause?: { name?: unknown, message?: unknown, code?: unknown }
+  } | null | undefined
+  const parts = [
+    error?.name,
+    error?.message,
+    error?.code,
+    error?.cause?.name,
+    error?.cause?.message,
+    error?.cause?.code
+  ]
+  return parts.some(part => typeof part === 'string' && part.includes('NS_BINDING_ABORTED'))
+}
+
 /** Отмена запроса (навигация, `AbortController`) — повторять нельзя. */
 export function isAbortError(err: unknown): boolean {
+  if (isBindingAborted(err)) {
+    return false
+  }
   const error = err as {
     name?: unknown
     code?: unknown
@@ -92,6 +119,9 @@ export function isAbortError(err: unknown): boolean {
  * соединение не установлено или оборвано.
  */
 export function isRetryableError(err: unknown): boolean {
+  if (isBindingAborted(err)) {
+    return true
+  }
   if (isAbortError(err)) {
     return false
   }

@@ -4,8 +4,12 @@
  * Зачем: между браузером и nginx может стоять NAT/фильтр с idle-таймаутом
  * около 5 минут. TCP keepalive от nginx не всегда обновляет такой таймер,
  * а браузер после простоя пытается отправить запрос в уже мёртвый сокет и
- * получает ERR_CONNECTION_RESET. Дешёвый GET раз в 2–3 минуты держит
- * соединение (и NAT mapping) живым.
+ * получает ERR_CONNECTION_RESET / NS_BINDING_ABORTED. Дешёвый GET раз в
+ * 2 минуты держит соединение (и NAT mapping) живым.
+ *
+ * Важно: сигнал шлётся и из свёрнутой/скрытой вкладки. Ученики часто
+ * сворачивают браузер, чтобы решать задачи в Python или Excel, и именно
+ * в это время соединение простаивает дольше всего.
  *
  * Логика вынесена из плагина, чтобы её можно было покрыть unit-тестами.
  */
@@ -13,14 +17,11 @@
 /** Endpoint nginx, который отвечает быстро и не трогает приложение. */
 export const KEEPALIVE_PATH = '/nginx-health'
 
-/** Базовая периодичность: 2,5 минуты — меньше типичного idle-таймаута в 5 минут. */
-export const KEEPALIVE_INTERVAL_MS = 150_000
+/** Базовая периодичность: 2 минуты — с запасом до типичного idle-таймаута в 5 минут. */
+export const KEEPALIVE_INTERVAL_MS = 120_000
 
 /** Разброс, чтобы 30 учеников не слали сигнал одновременно. */
-export const KEEPALIVE_JITTER_MS = 30_000
-
-/** Если ответа нет, не ждём дольше 10 секунд. */
-export const KEEPALIVE_TIMEOUT_MS = 10_000
+export const KEEPALIVE_JITTER_MS = 20_000
 
 /**
  * Следующая задержка с джиттером. Диапазон: [interval - jitter, interval + jitter].
@@ -36,16 +37,14 @@ export function nextKeepaliveDelay(
 }
 
 /**
- * Сигнал нужен только для видимой вкладки. При возврате на вкладку шлём его
- * внеочередно, если с прошлого прошло больше интервала.
+ * Пора ли отправить очередной сигнал. Видимость вкладки намеренно не
+ * учитывается: скрытая/свёрнутая вкладка тоже должна поддерживать соединение.
  */
 export function shouldSendKeepalive(
-  visibility: DocumentVisibilityState,
   now: number,
   lastSentAt: number | null,
   intervalMs: number = KEEPALIVE_INTERVAL_MS
 ): boolean {
-  if (visibility !== 'visible') return false
   if (lastSentAt === null) return true
   return now - lastSentAt >= intervalMs
 }

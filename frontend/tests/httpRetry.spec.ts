@@ -77,6 +77,14 @@ describe('isRetryableError', () => {
     expect(isAbortError({ cause: { name: 'AbortError' } })).toBe(true)
     expect(isAbortError({ code: 'ABORT_ERR' })).toBe(true)
   })
+
+  it('повторяет NS_BINDING_ABORTED: Firefox отменяет запрос сам, а не пользователь', () => {
+    expect(isAbortError({ message: 'NS_BINDING_ABORTED' })).toBe(false)
+    expect(isRetryableError({ message: 'NS_BINDING_ABORTED' })).toBe(true)
+    expect(isRetryableError({ cause: { message: 'NS_BINDING_ABORTED' } })).toBe(true)
+    // Даже если Firefox завернул ошибку в AbortError, это всё равно сетевой сбой.
+    expect(isRetryableError({ name: 'AbortError', message: 'NS_BINDING_ABORTED' })).toBe(true)
+  })
 })
 
 describe('parseRetryAfterMs', () => {
