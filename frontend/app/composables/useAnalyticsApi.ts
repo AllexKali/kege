@@ -6,6 +6,8 @@ import type {
   StudentAnalytics,
   StudentCriteriaAnalytics,
   StudentTasksAnalytics,
+  TaskMasteryParams,
+  TaskMasteryResponse,
   VariantAnalytics
 } from '~/types/api'
 
@@ -72,8 +74,44 @@ export function useAnalyticsApi() {
     studentTasks: (studentId: string, subject?: string) =>
       request<StudentTasksAnalytics>(`/api/v1/analytics/students/${studentId}/tasks`, {
         query: subject ? { subject } : undefined
+      }),
+
+    /**
+     * Успешность по номерам заданий предмета: предмет, группа или ученик.
+     * Учитываются все сохранённые ответы, включая черновики и тренажёр.
+     */
+    taskMastery: (params: TaskMasteryParams) =>
+      request<TaskMasteryResponse>('/api/v1/analytics/task-mastery', {
+        query: taskMasteryQuery(params)
       })
   }
+}
+
+/** Сериализация фильтров отчёта по номерам (пустые значения не отправляем). */
+function taskMasteryQuery(params: TaskMasteryParams) {
+  const query: Record<string, string | number | boolean> = {
+    subject: params.subject,
+    scope: params.scope
+  }
+  if (params.groupId != null) {
+    query.group_id = params.groupId
+  }
+  if (params.studentId) {
+    query.student_id = params.studentId
+  }
+  if (params.dateFrom) {
+    query.date_from = params.dateFrom
+  }
+  if (params.dateTo) {
+    query.date_to = params.dateTo
+  }
+  if (params.modes?.length) {
+    query.modes = params.modes.join(',')
+  }
+  if (params.includeDrafts != null) {
+    query.include_drafts = params.includeDrafts
+  }
+  return query
 }
 
 /** Фильтры сводки по ученикам. */

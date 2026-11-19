@@ -1222,3 +1222,72 @@ export const defaultPasswordPolicy: PasswordPolicy = {
   uppercase: true,
   symbols: false
 }
+
+/** Уровень доверия к оценке номера (по объёму данных). */
+export type MasteryConfidence = 'low' | 'medium' | 'high'
+
+/** Строка отчёта «успешность по номерам заданий». */
+export interface TaskMasteryNumber {
+  task_number: number
+  samples: number
+  effective_samples: number
+  correct: number
+  partial: number
+  incorrect: number
+  pending: number
+  raw_success_percent: number | null
+  score_ratio_percent: number | null
+  baseline_percent: number | null
+  mastery_percent: number
+  delta_percent: number
+  confidence: MasteryConfidence
+  wilson_interval: [number | null, number | null]
+  trend_percent: number | null
+  last_activity: string | null
+  weak_students: TaskMasteryStudent[]
+}
+
+export interface TaskMasteryStudent {
+  student_id: string
+  username: string
+  samples: number
+  mastery_percent: number
+  delta_percent: number
+  confidence: MasteryConfidence
+}
+
+export interface TaskMasteryResponse {
+  subject: string
+  scope: {
+    kind: 'subject' | 'group' | 'student'
+    group_id: number | null
+    student_id: string | null
+    student_username: string | null
+  }
+  filters: {
+    date_from: string | null
+    date_to: string | null
+    modes: string[]
+    include_drafts: boolean
+    prior_strength: number
+    half_life_days: number
+  }
+  totals: {
+    students: number
+    answers: number
+    pending_answers: number
+  }
+  numbers: TaskMasteryNumber[]
+}
+
+/** Параметры запроса отчёта по номерам заданий. */
+export interface TaskMasteryParams {
+  subject: string
+  scope: 'subject' | 'group' | 'student'
+  groupId?: number
+  studentId?: string
+  dateFrom?: string
+  dateTo?: string
+  modes?: string[]
+  includeDrafts?: boolean
+}
