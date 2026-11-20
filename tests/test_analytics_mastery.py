@@ -40,6 +40,7 @@ async def _task(number: int, *, exam_number: Optional[int] = None, max_score: Op
         )
         session.add(task)
         await session.flush()
+        await session.commit()  # иначе insert откатится при выходе из async with
         return task.id
 
 
@@ -195,6 +196,7 @@ async def test_modes_and_drafts_filters(client, make_user, auth_headers, teacher
         )
         session.add(assignment)
         await session.flush()
+        await session.commit()  # иначе insert откатится при выходе из async with
         assignment_id = assignment.id
     task = await _task(4)
     await _answers(student_id, seeded_variant["test_template_id"], task, ["correct"], assignment_id=assignment_id, finished=False)
