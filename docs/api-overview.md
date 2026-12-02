@@ -360,6 +360,7 @@
 | GET | `/api/v1/analytics/variants/{test_template_id}` | teacher/admin с доступом | Аналитика по варианту |
 | GET | `/api/v1/analytics/groups/{group_id}/tasks-stats` | teacher/admin с доступом | Статистика группы по заданиям |
 | GET | `/api/v1/analytics/attempts/{attempt_id}/details` | teacher/admin с доступом | Детальный разбор попытки |
+| GET | `/api/v1/analytics/task-mastery` | teacher/admin | Успешность по номерам: mastery/delta/baseline/trend для scope `subject`/`group`/`student` |
 
 ---
 

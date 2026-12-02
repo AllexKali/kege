@@ -410,6 +410,7 @@ User.created_by_id == current_user.id → True
 | `assignments` | `/api/v1/assignments` | Assignments | Назначения | teacher/admin |
 | `attempts` | `/api/v1/attempts` | Attempts & Solving | Прохождение и разбор | Авторизованные |
 | `analytics` | `/api/v1/analytics` | Analytics | Аналитика | teacher/admin, ученик — себя |
+| `analytics_mastery` | `/api/v1/analytics` | Analytics | Успешность по номерам (mastery) | teacher/admin |
 | `tasks` | `/api/v1/tasks` | Tasks / Import | Импорт КИМ, варианты, вложения | teacher/admin |
 | `constructor` | `/api/v1/tasks` | Constructor | Сборка вариантов | teacher/admin |
 | `knowledge` | `/api/v1/knowledge` | Knowledge Base | База знаний | teacher/admin |
@@ -422,7 +423,7 @@ User.created_by_id == current_user.id → True
 | `score_scales` | `/api/v1/score-scales` | Score scales | Шкалы перевода | teacher/admin |
 | `calendar` | `/api/v1/calendar` | Calendar | Календарь | teacher/admin / участники |
 
-Три роутера (`tasks`, `constructor`, `rubrics`) используют один префикс `/api/v1/tasks` — FastAPI объединяет их по путям, конфликтов нет.
+Несколько роутеров делят префикс: `tasks`, `constructor`, `rubrics` — `/api/v1/tasks`; `analytics`, `analytics_mastery` — `/api/v1/analytics`. FastAPI объединяет их по путям, конфликтов нет.
 
 ### 9.2. Полный перечень эндпоинтов
 

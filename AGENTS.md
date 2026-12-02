@@ -8,7 +8,7 @@
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
 - **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `f0a1b2c3d4e5`.
 - **Tests (`/tests`)**: 37 pytest files (plus `conftest.py`). Frontend tests live next to components/composables.
-- **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `data-model.md`, `answer-types.md`. Read the index first.
+- **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`. Read the index first.
 
 ## Verification & Workflow Commands
 
@@ -48,7 +48,7 @@
 - `create_app(*, docs_enabled=None)` builds the app; `app = create_app()` for uvicorn.
 - Lifespan loads subject profiles from DB (`load_profiles_from_db`), prunes the kompege cache, and starts the expired-attempt monitor.
 - Expired-attempt monitor runs every 10 s, guarded by PostgreSQL advisory lock `0x4B4547455F415454` (`"KEGE_ATT"`), processes batches of 50 (max 200 per tick).
-- 18 routers are registered under `/api/v1`; `GET /health` checks the DB.
+- 19 routers are registered under `/api/v1`; shared prefixes: `tasks`/`constructor`/`rubrics` on `/api/v1/tasks`, `analytics`/`analytics_mastery` on `/api/v1/analytics`. `GET /health` checks the DB.
 
 ### Configuration (`app/core/config.py`)
 

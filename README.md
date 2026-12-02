@@ -19,6 +19,7 @@ Backend-платформа для проведения тренировочны�
 | [`docs/data-model.md`](docs/data-model.md) | Все | Схема БД: таблицы, поля, FK, индексы, миграции |
 | [`docs/api-overview.md`](docs/api-overview.md) | BA, SA, разработчик, тестировщик | Смысловая карта API по доменам |
 | [`docs/business-events.md`](docs/business-events.md) | BA, SA, разработчик, девопс | Бизнес-события, поля логов, Grafana/Loki/LogQL |
+| [`docs/analytics-mastery.md`](docs/analytics-mastery.md) | BA, SA, разработчик, тестировщик | Методика отчёта «успешность по номерам заданий» |
 | [`docs/answer-types.md`](docs/answer-types.md) | BA, SA, разработчик | Типы ответов, `answer_spec`, `key`, `scoring_config` |
 | [`DEPLOY.md`](DEPLOY.md) · [`RUNBOOK.md`](RUNBOOK.md) · [`DEVOPS.md`](DEVOPS.md) | Девопс | CI/CD, продакшн, операции, производительность |
 
