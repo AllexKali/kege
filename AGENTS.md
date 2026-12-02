@@ -8,7 +8,7 @@
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
 - **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `f0a1b2c3d4e5`.
 - **Tests (`/tests`)**: 37 pytest files (plus `conftest.py`). Frontend tests live next to components/composables.
-- **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `data-model.md`, `answer-types.md`. Read the index first.
+- **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `data-model.md`, `answer-types.md`. Read the index first.
 
 ## Verification & Workflow Commands
 

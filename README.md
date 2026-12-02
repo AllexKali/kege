@@ -17,6 +17,8 @@ Backend-платформа для проведения тренировочны�
 | [`docs/business-domain.md`](docs/business-domain.md) | BA, SA, тестировщик | Акторы, сущности, процессы, бизнес-правила `BR-*`, состояния, права, кабинет репетитора как следующий этап |
 | [`docs/backend-architecture.md`](docs/backend-architecture.md) | SA, разработчик, тестировщик, девопс | Структура `app/`, запуск, конфигурация, БД, права, каталог эндпоинтов, сервисы, тесты |
 | [`docs/data-model.md`](docs/data-model.md) | Все | Схема БД: таблицы, поля, FK, индексы, миграции |
+| [`docs/api-overview.md`](docs/api-overview.md) | BA, SA, разработчик, тестировщик | Смысловая карта API по доменам |
+| [`docs/business-events.md`](docs/business-events.md) | BA, SA, разработчик, девопс | Бизнес-события, поля логов, Grafana/Loki/LogQL |
 | [`docs/answer-types.md`](docs/answer-types.md) | BA, SA, разработчик | Типы ответов, `answer_spec`, `key`, `scoring_config` |
 | [`DEPLOY.md`](DEPLOY.md) · [`RUNBOOK.md`](RUNBOOK.md) · [`DEVOPS.md`](DEVOPS.md) | Девопс | CI/CD, продакшн, операции, производительность |
 
