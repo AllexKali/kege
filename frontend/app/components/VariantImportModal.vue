@@ -12,6 +12,7 @@ const toast = useToast()
 const kim = ref<number | null>(null)
 const title = ref('')
 const isPublic = ref(false)
+const refresh = ref(false)
 const loading = ref(false)
 const errorMessage = ref('')
 
@@ -20,6 +21,7 @@ watch(open, (value) => {
     kim.value = null
     title.value = ''
     isPublic.value = false
+    refresh.value = false
     errorMessage.value = ''
   }
 })
