@@ -47,20 +47,20 @@ async function submit() {
 
   loading.value = true
   try {
-    const res = await api.import(number, title.value.trim() || undefined, isPublic.value)
+    const wasRefresh = refresh.value
+    const res = await api.import(number, title.value.trim() || undefined, isPublic.value, refresh.value)
     if (res.already_existed) {
       toast.add({
-        title: wasRefresh ? '??????? ????????' : '???? ??????? ??? ??? ????????????',
-        description: «\u00bb — ???????: \,
+        title: wasRefresh ? 'Вариант обновлён' : 'Этот вариант уже был импортирован',
+        description: `«${res.title}» — заданий: ${res.tasks_count}`,
         color: wasRefresh ? 'success' : 'info'
       })
     } else {
       toast.add({
-        title: '??????? ????????????',
-        description: «\u00bb — ???????: \,
+        title: 'Вариант импортирован',
+        description: `«${res.title}» — заданий: ${res.tasks_count}`,
         color: 'success'
       })
-    })
     }
     emit('imported', res)
     open.value = false
