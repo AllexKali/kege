@@ -22,7 +22,7 @@ export function useDashboardNav() {
         { label: 'К проверке', icon: 'i-lucide-clipboard-check', to: '/dashboard/reviews' },
         { label: 'Ученики', icon: 'i-lucide-user-search', to: '/dashboard/students' },
         { label: 'Аналитика', icon: 'i-lucide-chart-column', to: '/dashboard/analytics' },
-        { label: 'Успешность по номерам', icon: 'i-lucide-target', to: '/dashboard/analytics/task-mastery' },
+        { label: 'Успешность по номерам', icon: 'i-lucide-target', to: '/dashboard/task-mastery' },
         { label: 'Шкала перевода', icon: 'i-lucide-scale', to: '/dashboard/score-scales' }
       )
       if (auth.isAdmin.value) {
