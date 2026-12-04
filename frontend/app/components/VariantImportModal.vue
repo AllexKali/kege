@@ -50,16 +50,17 @@ async function submit() {
     const res = await api.import(number, title.value.trim() || undefined, isPublic.value)
     if (res.already_existed) {
       toast.add({
-        title: 'Этот вариант уже импортирован',
-        description: `«${res.title}» · заданий: ${res.tasks_count}`,
-        color: 'info'
+        title: wasRefresh ? '??????? ????????' : '???? ??????? ??? ??? ????????????',
+        description: «\u00bb — ???????: \,
+        color: wasRefresh ? 'success' : 'info'
       })
     } else {
       toast.add({
-        title: 'Вариант импортирован',
-        description: `«${res.title}» · заданий: ${res.tasks_count}`,
+        title: '??????? ????????????',
+        description: «\u00bb — ???????: \,
         color: 'success'
       })
+    })
     }
     emit('imported', res)
     open.value = false
@@ -137,6 +138,13 @@ async function submit() {
           v-model="isPublic"
           label="Сделать общим (виден всем учителям)"
           description="Снимите галочку, чтобы вариант был личным — его увидите только вы."
+          :disabled="loading"
+        />
+
+        <UCheckbox
+          v-model="refresh"
+          label="Обновить существующий вариант (refresh)"
+          description="Если вариант с этим КИМ уже есть — заново скачать задачи/текст/ответы с kompege.ru и обновить их."
           :disabled="loading"
         />
 

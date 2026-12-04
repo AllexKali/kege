@@ -35,12 +35,13 @@ export function useVariantsApi() {
      * Импорт варианта с kompege.ru по номеру КИМ (может занимать время).
      * `isPublic` — сделать вариант общим (виден всем учителям); по умолчанию личный.
      */
-    import: (kimNumber: number, title?: string, isPublic?: boolean) =>
+    import: (kimNumber: number, title?: string, isPublic?: boolean, refresh?: boolean) =>
       request<ImportVariantResponse>(`/api/v1/tasks/import/${kimNumber}`, {
         method: 'POST',
         query: {
           ...(title ? { title } : {}),
-          ...(isPublic !== undefined ? { is_public: isPublic } : {})
+          ...(isPublic !== undefined ? { is_public: isPublic } : {}),
+          ...(refresh ? { refresh: true } : {})
         }
       }),
 

@@ -12,7 +12,7 @@ import type { EditorToolbarItem } from '@nuxt/ui'
 import type { Editor } from '@tiptap/vue-3'
 import type { EditorView } from '@tiptap/pm/view'
 import { computed, nextTick, ref, shallowRef, watch } from 'vue'
-import { Node } from '@tiptap/core'
+import { Mark, Node, mergeAttributes } from '@tiptap/core'
 import { TableKit } from '@tiptap/extension-table'
 import katex from 'katex'
 
@@ -78,6 +78,8 @@ const FULL_TOOLBAR: EditorToolbarItem[][] = [
     { kind: 'mark', mark: 'italic', icon: 'i-lucide-italic', tooltip: { text: 'Курсив' } },
     { kind: 'mark', mark: 'underline', icon: 'i-lucide-underline', tooltip: { text: 'Подчёркнутый' } },
     { kind: 'mark', mark: 'strike', icon: 'i-lucide-strikethrough', tooltip: { text: 'Зачёркнутый' } },
+    { kind: 'mark', mark: 'subscript', icon: 'i-lucide-subscript', tooltip: { text: 'Нижний индекс' } },
+    { kind: 'mark', mark: 'superscript', icon: 'i-lucide-superscript', tooltip: { text: 'Верхний индекс' } },
     { kind: 'mark', mark: 'code', icon: 'i-lucide-code', tooltip: { text: 'Моноширинный' } }
   ],
   [
@@ -181,7 +183,36 @@ const MathFormula = Node.create({
   }
 })
 
-const editorExtensions = [MathFormula, TableKit.configure({ table: { resizable: true } })]
+// Нижний/верхний индекс: важно для задач ЕГЭ (основания систем счисления, степени).
+// Без этих расширений TipTap отбрасывает <sub>/<sup> при парсинге HTML (например, при импорте).
+const SubscriptMark = Mark.create({
+  name: 'subscript',
+  excludes: 'superscript',
+  parseHTML() {
+    return [{ tag: 'sub' }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['sub', mergeAttributes(HTMLAttributes), 0]
+  }
+})
+
+const SuperscriptMark = Mark.create({
+  name: 'superscript',
+  excludes: 'subscript',
+  parseHTML() {
+    return [{ tag: 'sup' }]
+  },
+  renderHTML({ HTMLAttributes }) {
+    return ['sup', mergeAttributes(HTMLAttributes), 0]
+  }
+})
+
+const editorExtensions = [
+  MathFormula,
+  SubscriptMark,
+  SuperscriptMark,
+  TableKit.configure({ table: { resizable: true } })
+]
 
 function editorInstance(): Editor | undefined {
   return editorRef.value?.editor as Editor | undefined
@@ -330,6 +361,22 @@ function onInput(value: string): void {
           size="xs"
           aria-label="Вставить формулу"
           @click="openFormulaDialog"
+        />
+        <UButton
+          icon="i-lucide-subscript"
+          color="neutral"
+          :variant="editor.isActive('subscript') ? 'soft' : 'ghost'"
+          size="xs"
+          aria-label="Нижний индекс"
+          @click="editor.chain().focus().toggleMark('subscript').run()"
+        />
+        <UButton
+          icon="i-lucide-superscript"
+          color="neutral"
+          :variant="editor.isActive('superscript') ? 'soft' : 'ghost'"
+          size="xs"
+          aria-label="Верхний индекс"
+          @click="editor.chain().focus().toggleMark('superscript').run()"
         />
         <UButton
           icon="i-lucide-table"
