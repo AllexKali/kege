@@ -40,18 +40,25 @@ interface BarOptionsParams {
   horizontal?: boolean
   stacked?: boolean
   showLegend?: boolean
+  minY?: number
   maxY?: number
   suggestedMax?: number
   yTitle?: string
   integerTicks?: boolean
 }
 
-/** Опции столбчатых графиков (обычных, составных и горизонтальных). */
+/**
+ * Опции столбчатых графиков (обычных, составных и горизонтальных).
+ *
+ * `minY` нужен для знакопеременных рядов (например, Δ к базе): при явной
+ * нижней границе Chart.js перестаёт прижимать шкалу к нулю.
+ */
 export function barChartOptions(params: BarOptionsParams = {}): ChartOptions<'bar'> {
   const {
     horizontal = false,
     stacked = false,
     showLegend = false,
+    minY,
     maxY,
     suggestedMax,
     yTitle,
@@ -59,8 +66,9 @@ export function barChartOptions(params: BarOptionsParams = {}): ChartOptions<'ba
   } = params
 
   const valueAxis = {
-    beginAtZero: true,
+    beginAtZero: minY == null,
     stacked,
+    min: minY,
     max: maxY,
     suggestedMax,
     grid: { color: GRID_COLOR },

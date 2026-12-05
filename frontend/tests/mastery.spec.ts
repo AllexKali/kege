@@ -1,7 +1,14 @@
 // Тесты чистых функций отчёта по номерам заданий.
 import { describe, expect, it } from 'vitest'
 
-import { confidenceLabel, deltaClass, formatDelta, masteryCellClass } from '../app/utils/mastery'
+import {
+  confidenceLabel,
+  deltaClass,
+  formatDelta,
+  masteryCellClass,
+  statusShares,
+  summarizeMastery
+} from '../app/utils/mastery'
 
 describe('formatDelta', () => {
   it('показывает знак и процентные пункты', () => {
@@ -38,5 +45,31 @@ describe('цвета', () => {
     expect(deltaClass(-5)).toContain('amber')
     expect(deltaClass(12)).toContain('emerald')
     expect(deltaClass(null)).toContain('slate')
+  })
+})
+
+describe('summarizeMastery', () => {
+  it('суммирует решения и усредняет mastery по видимым номерам', () => {
+    expect(summarizeMastery([
+      { samples: 10, pending: 2, mastery_percent: 40 },
+      { samples: 30, pending: 0, mastery_percent: 60 }
+    ])).toEqual({ answers: 40, pending: 2, mastery: 50 })
+  })
+
+  it('пустой набор не делит на ноль', () => {
+    expect(summarizeMastery([])).toEqual({ answers: 0, pending: 0, mastery: null })
+  })
+})
+
+describe('statusShares', () => {
+  it('считает доли статусов в процентах, включая ответы на проверке', () => {
+    expect(statusShares([
+      { correct: 2, partial: 1, incorrect: 1, pending: 0 },
+      { correct: 0, partial: 0, incorrect: 0, pending: 4 }
+    ])).toEqual({ correct: 25, partial: 12.5, incorrect: 12.5, pending: 50 })
+  })
+
+  it('пустой набор даёт нули', () => {
+    expect(statusShares([])).toEqual({ correct: 0, partial: 0, incorrect: 0, pending: 0 })
   })
 })

@@ -1,4 +1,4 @@
-import type { MasteryConfidence } from '~/types/api'
+import type { MasteryConfidence, TaskMasteryNumber } from '~/types/api'
 
 /** Подпись уровня доверия: сразу видно, где данных мало. */
 export function confidenceLabel(confidence: MasteryConfidence): string {
@@ -53,4 +53,48 @@ export function deltaClass(value: number | null | undefined): string {
     return 'text-emerald-600 dark:text-emerald-400'
   }
   return 'text-slate-600 dark:text-slate-300'
+}
+
+type MasteryTotalsRow = Pick<TaskMasteryNumber, 'samples' | 'pending' | 'mastery_percent'>
+
+/** Итоги по выбранным номерам: решения, ответы на проверке и средний mastery. */
+export interface MasteryTotals {
+  answers: number
+  pending: number
+  mastery: number | null
+}
+
+export function summarizeMastery(rows: MasteryTotalsRow[]): MasteryTotals {
+  const answers = rows.reduce((sum, row) => sum + row.samples, 0)
+  const pending = rows.reduce((sum, row) => sum + row.pending, 0)
+  const mastery = rows.length
+    ? rows.reduce((sum, row) => sum + row.mastery_percent, 0) / rows.length
+    : null
+  return { answers, pending, mastery }
+}
+
+type MasteryStatusRow = Pick<TaskMasteryNumber, 'correct' | 'partial' | 'incorrect' | 'pending'>
+
+/** Доли статусов ответа в процентах; пустой набор даёт нули. */
+export interface MasteryStatusShares {
+  correct: number
+  partial: number
+  incorrect: number
+  pending: number
+}
+
+export function statusShares(rows: MasteryStatusRow[]): MasteryStatusShares {
+  const correct = rows.reduce((sum, row) => sum + row.correct, 0)
+  const partial = rows.reduce((sum, row) => sum + row.partial, 0)
+  const incorrect = rows.reduce((sum, row) => sum + row.incorrect, 0)
+  const pending = rows.reduce((sum, row) => sum + row.pending, 0)
+  const total = correct + partial + incorrect + pending
+  const toPercent = (value: number) =>
+    total > 0 ? Math.round((value / total) * 1000) / 10 : 0
+  return {
+    correct: toPercent(correct),
+    partial: toPercent(partial),
+    incorrect: toPercent(incorrect),
+    pending: toPercent(pending)
+  }
 }

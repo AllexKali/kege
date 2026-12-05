@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { ChartData } from 'chart.js'
 import type {
   GroupResponse,
   Subject,
@@ -8,13 +9,20 @@ import type {
 } from '~/types/api'
 
 import { apiErrorMessage } from '~/composables/useApi'
-import { formatPercent } from '~/utils/charts'
+import {
+  CHART_COLORS,
+  barChartOptions,
+  doughnutChartOptions,
+  formatPercent
+} from '~/utils/charts'
 import { formatDateTime } from '~/utils/datetime'
 import {
   confidenceLabel,
   deltaClass,
   formatDelta,
-  masteryCellClass
+  masteryCellClass,
+  statusShares,
+  summarizeMastery
 } from '~/utils/mastery'
 
 definePageMeta({ title: 'Успешность по номерам заданий', roles: ['teacher', 'admin'] })
@@ -37,6 +45,9 @@ const dateTo = ref('')
 const modes = ref<'both' | 'exam' | 'trainer'>('both')
 const includeDrafts = ref(true)
 const sortBy = ref<'delta' | 'mastery' | 'number'>('delta')
+const hiddenNumbers = ref<number[]>([])
+const rangeFrom = ref<number | null>(null)
+const rangeTo = ref<number | null>(null)
 
 const report = ref<TaskMasteryResponse | null>(null)
 const loading = ref(false)
@@ -65,11 +76,180 @@ const sortedNumbers = computed<TaskMasteryNumber[]>(() => {
   return items.sort((a, b) => a.delta_percent - b.delta_percent)
 })
 
+const availableNumbers = computed(() => {
+  const unique = new Set((report.value?.numbers ?? []).map(item => item.task_number))
+  return [...unique].sort((a, b) => a - b)
+})
+
+/** Строки таблицы с учётом выключенных пользователем номеров. */
+const visibleNumbers = computed(() =>
+  sortedNumbers.value.filter(item => !hiddenNumbers.value.includes(item.task_number))
+)
+
+/** Ряды для графиков: по возрастанию номера, чтобы ось была естественной. */
+const numberOrderedRows = computed(() =>
+  [...visibleNumbers.value].sort((a, b) => a.task_number - b.task_number)
+)
+
+const visibleTotals = computed(() => summarizeMastery(visibleNumbers.value))
+
 const selectedRow = computed(() =>
-  selectedNumber.value == null
+  selectedNumber.value == null || hiddenNumbers.value.includes(selectedNumber.value)
     ? null
     : report.value?.numbers.find(item => item.task_number === selectedNumber.value) ?? null
 )
+
+function isNumberVisible(number: number): boolean {
+  return !hiddenNumbers.value.includes(number)
+}
+
+function toggleNumber(number: number) {
+  hiddenNumbers.value = isNumberVisible(number)
+    ? [...hiddenNumbers.value, number]
+    : hiddenNumbers.value.filter(item => item !== number)
+}
+
+function showAllNumbers() {
+  hiddenNumbers.value = []
+}
+
+function applyRange() {
+  const from = rangeFrom.value
+  const to = rangeTo.value
+  if (from == null || to == null) {
+    return
+  }
+  const [start, end] = from <= to ? [from, to] : [to, from]
+  hiddenNumbers.value = availableNumbers.value.filter(number => number < start || number > end)
+}
+
+// У другого предмета своя нумерация заданий — скрытые номера сбрасываем,
+// чтобы не потерять часть отчёта незаметно для пользователя.
+watch(subject, () => {
+  hiddenNumbers.value = []
+})
+
+// При смене предмета набор номеров меняется: убираем из фильтра исчезнувшие
+// номера и поправляем границы быстрого диапазона.
+watch(availableNumbers, (numbers) => {
+  if (!numbers.length) {
+    hiddenNumbers.value = []
+    rangeFrom.value = null
+    rangeTo.value = null
+    return
+  }
+  hiddenNumbers.value = hiddenNumbers.value.filter(number => numbers.includes(number))
+  if (rangeFrom.value == null || !numbers.includes(rangeFrom.value)) {
+    rangeFrom.value = numbers[0] ?? null
+  }
+  if (rangeTo.value == null || !numbers.includes(rangeTo.value)) {
+    rangeTo.value = numbers[Math.min(4, numbers.length - 1)] ?? null
+  }
+}, { immediate: true })
+
+const deltaScale = computed(() => {
+  const max = Math.max(10, ...numberOrderedRows.value.map(row => Math.abs(row.delta_percent)))
+  return Math.ceil(max / 5) * 5
+})
+
+const deltaChartData = computed<ChartData<'bar'>>(() => ({
+  labels: numberOrderedRows.value.map(row => String(row.task_number)),
+  datasets: [
+    {
+      label: 'Δ к базе, п.п.',
+      data: numberOrderedRows.value.map(row => row.delta_percent),
+      backgroundColor: numberOrderedRows.value.map(row =>
+        row.delta_percent < 0 ? CHART_COLORS.errorSoft : CHART_COLORS.successSoft
+      ),
+      borderRadius: 4,
+      maxBarThickness: 36
+    }
+  ]
+}))
+
+const masteryChartData = computed<ChartData<'bar'>>(() => ({
+  labels: numberOrderedRows.value.map(row => String(row.task_number)),
+  datasets: [
+    {
+      label: 'mastery',
+      data: numberOrderedRows.value.map(row => row.mastery_percent),
+      backgroundColor: numberOrderedRows.value.map((row) => {
+        if (row.mastery_percent < 40) {
+          return CHART_COLORS.errorSoft
+        }
+        if (row.mastery_percent < 60) {
+          return CHART_COLORS.warningSoft
+        }
+        return CHART_COLORS.successSoft
+      }),
+      borderRadius: 4,
+      maxBarThickness: 32
+    },
+    {
+      label: 'База предмета',
+      data: numberOrderedRows.value.map(row => row.baseline_percent ?? 0),
+      backgroundColor: CHART_COLORS.mutedSoft,
+      borderRadius: 4,
+      maxBarThickness: 32
+    }
+  ]
+}))
+
+const statusByNumberData = computed<ChartData<'bar'>>(() => {
+  const shares = numberOrderedRows.value.map(row => statusShares([row]))
+  return {
+    labels: numberOrderedRows.value.map(row => String(row.task_number)),
+    datasets: [
+      {
+        label: 'Верно',
+        data: shares.map(item => item.correct),
+        backgroundColor: CHART_COLORS.success,
+        stack: 'status',
+        maxBarThickness: 32
+      },
+      {
+        label: 'Частично',
+        data: shares.map(item => item.partial),
+        backgroundColor: CHART_COLORS.warning,
+        stack: 'status',
+        maxBarThickness: 32
+      },
+      {
+        label: 'Неверно',
+        data: shares.map(item => item.incorrect),
+        backgroundColor: CHART_COLORS.error,
+        stack: 'status',
+        maxBarThickness: 32
+      },
+      {
+        label: 'На проверке',
+        data: shares.map(item => item.pending),
+        backgroundColor: CHART_COLORS.purple,
+        stack: 'status',
+        maxBarThickness: 32
+      }
+    ]
+  }
+})
+
+const overallStatusData = computed<ChartData<'doughnut'>>(() => {
+  const shares = statusShares(visibleNumbers.value)
+  return {
+    labels: ['Верно', 'Частично', 'Неверно', 'На проверке'],
+    datasets: [
+      {
+        data: [shares.correct, shares.partial, shares.incorrect, shares.pending],
+        backgroundColor: [
+          CHART_COLORS.success,
+          CHART_COLORS.warning,
+          CHART_COLORS.error,
+          CHART_COLORS.purple
+        ],
+        borderWidth: 0
+      }
+    ]
+  }
+})
 
 const canLoad = computed(() =>
   Boolean(
@@ -278,6 +458,68 @@ watch(
           Включать черновики
         </label>
       </div>
+
+      <div
+        v-if="availableNumbers.length"
+        class="mt-4 border-t border-default pt-4"
+      >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="text-xs font-medium uppercase tracking-wide text-muted">
+            Номера заданий
+          </div>
+          <div class="flex items-center gap-3 text-xs text-muted">
+            <span>Показано {{ visibleNumbers.length }} из {{ availableNumbers.length }}</span>
+            <UButton
+              label="Все"
+              color="neutral"
+              variant="ghost"
+              size="xs"
+              :disabled="!hiddenNumbers.length"
+              @click="showAllNumbers"
+            />
+          </div>
+        </div>
+        <div class="mt-2 flex flex-wrap gap-1.5">
+          <button
+            v-for="number in availableNumbers"
+            :key="number"
+            type="button"
+            class="min-w-9 rounded-md border px-2 py-1 text-xs font-medium tabular-nums transition"
+            :class="isNumberVisible(number)
+              ? 'border-primary bg-primary/10 text-primary'
+              : 'border-default bg-default text-muted hover:bg-elevated'"
+            :aria-pressed="isNumberVisible(number)"
+            @click="toggleNumber(number)"
+          >
+            {{ number }}
+          </button>
+        </div>
+        <div class="mt-3 flex flex-wrap items-end gap-2 text-xs text-muted">
+          <span class="pb-1.5">Только диапазон:</span>
+          <input
+            v-model.number="rangeFrom"
+            type="number"
+            min="1"
+            aria-label="Первый номер диапазона"
+            class="w-16 rounded-md border border-default bg-default px-2 py-1.5 text-sm text-default"
+          >
+          <span class="pb-1.5">—</span>
+          <input
+            v-model.number="rangeTo"
+            type="number"
+            min="1"
+            aria-label="Последний номер диапазона"
+            class="w-16 rounded-md border border-default bg-default px-2 py-1.5 text-sm text-default"
+          >
+          <UButton
+            label="Применить"
+            color="neutral"
+            variant="soft"
+            size="xs"
+            @click="applyRange"
+          />
+        </div>
+      </div>
     </UCard>
 
     <UAlert
@@ -294,7 +536,7 @@ watch(
     </div>
 
     <template v-else-if="report">
-      <div class="grid gap-3 sm:grid-cols-3">
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <UCard class="p-4">
           <div class="text-xs text-muted">
             Учеников в срезе
@@ -302,13 +544,25 @@ watch(
           <div class="text-2xl font-semibold text-highlighted">
             {{ report.totals.students }}
           </div>
+          <div class="mt-1 text-xs text-muted">
+            по всему срезу
+          </div>
+        </UCard>
+        <UCard class="p-4">
+          <div class="text-xs text-muted">
+            Номеров показано
+          </div>
+          <div class="text-2xl font-semibold text-highlighted">
+            {{ visibleNumbers.length }}
+            <span class="text-sm font-normal text-muted">из {{ availableNumbers.length }}</span>
+          </div>
         </UCard>
         <UCard class="p-4">
           <div class="text-xs text-muted">
             Сохранённых решений
           </div>
           <div class="text-2xl font-semibold text-highlighted">
-            {{ report.totals.answers }}
+            {{ visibleTotals.answers }}
           </div>
         </UCard>
         <UCard class="p-4">
@@ -316,10 +570,92 @@ watch(
             Ожидают проверки
           </div>
           <div class="text-2xl font-semibold text-highlighted">
-            {{ report.totals.pending_answers }}
+            {{ visibleTotals.pending }}
           </div>
         </UCard>
       </div>
+
+      <section
+        v-if="numberOrderedRows.length"
+        class="space-y-3"
+      >
+        <div class="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 class="text-lg font-semibold text-highlighted">
+            Графики
+          </h2>
+          <p class="text-xs text-muted">
+            Считаются по выбранным номерам. Δ — отклонение mastery от базы предмета в п.п.
+          </p>
+        </div>
+
+        <div class="grid gap-4 lg:grid-cols-2">
+          <AnalyticsChartCard
+            title="Отклонение от базы"
+            subtitle="Столбцы ниже нуля — номера, которые решаются хуже уровня предмета."
+            icon="i-lucide-trending-down"
+          >
+            <AnalyticsBarChart
+              :data="deltaChartData"
+              :options="barChartOptions({
+                minY: -deltaScale,
+                maxY: deltaScale,
+                integerTicks: false,
+                yTitle: 'Δ, п.п.'
+              })"
+              :height="280"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            title="Структура ответов"
+            subtitle="Доли верных, частичных, неверных и непроверенных ответов по выбранным номерам."
+            icon="i-lucide-chart-pie"
+          >
+            <AnalyticsDoughnutChart
+              :data="overallStatusData"
+              :options="doughnutChartOptions()"
+              :height="280"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            class="lg:col-span-2"
+            title="Mastery и база предмета"
+            subtitle="Оценка владения номером рядом со средним уровнем предмета."
+            icon="i-lucide-chart-column"
+          >
+            <AnalyticsBarChart
+              :data="masteryChartData"
+              :options="barChartOptions({
+                maxY: 100,
+                integerTicks: false,
+                showLegend: true,
+                yTitle: '%'
+              })"
+              :height="300"
+            />
+          </AnalyticsChartCard>
+
+          <AnalyticsChartCard
+            class="lg:col-span-2"
+            title="Статусы ответов по номерам"
+            subtitle="100% по каждому номеру: видно, где больше ошибок и где ответы ждут проверки."
+            icon="i-lucide-layers"
+          >
+            <AnalyticsBarChart
+              :data="statusByNumberData"
+              :options="barChartOptions({
+                stacked: true,
+                maxY: 100,
+                integerTicks: false,
+                showLegend: true,
+                yTitle: '%'
+              })"
+              :height="320"
+            />
+          </AnalyticsChartCard>
+        </div>
+      </section>
 
       <UCard>
         <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -367,6 +703,20 @@ watch(
         </div>
 
         <div
+          v-else-if="!visibleNumbers.length"
+          class="py-8 text-center text-sm text-muted"
+        >
+          Все номера скрыты.
+          <button
+            type="button"
+            class="ml-1 font-medium text-primary hover:underline"
+            @click="showAllNumbers"
+          >
+            Показать все
+          </button>
+        </div>
+
+        <div
           v-else
           class="overflow-x-auto"
         >
@@ -404,7 +754,7 @@ watch(
             </thead>
             <tbody>
               <tr
-                v-for="row in sortedNumbers"
+                v-for="row in visibleNumbers"
                 :key="row.task_number"
                 class="cursor-pointer border-b border-default/60 hover:bg-elevated"
                 @click="selectedNumber = row.task_number === selectedNumber ? null : row.task_number"
