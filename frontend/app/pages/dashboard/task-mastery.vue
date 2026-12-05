@@ -114,16 +114,31 @@ async function loadReport() {
   }
 }
 
+/** Все ученики учителя: backend отдаёт не больше 200 за запрос. */
+async function loadAllStudents(): Promise<UserResponse[]> {
+  const pageSize = 200
+  const first = await usersApi.list({ role: 'student', limit: pageSize })
+  const items = [...first.items]
+  for (let offset = items.length; offset < first.total; offset += pageSize) {
+    const page = await usersApi.list({ role: 'student', limit: pageSize, offset })
+    if (!page.items.length) {
+      break
+    }
+    items.push(...page.items)
+  }
+  return items
+}
+
 onMounted(async () => {
   try {
     const [subjectList, groupList, userList] = await Promise.all([
       subjectsApi.list(),
       groupsApi.list(),
-      usersApi.list({ role: 'student', limit: 500 })
+      loadAllStudents()
     ])
     subjects.value = subjectList
     groups.value = groupList
-    students.value = userList.items
+    students.value = userList
     subject.value = subjectList[0]?.code ?? ''
   } catch (error) {
     errorMessage.value = apiErrorMessage(error, 'Не удалось загрузить справочники')
