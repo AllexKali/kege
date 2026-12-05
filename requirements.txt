@@ -1,4 +1,7 @@
 fastapi>=0.110.0
+# FastAPI вызывает get_logger(...) позиционно. В opentelemetry-api 1.46.0
+# параметры стали keyword-only и это ломает телеметрию (исправлено в 1.46.1).
+opentelemetry-api>=1.46.1,<2
 uvicorn[standard]>=0.28.0
 sqlalchemy>=2.0.28
 asyncpg>=0.29.0
