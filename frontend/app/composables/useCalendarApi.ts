@@ -1,4 +1,12 @@
-import type { CalendarEventCreate, CalendarEventScope, CalendarEventUpdate, CalendarItem } from '~/types/api'
+import type {
+  CalendarEventCreate,
+  CalendarEventScope,
+  CalendarEventUpdate,
+  CalendarHomework,
+  CalendarHomeworkCreate,
+  CalendarHomeworkUpdate,
+  CalendarItem
+} from '~/types/api'
 
 export function useCalendarApi() {
   const { request } = useApi()
@@ -18,6 +26,18 @@ export function useCalendarApi() {
       request<null>(`/api/v1/calendar/events/${id}`, {
         method: 'DELETE',
         query: { scope, occurrence_start: scope === 'occurrence' ? occurrenceStart : undefined }
-      })
+      }),
+    createHomework: (eventId: number, body: CalendarHomeworkCreate) =>
+      request<CalendarHomework>(`/api/v1/calendar/events/${eventId}/homework`, {
+        method: 'POST',
+        body
+      }),
+    updateHomework: (homeworkId: number, body: CalendarHomeworkUpdate) =>
+      request<CalendarHomework>(`/api/v1/calendar/homework/${homeworkId}`, {
+        method: 'PATCH',
+        body
+      }),
+    removeHomework: (homeworkId: number) =>
+      request<null>(`/api/v1/calendar/homework/${homeworkId}`, { method: 'DELETE' })
   }
 }

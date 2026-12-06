@@ -1,6 +1,6 @@
 # Предметная область KEGE Platform
 
-Статус: **актуально для основной ветки `main` (тег `v0.10.0`)**.  
+Статус: **актуально для основной ветки `main` (тег `v0.12.0`)**.  
 Кабинет репетитора описан в разделе 12 как **следующий этап**: код существует в отдельной ветке `tutor-cabinet-phase-1`, но в `main` не влит.
 
 Документ предназначен для бизнес- и системных аналитиков, а также будет полезен разработчикам, тестировщикам и девопсам. Он отвечает на вопросы:
@@ -57,7 +57,7 @@
 
 ### 2.3. Границы текущего продукта
 
-В `v0.10.0` **нет**:
+В `v0.12.0` **нет**:
 
 - самостоятельной регистрации пользователей;
 - онлайн-оплаты;
@@ -170,6 +170,7 @@
 | **Проверка** | Ручная проверка ответа Части 2 | проверяющий, баллы, комментарий, статус | `reviews`, `review_criterion_scores`, `review_annotations` |
 | **Шкала перевода** | Первичный → тестовый балл | предмет, год, строки, максимум | `score_scales`, `score_scale_settings` |
 | **Календарное событие** | Урок, занятие, дедлайн | цель, время, повторение, ссылка | `calendar_events`, `calendar_event_overrides` |
+| **Домашнее задание к занятию** | ДЗ на конкретное вхождение | назначение или вариант, своё название, комментарий | `calendar_homework` |
 | **Кабинет репетитора** | **Следующий этап** | цели, прогресс, маршрут, уроки, пакеты, ДЗ, ссылки отчёта | `student_goals`, `student_progress_entries`, `student_plan_items`, `lesson_records`, `student_packages`, `student_tasks`, `report_share_links` |
 
 ### 5.2. Связи на бизнес-уровне
@@ -717,6 +718,13 @@
 | Отменено повторение | Есть `CalendarEventOverride.is_cancelled = true` |
 | Перенесено повторение | Есть override с новым временем |
 
+**Домашнее задание к занятию:**
+
+- Привязано к вхождению `(event_id, occurrence_start)`, а не ко всей серии: у каждого занятия свой набор ДЗ.
+- Источник — назначение XOR личный вариант; если ссылки нет, требуется своё название. Комментарий необязателен.
+- Назначение видят и ученики, и преподаватель; личный вариант — только преподаватель.
+- При изменении расписания серии ДЗ (вместе с override) удаляется, чтобы не оставалось записей для несуществующих дат.
+
 ---
 
 ## 9. Матрица прав
@@ -1012,7 +1020,7 @@
 | Проверка Части 2 | `reviews`, `review_criterion_scores`, `review_annotations` | `/api/v1/reviews` | `dashboard/reviews/index.vue`, `[answerId].vue` |
 | Рубрика | `rubrics`, `rubric_criteria` | `/api/v1/tasks/{id}/rubric` | `dashboard/task.vue` |
 | Шкала | `score_scales`, `score_scale_settings` | `/api/v1/score-scales` | `dashboard/score-scales.vue` |
-| Календарь | `calendar_events`, `calendar_event_overrides` | `/api/v1/calendar` | `dashboard/calendar.vue` |
+| Календарь | `calendar_events`, `calendar_event_overrides`, `calendar_homework` | `/api/v1/calendar` | `dashboard/calendar.vue` |
 | Аналитика | — (агрегаты) | `/api/v1/analytics` | `dashboard/analytics.vue`, `dashboard/students/[id].vue` |
 | Медиа | `media_assets`, `task_files` | `/api/v1/media`, `/api/v1/files` | `dashboard/task.vue` |
 
@@ -1065,4 +1073,4 @@
 
 ---
 
-*Документ актуален для `v0.10.0` (ветка `main`). При расхождении документа и кода приоритет у кода; пожалуйста, создайте Issue или Pull Request с правкой.*
+*Документ актуален для `v0.12.0` (ветка `main`). При расхождении документа и кода приоритет у кода; пожалуйста, создайте Issue или Pull Request с правкой.*

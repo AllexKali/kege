@@ -6,7 +6,7 @@
 - **Frontend (`/frontend`)**: Nuxt 4, Nuxt UI v4 (Tailwind CSS), Vue 3 SPA, Vitest. API calls proxied to backend in dev.
 - **Monitoring (`/monitoring`)**: Grafana Alloy → Loki → Grafana. JSON logs are collected by Alloy.
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
-- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `f0a1b2c3d4e5`.
+- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `b4d5e6f7a8b9`.
 - **Tests (`/tests`)**: 37 pytest files (plus `conftest.py`). Frontend tests live next to components/composables.
 - **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`. Read the index first.
 
@@ -124,9 +124,9 @@
 
 ## Branches & Releases
 
-- `main` — release `v0.10.0` (code commit `00a0042`), head migration `f0a1b2c3d4e5`.
+- `main` — release `v0.12.0` (calendar homework), head migration `b4d5e6f7a8b9`.
 - `tutor-cabinet-phase-1` — tutor cabinet phase 1 (API, schemas, 7 new tables, migration `d1a2b3c4e5f6`, draft `docs/tutor-cabinet.md`). **Not merged into `main`.** Documented as the next stage.
-- Keep `v0.10.0` on `main`.
+- Keep `v0.12.0` on `main`.
 
 ## Known Limitations
 

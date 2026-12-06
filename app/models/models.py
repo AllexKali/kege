@@ -5,7 +5,7 @@ from enum import Enum as PyEnum
 
 from sqlalchemy import (
     String, Text, Integer, Boolean, Date, DateTime, ForeignKey, Enum, Float, Table, Column,
-    ForeignKeyConstraint, UniqueConstraint, Index, func, text,
+    CheckConstraint, ForeignKeyConstraint, UniqueConstraint, Index, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -685,6 +685,52 @@ class CalendarEventOverride(Base):
     meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     color: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+
+
+class CalendarHomework(Base):
+    """Домашнее задание к конкретному вхождению занятия.
+
+    Вхождения серии различаются парой ``(event_id, occurrence_start)`` — так же,
+    как ``CalendarEventOverride``. Поэтому у каждого занятия повторяющегося
+    события своё ДЗ, а не одно на всю серию.
+
+    ДЗ может ссылаться на готовое назначение (``assignment_id``) или на личный
+    вариант преподавателя (``variant_id``). Ссылки взаимоисключающие; вместо
+    них можно задать произвольное название и комментарий.
+    """
+
+    __tablename__ = "calendar_homework"
+    __table_args__ = (
+        CheckConstraint(
+            "assignment_id IS NULL OR variant_id IS NULL",
+            name="ck_calendar_homework_one_target",
+        ),
+        Index(
+            "ix_calendar_homework_event_occurrence",
+            "event_id",
+            "occurrence_start",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("calendar_events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    occurrence_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    assignment_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("assignments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    variant_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("test_templates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    title: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    sort_order: Mapped[int] = mapped_column(
+        Integer, default=0, server_default="0", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False
+    )
 
 
 class TestAttempt(Base):

@@ -1,6 +1,6 @@
 # Модель данных KEGE Platform
 
-Статус документа: **актуально для основной ветки `main` (тег `v0.10.0`)**.  
+Статус документа: **актуально для основной ветки `main` (тег `v0.12.0`, head миграций `b4d5e6f7a8b9`)**.  
 Кабинет репетитора описан в разделе «Следующий этап» — он реализован в коде в отдельной ветке `tutor-cabinet-phase-1`, но в документации основной ветки представлен как запланированное направление развития.
 
 Документ предназначен для бизнес- и системных аналитиков, разработчиков, тестировщиков и девопсов. Он описывает:
@@ -52,6 +52,7 @@
 | **Назначение** | `assignments` | Выдача варианта группе или конкретному ученику. Задаёт режим (`trainer` / `exam`), дедлайн, лимит попыток. |
 | **Попытка** | `test_attempts`, `student_answers` | Прохождение варианта учеником. Содержит ответы по каждому заданию и итоговый балл. |
 | **Календарное событие** | `calendar_events`, `calendar_event_overrides` | Занятие, урок, дедлайн. Может быть индивидуальным (ученик) или групповым. Поддерживает повторения и переносы. |
+| **Домашнее задание к занятию** | `calendar_homework` | ДЗ, привязанное к конкретному вхождению занятия. Ссылается на назначение или личный вариант либо содержит своё название. |
 | **Рубрика / критерий** | `rubrics`, `rubric_criteria` | Описание критериев проверки для развёрнутых ответов (Часть 2). |
 | **Шкала перевода** | `score_scales`, `score_scale_settings` | Перевод первичного балла в тестовый (0–100) по предмету и году. |
 | **Стимул** | `stimuli` | Вспомогательный материал (текст, изображение) к задаче. |
@@ -360,6 +361,7 @@
 | `group_id` | `Integer` | `FK groups.id CASCADE`, `NULL`, индекс | Группа (для групповых занятий) |
 | `student_id` | `UUID` | `FK users.id CASCADE`, `NULL`, индекс | Ученик (для индивидуальных занятий) |
 | `title` | `String(200)` | `NOT NULL` | Название |
+| `event_type` | `String(50)` | `DEFAULT "Занятие"`, `NOT NULL` | Тип события (занятие, проверочная, своё) |
 | `starts_at` | `DateTime` | `NOT NULL`, индекс | Начало |
 | `ends_at` | `DateTime` | `NULL` | Окончание |
 | `meeting_url` | `String(1000)` | `NULL` | Ссылка на урок |
@@ -381,9 +383,27 @@
 | `event_id` | `Integer` | `FK calendar_events.id CASCADE`, `NOT NULL`, индекс | Событие |
 | `occurrence_start` | `DateTime` | `NOT NULL` | Время конкретного вхождения |
 | `is_cancelled` | `Boolean` | `DEFAULT false`, `NOT NULL` | Отменено ли вхождение |
-| `title`, `starts_at`, `ends_at`, `meeting_url`, `comment`, `color` | разные | `NULL` | Переопределённые значения для этого вхождения |
+| `title`, `event_type`, `starts_at`, `ends_at`, `meeting_url`, `comment`, `color` | разные | `NULL` | Переопределённые значения для этого вхождения |
 
 **Ограничения:** `UNIQUE(event_id, occurrence_start)`.
+
+#### `calendar_homework`
+
+| Поле | Тип | Ограничение | Назначение |
+|------|-----|-------------|------------|
+| `id` | `Integer` | PK, autoincrement | Идентификатор ДЗ |
+| `event_id` | `Integer` | `FK calendar_events.id CASCADE`, `NOT NULL`, индекс | Событие |
+| `occurrence_start` | `DateTime` | `NOT NULL` | Время конкретного вхождения (ключ вместе с `event_id`) |
+| `assignment_id` | `Integer` | `FK assignments.id SET NULL`, `NULL`, индекс | Ссылка на готовое назначение |
+| `variant_id` | `Integer` | `FK test_templates.id SET NULL`, `NULL`, индекс | Ссылка на личный вариант преподавателя |
+| `title` | `String(200)` | `NULL` | Своё название ДЗ |
+| `comment` | `Text` | `NULL` | Комментарий к ДЗ |
+| `sort_order` | `Integer` | `DEFAULT 0`, `NOT NULL` | Порядок внутри вхождения |
+| `created_at` | `DateTime` | `DEFAULT func.now()`, `NOT NULL` | Время создания |
+
+**Ограничения:** индекс `(event_id, occurrence_start)`; `CHECK (assignment_id IS NULL OR variant_id IS NULL)` — у ДЗ не может быть одновременно назначения и варианта. На уровне API требуется хотя бы одно из полей: `assignment_id`, `variant_id` или непустой `title`.
+
+**Бизнес-примечания:** ключ вхождения — `(event_id, occurrence_start)`, как у `calendar_event_overrides`. Поэтому каждое занятие серии имеет собственный набор ДЗ. При изменении расписания серии прежние override и ДЗ удаляются, чтобы не оставались записи для несуществующих дат.
 
 ---
 
@@ -432,7 +452,7 @@
 
 ## 4. Следующий этап: кабинет репетитора (запланировано)
 
-> **Важно:** этот раздел описывает функционал, который выносится в отдельную ветку `tutor-cabinet-phase-1` и будет интегрирован в основную ветку в следующем выпуске. В документации текущего выпуска (`v0.10.0`, ветка `main`) кабинет репетитора представлен как **следующий этап проекта**.
+> **Важно:** этот раздел описывает функционал, который выносится в отдельную ветку `tutor-cabinet-phase-1` и будет интегрирован в основную ветку в следующем выпуске. В документации текущего выпуска (`v0.12.0`, ветка `main`) кабинет репетитора представлен как **следующий этап проекта**.
 
 Кабинет репетитора расширяет существующий профиль ученика и добавляет 7 новых таблиц. Все таблицы связаны с `users.id` (ученик) через `ON DELETE CASCADE`.
 
@@ -645,6 +665,9 @@ assignments 1:N test_attempts (assignment_id, ON DELETE SET NULL)
 
 calendar_events 1:N lesson_records (event_id, ON DELETE CASCADE)
 calendar_events 1:N calendar_event_overrides (event_id, ON DELETE CASCADE)
+calendar_events 1:N calendar_homework (event_id, ON DELETE CASCADE)
+assignments 1:N calendar_homework (assignment_id, ON DELETE SET NULL)
+test_templates 1:N calendar_homework (variant_id, ON DELETE SET NULL)
 lesson_records 1:N student_tasks (lesson_id, ON DELETE SET NULL)
 
 student_goals 1:N student_plan_items (goal_id, ON DELETE SET NULL)
@@ -672,6 +695,8 @@ student_packages 1:N lesson_records (package_id, ON DELETE SET NULL)
 | `...` | Промежуточные миграции (роли, предметы, задачи, календарь, рубрики, медиа, ответы и т.д.) | Применены |
 | `e9f0a1b2c3d4` | `student_sources`, `student_profiles` (базовые поля) | Применена |
 | `f0a1b2c3d4e5` | `task_files.media_asset_id` + индекс + FK (вложения задач) | Применена |
+| `a4c1e2f3b5d6` | `calendar_events.event_type` и `calendar_event_overrides.event_type` | Применена |
+| `b4d5e6f7a8b9` | `calendar_homework`: ДЗ на конкретное вхождение занятия | Применена (head) |
 | `d1a2b3c4e5f6` | **(ветка `tutor-cabinet-phase-1`)** Расширение `student_profiles` + 7 таблиц кабинета репетитора | **В разработке, не в `main`** |
 
 ### Команды для работы с миграциями
@@ -741,4 +766,4 @@ WHERE student_id = :student_id
 
 ---
 
-*Документ актуален на момент коммита `00a0042` (тег `v0.10.0`, ветка `main`). Кабинет репетитора развивается в ветке `tutor-cabinet-phase-1` и будет описан в отдельном выпуске документации.*
+*Документ актуален для `v0.12.0` (ветка `main`, head миграций `b4d5e6f7a8b9`). Кабинет репетитора развивается в ветке `tutor-cabinet-phase-1` и будет описан в отдельном выпуске документации.*

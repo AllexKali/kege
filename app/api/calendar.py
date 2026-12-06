@@ -9,13 +9,14 @@ from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import is_admin
+from app.api.access import can_access_variant, is_admin
 from app.api.deps import get_current_user, require_role
 from app.core.database import get_db
 from app.models.models import (
     Assignment,
     CalendarEvent,
     CalendarEventOverride,
+    CalendarHomework,
     Group,
     Role,
     TestAttempt,
@@ -86,6 +87,25 @@ class CalendarOccurrenceUpdate(BaseModel):
     meeting_url: Optional[str] = Field(None, max_length=1000)
     comment: Optional[str] = Field(None, max_length=50000)
     color: str = "blue"
+
+
+class CalendarHomeworkCreate(BaseModel):
+    """ДЗ к конкретному вхождению занятия."""
+
+    occurrence_start: datetime
+    assignment_id: Optional[int] = None
+    variant_id: Optional[int] = None
+    title: Optional[str] = Field(None, max_length=200)
+    comment: Optional[str] = Field(None, max_length=50000)
+
+
+class CalendarHomeworkUpdate(BaseModel):
+    """Изменение ДЗ. Дата вхождения не меняется — это его идентичность."""
+
+    assignment_id: Optional[int] = None
+    variant_id: Optional[int] = None
+    title: Optional[str] = Field(None, max_length=200)
+    comment: Optional[str] = Field(None, max_length=50000)
 
 
 def _clean_event_type(value: str | None) -> str:
@@ -217,6 +237,147 @@ async def _validate_target(session: AsyncSession, user: User, group_id: int | No
         raise HTTPException(status_code=403, detail="Нет доступа к этому ученику")
 
 
+def _ensure_homework_target(
+    assignment_id: int | None, variant_id: int | None, title: str | None
+) -> None:
+    """У ДЗ должна быть одна ссылка (назначение или вариант) либо название."""
+    if assignment_id is not None and variant_id is not None:
+        raise HTTPException(
+            status_code=422, detail="Укажите назначение или вариант, но не оба"
+        )
+    if assignment_id is None and variant_id is None and not (title or "").strip():
+        raise HTTPException(
+            status_code=422, detail="Выберите назначение, вариант или укажите название"
+        )
+
+
+async def _validate_homework_refs(
+    session: AsyncSession,
+    user: User,
+    assignment_id: int | None,
+    variant_id: int | None,
+) -> None:
+    """Проверяет существование и доступность цели домашнего задания."""
+    if assignment_id is not None:
+        assignment = await session.get(Assignment, assignment_id)
+        if assignment is None:
+            raise HTTPException(status_code=404, detail="Назначение не найдено")
+        if not is_admin(user) and assignment.assigned_by != user.id:
+            raise HTTPException(status_code=403, detail="Нет доступа к этому назначению")
+    if variant_id is not None:
+        variant = await session.get(TestTemplate, variant_id)
+        if variant is None:
+            raise HTTPException(status_code=404, detail="Вариант не найден")
+        if not await can_access_variant(session, user, variant):
+            raise HTTPException(status_code=403, detail="Нет доступа к этому варианту")
+
+
+async def _get_owned_event(
+    session: AsyncSession, event_id: int, user: User
+) -> CalendarEvent:
+    event = await session.get(CalendarEvent, event_id)
+    if event is None:
+        raise HTTPException(status_code=404, detail="Событие не найдено")
+    if not is_admin(user) and event.created_by != user.id:
+        raise HTTPException(status_code=403, detail="Нет доступа к событию")
+    return event
+
+
+async def _validate_homework_occurrence(
+    session: AsyncSession, event: CalendarEvent, occurrence_start: datetime
+) -> None:
+    if _occurrence_index(event, occurrence_start) is None:
+        raise HTTPException(
+            status_code=404, detail="Занятие не входит в эту последовательность"
+        )
+    override = await session.scalar(
+        select(CalendarEventOverride).where(
+            CalendarEventOverride.event_id == event.id,
+            CalendarEventOverride.occurrence_start == occurrence_start,
+        )
+    )
+    if override is not None and override.is_cancelled:
+        raise HTTPException(status_code=404, detail="Занятие отменено")
+
+
+async def _homework_titles(
+    session: AsyncSession, rows: list[CalendarHomework]
+) -> tuple[dict[int, str], dict[int, str]]:
+    """Названия назначений и вариантов для списка ДЗ."""
+    assignment_ids = {row.assignment_id for row in rows if row.assignment_id is not None}
+    variant_ids = {row.variant_id for row in rows if row.variant_id is not None}
+
+    assignment_titles: dict[int, str] = {}
+    if assignment_ids:
+        assignment_titles = dict(
+            (
+                await session.execute(
+                    select(Assignment.id, TestTemplate.title)
+                    .join(TestTemplate, TestTemplate.id == Assignment.test_template_id)
+                    .where(Assignment.id.in_(assignment_ids))
+                )
+            ).all()
+        )
+
+    variant_titles: dict[int, str] = {}
+    if variant_ids:
+        variant_titles = dict(
+            (
+                await session.execute(
+                    select(TestTemplate.id, TestTemplate.title).where(
+                        TestTemplate.id.in_(variant_ids)
+                    )
+                )
+            ).all()
+        )
+    return assignment_titles, variant_titles
+
+
+def _homework_json(
+    homework: CalendarHomework,
+    assignment_titles: dict[int, str],
+    variant_titles: dict[int, str],
+) -> dict:
+    return {
+        "id": homework.id,
+        "occurrence_start": homework.occurrence_start,
+        "assignment_id": homework.assignment_id,
+        "variant_id": homework.variant_id,
+        "title": homework.title,
+        "comment": homework.comment,
+        "sort_order": homework.sort_order,
+        "assignment_title": (
+            assignment_titles.get(homework.assignment_id)
+            if homework.assignment_id is not None
+            else None
+        ),
+        "variant_title": (
+            variant_titles.get(homework.variant_id)
+            if homework.variant_id is not None
+            else None
+        ),
+    }
+
+
+async def _homework_items_for_occurrence(
+    session: AsyncSession, event_id: int, occurrence_start: datetime
+) -> list[dict]:
+    rows = (
+        await session.execute(
+            select(CalendarHomework)
+            .where(
+                CalendarHomework.event_id == event_id,
+                CalendarHomework.occurrence_start == occurrence_start,
+            )
+            .order_by(CalendarHomework.sort_order, CalendarHomework.id)
+        )
+    ).scalars().all()
+    assignment_titles, variant_titles = await _homework_titles(session, rows)
+    return [
+        _homework_json(row, assignment_titles, variant_titles) for row in rows
+    ]
+
+
 def _event_json(
     event: CalendarEvent,
     group_name: str | None = None,
@@ -225,6 +386,7 @@ def _event_json(
     ends_at: datetime | None = None,
     occurrence_start: datetime | None = None,
     override: CalendarEventOverride | None = None,
+    homework: list[dict] | None = None,
 ):
     series_occurrence_start = occurrence_start or starts_at or event.starts_at
     occurrence_start = override.starts_at if override and override.starts_at else (starts_at or event.starts_at)
@@ -254,6 +416,7 @@ def _event_json(
         "recurrence_count": event.recurrence_count,
         "soft_deadline": None, "deadline": None, "submitted_at": None,
         "submissions": [], "assignment_id": None,
+        "homework": homework or [],
     }
 
 
@@ -306,14 +469,33 @@ async def list_calendar(
     if student_ids:
         student_names = dict((await session.execute(select(User.id, User.username).where(User.id.in_(student_ids)))).all())
     overrides_by_event: dict[int, dict[datetime, CalendarEventOverride]] = {}
+    homework_by_occurrence: dict[tuple[int, datetime], list[dict]] = {}
     if events:
+        event_ids = [event.id for event in events]
         override_rows = (await session.execute(
             select(CalendarEventOverride).where(
-                CalendarEventOverride.event_id.in_([event.id for event in events])
+                CalendarEventOverride.event_id.in_(event_ids)
             )
         )).scalars().all()
         for override in override_rows:
             overrides_by_event.setdefault(override.event_id, {})[override.occurrence_start] = override
+
+        homework_rows = (await session.execute(
+            select(CalendarHomework)
+            .where(CalendarHomework.event_id.in_(event_ids))
+            .order_by(CalendarHomework.sort_order, CalendarHomework.id)
+        )).scalars().all()
+        homework_assignment_titles, homework_variant_titles = await _homework_titles(
+            session, homework_rows
+        )
+        for homework in homework_rows:
+            homework_by_occurrence.setdefault(
+                (homework.event_id, homework.occurrence_start), []
+            ).append(
+                _homework_json(
+                    homework, homework_assignment_titles, homework_variant_titles
+                )
+            )
 
     for event in events:
         event_overrides = overrides_by_event.get(event.id, {})
@@ -330,6 +512,7 @@ async def list_calendar(
             event_items.append(_event_json(
                 event, group_names.get(event.group_id), student_names.get(event.student_id),
                 occurrence_start, occurrence_end, occurrence_start, override,
+                homework_by_occurrence.get((event.id, occurrence_start), []),
             ))
 
         # An occurrence moved into this date range may have its original scheduled date outside it.
@@ -342,6 +525,7 @@ async def list_calendar(
                 event_items.append(_event_json(
                     event, group_names.get(event.group_id), student_names.get(event.student_id),
                     override.starts_at, override.ends_at, original_start, override,
+                    homework_by_occurrence.get((event.id, original_start), []),
                 ))
 
     assignments_stmt = select(Assignment, TestTemplate.title).join(
@@ -419,6 +603,7 @@ async def list_calendar(
             "soft_deadline": assignment.soft_deadline, "deadline": assignment.deadline,
             "submitted_at": submissions[0]["submitted_at"] if not teacher_view and submissions else None,
             "submissions": submissions, "assignment_id": assignment.id,
+            "homework": [],
         })
     return sorted(event_items + assignment_items, key=lambda item: item["start_time"] or start)
 
@@ -499,9 +684,12 @@ async def update_calendar_event(
         await session.refresh(event)
         group = await session.get(Group, event.group_id) if event.group_id else None
         student = await session.get(User, event.student_id) if event.student_id else None
+        homework = await _homework_items_for_occurrence(
+            session, event.id, occurrence_start
+        )
         return _event_json(
             event, group.name if group else None, student.username if student else None,
-            data.starts_at, data.ends_at, occurrence_start, override,
+            data.starts_at, data.ends_at, occurrence_start, override, homework,
         )
 
     if (
@@ -544,8 +732,13 @@ async def update_calendar_event(
         event.recurrence_until, event.recurrence_count,
     )
     if current_schedule != previous_schedule:
+        # Вхождения изменились: старые override и ДЗ больше не привязаны
+        # к актуальным датам серии, поэтому удаляем их вместе.
         await session.execute(
             delete(CalendarEventOverride).where(CalendarEventOverride.event_id == event.id)
+        )
+        await session.execute(
+            delete(CalendarHomework).where(CalendarHomework.event_id == event.id)
         )
     await session.commit()
     await session.refresh(event)
@@ -583,4 +776,104 @@ async def delete_calendar_event(
         await session.commit()
         return
     await session.delete(event)
+    await session.commit()
+
+
+@router.post(
+    "/events/{event_id}/homework", status_code=status.HTTP_201_CREATED
+)
+async def create_calendar_homework(
+    event_id: int,
+    data: CalendarHomeworkCreate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Добавляет домашнее задание к конкретному вхождению занятия."""
+    event = await _get_owned_event(session, event_id, current_user)
+    await _validate_homework_occurrence(session, event, data.occurrence_start)
+
+    title = (data.title or "").strip() or None
+    comment = (data.comment or "").strip() or None
+    _ensure_homework_target(data.assignment_id, data.variant_id, title)
+    await _validate_homework_refs(
+        session, current_user, data.assignment_id, data.variant_id
+    )
+
+    last_order = await session.scalar(
+        select(func.max(CalendarHomework.sort_order)).where(
+            CalendarHomework.event_id == event.id,
+            CalendarHomework.occurrence_start == data.occurrence_start,
+        )
+    )
+    homework = CalendarHomework(
+        event_id=event.id,
+        occurrence_start=data.occurrence_start,
+        assignment_id=data.assignment_id,
+        variant_id=data.variant_id,
+        title=title,
+        comment=comment,
+        sort_order=(last_order if last_order is not None else 0) + 1,
+    )
+    session.add(homework)
+    await session.commit()
+    await session.refresh(homework)
+
+    assignment_titles, variant_titles = await _homework_titles(session, [homework])
+    return _homework_json(homework, assignment_titles, variant_titles)
+
+
+@router.patch("/homework/{homework_id}")
+async def update_calendar_homework(
+    homework_id: int,
+    data: CalendarHomeworkUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Меняет цель, название или комментарий домашнего задания."""
+    homework = await session.get(CalendarHomework, homework_id)
+    if homework is None:
+        raise HTTPException(status_code=404, detail="Домашнее задание не найдено")
+    await _get_owned_event(session, homework.event_id, current_user)
+
+    fields = data.model_fields_set
+    assignment_id = (
+        data.assignment_id if "assignment_id" in fields else homework.assignment_id
+    )
+    variant_id = data.variant_id if "variant_id" in fields else homework.variant_id
+    title = (data.title if "title" in fields else homework.title) or ""
+    title = title.strip() or None
+
+    _ensure_homework_target(assignment_id, variant_id, title)
+    if "assignment_id" in fields or "variant_id" in fields:
+        await _validate_homework_refs(
+            session, current_user, assignment_id, variant_id
+        )
+
+    homework.assignment_id = assignment_id
+    homework.variant_id = variant_id
+    homework.title = title
+    if "comment" in fields:
+        homework.comment = (data.comment or "").strip() or None
+
+    await session.commit()
+    await session.refresh(homework)
+
+    assignment_titles, variant_titles = await _homework_titles(session, [homework])
+    return _homework_json(homework, assignment_titles, variant_titles)
+
+
+@router.delete(
+    "/homework/{homework_id}", status_code=status.HTTP_204_NO_CONTENT
+)
+async def delete_calendar_homework(
+    homework_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Удаляет домашнее задание у вхождения занятия."""
+    homework = await session.get(CalendarHomework, homework_id)
+    if homework is None:
+        raise HTTPException(status_code=404, detail="Домашнее задание не найдено")
+    await _get_owned_event(session, homework.event_id, current_user)
+    await session.delete(homework)
     await session.commit()

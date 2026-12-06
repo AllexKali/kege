@@ -106,6 +106,29 @@ export type CalendarColor = 'blue' | 'violet' | 'green' | 'orange' | 'rose' | 't
 export type CalendarRecurrenceUnit = 'day' | 'week' | 'month'
 export type CalendarEventScope = 'series' | 'occurrence'
 
+/** Домашнее задание к конкретному вхождению занятия. */
+export interface CalendarHomework {
+  id: number
+  occurrence_start: string
+  assignment_id: number | null
+  variant_id: number | null
+  title: string | null
+  comment: string | null
+  sort_order: number
+  assignment_title: string | null
+  variant_title: string | null
+}
+
+export interface CalendarHomeworkCreate {
+  occurrence_start: string
+  assignment_id?: number | null
+  variant_id?: number | null
+  title?: string | null
+  comment?: string | null
+}
+
+export type CalendarHomeworkUpdate = Partial<Omit<CalendarHomeworkCreate, 'occurrence_start'>>
+
 export interface CalendarItem {
   id: string
   event_id: number | null
@@ -137,6 +160,7 @@ export interface CalendarItem {
   submitted_at: string | null
   submissions: { student_id: string, student_name: string, submitted_at: string }[]
   assignment_id: number | null
+  homework: CalendarHomework[]
 }
 
 export interface CalendarEventCreate {
