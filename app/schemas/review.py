@@ -17,6 +17,7 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.schemas.rubric import RubricResponse
+from app.schemas.submission import AttachmentOut
 
 
 class CriterionScoreIn(BaseModel):
@@ -139,6 +140,11 @@ class ReviewQueueItem(BaseModel):
     submitted_at: Optional[datetime] = None
     # none — ещё не проверялся, draft — есть черновик, done — проверен.
     review_status: str = "none"
+    # Дополнительные каналы сдачи (docs/student-submissions.md, §6.4).
+    has_attachments: bool = False
+    has_code: bool = False
+    has_comment: bool = False
+    waiting_hours: int = 0
 
 
 class ReviewQueueResponse(BaseModel):
@@ -170,6 +176,11 @@ class ReviewAnswerInfo(BaseModel):
     payload: Optional[dict] = None
     user_answer: Optional[str] = None
     answered_at: Optional[datetime] = None
+    # Дополнительные каналы сдачи (docs/student-submissions.md, §6.5).
+    comment: Optional[str] = None
+    code: Optional[str] = None
+    code_language: Optional[str] = None
+    attachments: list[AttachmentOut] = Field(default_factory=list)
 
 
 class ReviewDetailResponse(BaseModel):

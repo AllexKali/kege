@@ -1,4 +1,5 @@
 import type {
+  AnswerAttachment,
   AttemptDetail,
   AttemptResult,
   AttemptSubmitItem,
@@ -39,10 +40,15 @@ export function useAttemptsApi() {
       }),
 
     /** Режим тренажёра: проверить одно задание и сразу сохранить ответ в статистику. */
-    check: (attemptId: string, taskId: string, userAnswer: string) =>
+    check: (
+      attemptId: string,
+      taskId: string,
+      userAnswer: string,
+      extras?: { comment?: string | null, code?: string | null, code_language?: string | null }
+    ) =>
       request<CheckAnswerResult>(`/api/v1/attempts/${attemptId}/check`, {
         method: 'POST',
-        body: { task_id: taskId, user_answer: userAnswer },
+        body: { task_id: taskId, user_answer: userAnswer, ...extras },
         retryPolicy: true
       }),
 
@@ -60,6 +66,32 @@ export function useAttemptsApi() {
         method: 'PUT',
         body: { answers },
         retryPolicy: true
-      })
+      }),
+
+    /** Загрузить файл решения к ответу (docs/student-submissions.md). */
+    uploadAttachment: (
+      attemptId: string,
+      taskId: string,
+      file: File,
+      options: { kind?: string, caption?: string } = {}
+    ) => {
+      const body = new FormData()
+      body.append('file', file)
+      body.append('kind', options.kind ?? 'solution')
+      if (options.caption) {
+        body.append('caption', options.caption)
+      }
+      return request<AnswerAttachment>(
+        `/api/v1/attempts/${attemptId}/answers/${taskId}/attachments`,
+        { method: 'POST', body }
+      )
+    },
+
+    /** Удалить вложение ответа. */
+    deleteAttachment: (attemptId: string, taskId: string, attachmentId: string) =>
+      request<unknown>(
+        `/api/v1/attempts/${attemptId}/answers/${taskId}/attachments/${attachmentId}`,
+        { method: 'DELETE' }
+      )
   }
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type {
+  AnswerAttachment,
   AnswerStatus,
   AssignmentResponse,
   AttemptDetail,
@@ -39,6 +40,12 @@ const attempt = ref<StartedAttempt | null>(null)
 const answers = ref<Record<string, string>>({})
 // Структурированные ответы Части 2 (подполя, план) — уходят в `payload`.
 const payloads = ref<Record<string, ExtendedAnswer>>({})
+// Дополнительные каналы сдачи (docs/student-submissions.md).
+const comments = ref<Record<string, string>>({})
+const codes = ref<Record<string, string>>({})
+const codeLanguages = ref<Record<string, string>>({})
+const attachmentsByTask = ref<Record<string, import('~/types/api').AnswerAttachment[]>>({})
+const attachmentBusy = ref<Record<string, boolean>>({})
 const statuses = ref<Record<string, AnswerStatus>>({})
 const solutions = ref<Record<string, string>>({})
 const openSolutions = ref<Record<string, boolean>>({})
@@ -130,12 +137,18 @@ const activeReviewTable = computed(() => {
   return answerTableConfig(task.number)
 })
 
-/** Есть ли по заданию содержательный ответ (текст или структура Части 2). */
+/** Есть ли по заданию содержательный ответ (текст, структура, файл, код, вопрос). */
 function hasAnswer(taskId: string): boolean {
   if ((answers.value[taskId] ?? '').trim() !== '') {
     return true
   }
-  return !isExtendedAnswerEmpty(payloads.value[taskId])
+  if (!isExtendedAnswerEmpty(payloads.value[taskId])) {
+    return true
+  }
+  if (commentOf(taskId).trim() || codeOf(taskId).trim()) {
+    return true
+  }
+  return (attachmentsByTask.value[taskId]?.length ?? 0) > 0
 }
 
 const answeredCount = computed(
@@ -167,6 +180,9 @@ const palette = computed<PaletteItem[]>(() => {
         status: task.status,
         answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
           || !isExtendedAnswerEmpty(task.payload)
+          || Boolean(task.comment?.trim())
+          || Boolean(task.code?.trim())
+          || (task.attachments?.length ?? 0) > 0
       }))
     : tasks.value.map(task => ({
         kind: 'task' as const,
@@ -238,6 +254,11 @@ function resetRun() {
   attempt.value = null
   answers.value = {}
   payloads.value = {}
+  comments.value = {}
+  codes.value = {}
+  codeLanguages.value = {}
+  attachmentsByTask.value = {}
+  attachmentBusy.value = {}
   statuses.value = {}
   solutions.value = {}
   openSolutions.value = {}
@@ -415,6 +436,92 @@ function answerOf(taskId: string): string {
   return answers.value[taskId] ?? ''
 }
 
+function commentOf(taskId: string): string {
+  return comments.value[taskId] ?? ''
+}
+
+function codeOf(taskId: string): string {
+  return codes.value[taskId] ?? ''
+}
+
+function codeLanguageOf(taskId: string): string {
+  return codeLanguages.value[taskId] ?? 'python'
+}
+
+function setComment(taskId: string, value: string): void {
+  comments.value[taskId] = value
+  markDraftPending(taskId)
+}
+
+function setCode(taskId: string, value: string): void {
+  codes.value[taskId] = value
+  markDraftPending(taskId)
+}
+
+function setCodeLanguage(taskId: string, value: string): void {
+  codeLanguages.value[taskId] = value
+  markDraftPending(taskId)
+}
+
+const activeSubmissionConfig = computed(() => activeTask.value?.submission_config ?? null)
+
+/** Загрузить фото/файл решения к текущему заданию. */
+async function uploadActiveAttachment(event: Event): Promise<void> {
+  const current = attempt.value
+  const task = activeTask.value
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!current || !task || !file) {
+    return
+  }
+  attachmentBusy.value[task.task_id] = true
+  try {
+    const created = await attemptsApi.uploadAttachment(
+      current.attempt_id,
+      task.task_id,
+      file
+    )
+    attachmentsByTask.value[task.task_id] = [
+      ...(attachmentsByTask.value[task.task_id] ?? []),
+      created
+    ]
+    toast.add({ title: 'Файл добавлен к ответу', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось загрузить файл',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    input.value = ''
+    attachmentBusy.value[task.task_id] = false
+  }
+}
+
+/** Удалить файл, приложенный к текущему заданию. */
+async function removeActiveAttachment(attachmentId: string): Promise<void> {
+  const current = attempt.value
+  const task = activeTask.value
+  if (!current || !task) {
+    return
+  }
+  attachmentBusy.value[task.task_id] = true
+  try {
+    await attemptsApi.deleteAttachment(current.attempt_id, task.task_id, attachmentId)
+    attachmentsByTask.value[task.task_id] = (
+      attachmentsByTask.value[task.task_id] ?? []
+    ).filter(item => item.id !== attachmentId)
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось удалить файл',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    attachmentBusy.value[task.task_id] = false
+  }
+}
+
 /** Ответ для таблицы подтверждения: текст или предпросмотр структуры Части 2. */
 function answerPreview(taskId: string): string {
   const text = answerOf(taskId).trim()
@@ -426,22 +533,31 @@ function answerPreview(taskId: string): string {
 }
 
 /**
- * Все поля варианта для завершения попытки: текст + структура Части 2.
+ * Все поля варианта для завершения попытки: текст + структура Части 2 + доп. каналы.
  *
- * Пустые значения тоже отправляются, чтобы backend удалил ранее сохранённый
- * черновик, если ученик очистил поле и не нажал «Сохранить ответ в поле».
+ * Пустые значения тоже отправляются, чтобы backend удалил/очистил ранее
+ * сохранённый черновик, если ученик очистил поле.
  */
 function attemptAnswerItems(): AttemptSubmitItem[] {
   return tasks.value.map(task => ({
     task_id: task.task_id,
     user_answer: answerOf(task.task_id),
-    payload: payloads.value[task.task_id] ?? undefined
+    payload: payloads.value[task.task_id] ?? undefined,
+    comment: commentOf(task.task_id),
+    code: codeOf(task.task_id),
+    code_language: codeLanguageOf(task.task_id)
   }))
 }
 
 /** Снимок одного ответа для сравнения: не изменился ли он за время запроса. */
 function draftSignature(taskId: string): string {
-  return JSON.stringify([answerOf(taskId), payloads.value[taskId] ?? null])
+  return JSON.stringify([
+    answerOf(taskId),
+    payloads.value[taskId] ?? null,
+    commentOf(taskId),
+    codeOf(taskId),
+    codeLanguageOf(taskId)
+  ])
 }
 
 /** Снимок всех ответов для localStorage (ключи правильных ответов сюда не попадают). */
@@ -450,7 +566,10 @@ function draftAnswers(): Record<string, DraftAnswer> {
   for (const task of tasks.value) {
     snapshot[task.task_id] = {
       user_answer: answerOf(task.task_id),
-      payload: payloads.value[task.task_id] ?? null
+      payload: payloads.value[task.task_id] ?? null,
+      comment: commentOf(task.task_id),
+      code: codeOf(task.task_id),
+      code_language: codeLanguageOf(task.task_id)
     }
   }
   return snapshot
@@ -533,7 +652,10 @@ async function syncDraft(showToast = false): Promise<void> {
       taskIds.map(taskId => ({
         task_id: taskId,
         user_answer: answerOf(taskId),
-        payload: payloads.value[taskId] ?? undefined
+        payload: payloads.value[taskId] ?? undefined,
+        comment: commentOf(taskId),
+        code: codeOf(taskId),
+        code_language: codeLanguageOf(taskId)
       }))
     )
     const confirmed = taskIds.filter(taskId => draftSignature(taskId) === sentSignatures.get(taskId))
@@ -633,12 +755,28 @@ async function start() {
     const initial: Record<string, string> = {}
     const restored: Record<string, AnswerStatus> = {}
     const restoredPayloads: Record<string, ExtendedAnswer> = {}
+    const initialComments: Record<string, string> = {}
+    const initialCodes: Record<string, string> = {}
+    const initialCodeLanguages: Record<string, string> = {}
+    const initialAttachments: Record<string, AnswerAttachment[]> = {}
     for (const task of started.tasks) {
       // Возобновление: подставляем ранее сохранённые ответы.
       initial[task.task_id] = task.user_answer ?? ''
       if (task.payload && typeof task.payload === 'object') {
         restoredPayloads[task.task_id] = task.payload as ExtendedAnswer
       }
+      if (task.comment) {
+        initialComments[task.task_id] = task.comment
+      }
+      if (task.code) {
+        initialCodes[task.task_id] = task.code
+      }
+      if (task.code_language) {
+        initialCodeLanguages[task.task_id] = task.code_language
+      } else if (task.submission_config?.code?.language) {
+        initialCodeLanguages[task.task_id] = task.submission_config.code.language
+      }
+      initialAttachments[task.task_id] = task.attachments ?? []
       // Статусы проверки осмысленны только в тренажёре (там проверка по заданиям).
       if (isTrainer.value && task.status) {
         restored[task.task_id] = task.status
@@ -657,9 +795,16 @@ async function start() {
       } else {
         Reflect.deleteProperty(restoredPayloads, taskId)
       }
+      initialComments[taskId] = saved.comment ?? ''
+      initialCodes[taskId] = saved.code ?? ''
+      initialCodeLanguages[taskId] = saved.code_language ?? initialCodeLanguages[taskId] ?? ''
     }
     answers.value = initial
     payloads.value = restoredPayloads
+    comments.value = initialComments
+    codes.value = initialCodes
+    codeLanguages.value = initialCodeLanguages
+    attachmentsByTask.value = initialAttachments
     statuses.value = restored
     pendingTaskIds.value = new Set(restoredPending)
     if (restoredPending.length) {
@@ -709,6 +854,8 @@ async function clearActiveAnswer(): Promise<void> {
     return
   }
   answers.value[task.task_id] = ''
+  comments.value[task.task_id] = ''
+  codes.value[task.task_id] = ''
   payloads.value = Object.fromEntries(
     Object.entries(payloads.value).filter(([taskId]) => taskId !== task.task_id)
   )
@@ -731,7 +878,12 @@ async function checkActive() {
     const res = await attemptsApi.check(
       attempt.value.attempt_id,
       task.task_id,
-      answerOf(task.task_id)
+      answerOf(task.task_id),
+      {
+        comment: commentOf(task.task_id),
+        code: codeOf(task.task_id),
+        code_language: codeLanguageOf(task.task_id)
+      }
     )
     statuses.value[task.task_id] = res.status
     if (res.solve_text) {
@@ -1150,6 +1302,107 @@ async function finishExpiredModal() {
           >
             Если связь оборвётся, ответ сохранится на этом устройстве и отправится на сервер автоматически.
           </p>
+
+          <!-- Дополнительные каналы сдачи (docs/student-submissions.md) -->
+          <div
+            v-if="isStudent && activeSubmissionConfig && (activeSubmissionConfig.comment.enabled || activeSubmissionConfig.code.enabled || activeSubmissionConfig.files.enabled)"
+            class="space-y-4 rounded-xl border border-default bg-elevated/30 p-4"
+          >
+            <p class="text-sm font-medium text-highlighted">
+              Дополнительные материалы
+            </p>
+
+            <div v-if="activeSubmissionConfig.comment.enabled" class="space-y-2">
+              <label class="text-sm font-medium text-toned">
+                {{ activeSubmissionConfig.comment.prompt || 'Комментарий или вопрос преподавателю' }}
+              </label>
+              <UTextarea
+                :model-value="commentOf(activeTask.task_id)"
+                :rows="3"
+                autoresize
+                :maxlength="activeSubmissionConfig.comment.max_length || 2000"
+                placeholder="Напишите комментарий, если нужно пояснить решение"
+                class="w-full"
+                @update:model-value="setComment(activeTask.task_id, String($event ?? ''))"
+              />
+              <p class="text-xs text-muted">
+                Комментарий виден преподавателю, но сам по себе не влияет на автоматическую проверку.
+              </p>
+            </div>
+
+            <div v-if="activeSubmissionConfig.code.enabled" class="space-y-2">
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="text-sm font-medium text-toned">Код решения</label>
+                <UInput
+                  :model-value="codeLanguageOf(activeTask.task_id)"
+                  placeholder="Язык (python, cpp, ...)"
+                  class="w-44"
+                  @update:model-value="setCodeLanguage(activeTask.task_id, String($event ?? ''))"
+                />
+              </div>
+              <UTextarea
+                :model-value="codeOf(activeTask.task_id)"
+                :rows="10"
+                autoresize
+                placeholder="Вставьте код решения"
+                class="w-full font-mono text-xs"
+                @update:model-value="setCode(activeTask.task_id, String($event ?? ''))"
+              />
+              <p class="text-xs text-muted">
+                Сейчас код сохраняется и показывается преподавателю для проверки. Автоматический запуск будет добавлен позже.
+              </p>
+            </div>
+
+            <div v-if="activeSubmissionConfig.files.enabled" class="space-y-3">
+              <div class="flex flex-wrap items-center gap-3">
+                <label class="text-sm font-medium text-toned">Фото или файлы решения</label>
+                <input
+                  :id="`answer-file-${activeTask.task_id}`"
+                  type="file"
+                  class="block text-sm text-muted file:mr-3 file:rounded-md file:border-0 file:bg-primary/10 file:px-3 file:py-2 file:text-sm file:font-medium file:text-primary hover:file:bg-primary/15"
+                  :accept="(activeSubmissionConfig.files.allowed_types || []).join(',')"
+                  :disabled="attachmentBusy[activeTask.task_id]"
+                  @change="uploadActiveAttachment"
+                >
+              </div>
+              <p class="text-xs text-muted">
+                Можно приложить фото тетради, скриншот или PDF. Максимум {{ activeSubmissionConfig.files.max_count }} файлов.
+              </p>
+
+              <div
+                v-if="(attachmentsByTask[activeTask.task_id] ?? []).length"
+                class="space-y-2"
+              >
+                <div
+                  v-for="attachment in (attachmentsByTask[activeTask.task_id] ?? [])"
+                  :key="attachment.id"
+                  class="flex items-center justify-between gap-3 rounded-lg border border-default bg-default px-3 py-2"
+                >
+                  <a
+                    :href="attachment.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    class="flex min-w-0 items-center gap-2 text-sm text-primary hover:underline"
+                  >
+                    <UIcon
+                      :name="attachment.content_type.startsWith('image/') ? 'i-lucide-image' : 'i-lucide-file'"
+                      class="size-4 shrink-0"
+                    />
+                    <span class="truncate">{{ attachment.filename }}</span>
+                    <span class="shrink-0 text-xs text-muted">{{ Math.max(1, Math.round(attachment.size / 1024)) }} КБ</span>
+                  </a>
+                  <UButton
+                    icon="i-lucide-trash-2"
+                    color="error"
+                    variant="ghost"
+                    size="xs"
+                    :loading="attachmentBusy[activeTask.task_id]"
+                    @click="removeActiveAttachment(attachment.id)"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
 
           <p
             v-if="activeIsExtended"

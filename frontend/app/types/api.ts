@@ -230,6 +230,56 @@ export interface VariantCreate {
   is_public?: boolean
 }
 
+/**
+ * Дополнительные каналы сдачи задания (docs/student-submissions.md).
+ * В БД можно хранить только включённые блоки; сервер дополняет умолчаниями.
+ */
+export type SubmissionReviewPolicy = 'auto' | 'advisory' | 'manual'
+
+export interface SubmissionCommentConfig {
+  enabled: boolean
+  required: boolean
+  max_length: number
+  prompt: string
+}
+
+export interface SubmissionFilesConfig {
+  enabled: boolean
+  required: boolean
+  max_count: number
+  max_bytes: number
+  allowed_types: string[]
+  allowed_extensions: string[]
+}
+
+export interface SubmissionCodeConfig {
+  enabled: boolean
+  required: boolean
+  language: string
+  starter_code: string
+  max_bytes: number
+  mode: 'manual' | 'auto'
+}
+
+export interface SubmissionConfig {
+  review_policy: SubmissionReviewPolicy
+  comment: SubmissionCommentConfig
+  files: SubmissionFilesConfig
+  code: SubmissionCodeConfig
+}
+
+/** Вложение ответа ученика (фото решения, PDF, скриншот). */
+export interface AnswerAttachment {
+  id: string
+  media_id: string
+  filename: string
+  content_type: string
+  size: number
+  kind: string
+  caption: string | null
+  url: string
+}
+
 /** Создание задания в конструкторе (Этап 2). */
 export interface TaskCreate {
   exam_number: number
@@ -242,6 +292,7 @@ export interface TaskCreate {
   solve_text?: string | null
   answer_spec?: Record<string, unknown> | null
   scoring_config?: Record<string, unknown> | null
+  submission_config?: SubmissionConfig | null
   stimulus_id?: string | null
   /** Переиспользовать существующее задание вместо создания нового. */
   task_id?: string | null
@@ -255,6 +306,9 @@ export interface MediaResponse {
   size: number
   subject: string | null
   variant_id: number | null
+  /** Заполнен для файлов сдачи (вложения ответа). */
+  answer_id?: string | null
+  scope?: string
   url: string
 }
 
@@ -320,6 +374,7 @@ export interface TaskPreview {
   answer_type?: string
   answer_spec?: Record<string, unknown> | null
   scoring_config?: Record<string, unknown> | null
+  submission_config?: SubmissionConfig | null
   stimulus_id?: string | null
   /** Автор задания: править может только он (или администратор). */
   author_id?: string | null
@@ -377,6 +432,7 @@ export interface KnowledgeTask {
   is_hidden: boolean
   answer_spec: Record<string, unknown> | null
   scoring_config: Record<string, unknown> | null
+  submission_config: SubmissionConfig | null
   stimulus_id: string | null
   stimulus: StimulusRef | null
   author_id: string | null
@@ -402,6 +458,7 @@ export interface KnowledgeTaskCreate {
   solve_text?: string | null
   answer_spec?: Record<string, unknown> | null
   scoring_config?: Record<string, unknown> | null
+  submission_config?: SubmissionConfig | null
   stimulus_id?: string | null
 }
 
@@ -441,6 +498,7 @@ export interface TaskUpdate {
   answer_type?: string
   answer_spec?: Record<string, unknown> | null
   scoring_config?: Record<string, unknown> | null
+  submission_config?: SubmissionConfig | null
   stimulus_id?: string | null
 }
 
@@ -619,6 +677,12 @@ export interface AttemptTask {
   stimulus?: StimulusPreview | null
   /** Структурированный ответ Части 2 (подполя, план). */
   payload?: Record<string, unknown> | null
+  /** Дополнительные каналы сдачи (docs/student-submissions.md). */
+  submission_config?: SubmissionConfig | null
+  comment?: string | null
+  code?: string | null
+  code_language?: string | null
+  attachments?: AnswerAttachment[]
 }
 
 export interface StartedAttempt {
@@ -638,6 +702,9 @@ export interface AttemptSubmitItem {
   task_id: string
   user_answer: string
   payload?: Record<string, unknown> | null
+  comment?: string | null
+  code?: string | null
+  code_language?: string | null
 }
 
 export interface AttemptResult {
@@ -730,6 +797,12 @@ export interface AttemptTaskDetail {
   stimulus?: StimulusPreview | null
   /** Структурированный ответ Части 2 (подполя, план). */
   payload?: Record<string, unknown> | null
+  /** Дополнительные каналы сдачи (docs/student-submissions.md). */
+  comment?: string | null
+  code?: string | null
+  code_language?: string | null
+  attachments?: AnswerAttachment[]
+  submission_config?: SubmissionConfig | null
   /** Результат ручной проверки Части 2 (ТЗ, 10.4). */
   review?: ReviewResult | null
   /** Эталонный ответ рубрики (показывается при `show_answers`). */
@@ -804,6 +877,10 @@ export interface ReviewQueueItem {
   answered_at: string | null
   submitted_at: string | null
   review_status: 'none' | 'draft' | 'done'
+  has_attachments?: boolean
+  has_code?: boolean
+  has_comment?: boolean
+  waiting_hours?: number
 }
 
 export interface ReviewQueueResponse {
@@ -833,6 +910,10 @@ export interface ReviewAnswerInfo {
   payload?: Record<string, unknown> | null
   user_answer?: string | null
   answered_at?: string | null
+  comment?: string | null
+  code?: string | null
+  code_language?: string | null
+  attachments?: AnswerAttachment[]
 }
 
 /** Полное состояние экрана проверки (ТЗ, раздел 10.2). */

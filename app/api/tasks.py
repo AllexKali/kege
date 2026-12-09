@@ -19,6 +19,10 @@ from app.api.access import (
 )
 from app.core.grading import task_max_points
 from app.schemas.answer_spec import validate_task_config
+from app.services.submission_config import (
+    normalize_submission_config,
+    validate_submission_config,
+)
 from app.subjects import get_profile
 from app.models.models import (
     Assignment,
@@ -408,6 +412,7 @@ class TaskPreview(BaseModel):
     answer_type: str = "text"
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
+    submission_config: Optional[dict] = None
     stimulus_id: Optional[uuid.UUID] = None
     # Автор задания: править задание может только он (или администратор).
     author_id: Optional[uuid.UUID] = None
@@ -472,6 +477,7 @@ async def get_variant_details(
             answer_type=task.answer_type,
             answer_spec=task.answer_spec,
             scoring_config=task.scoring_config,
+            submission_config=task.submission_config,
             stimulus_id=task.stimulus_id,
             author_id=task.author_id,
             files=[TaskFilePreview.model_validate(f) for f in task.files],
@@ -633,6 +639,9 @@ class TaskUpdate(BaseModel):
     answer_type: Optional[str] = Field(None, description="Тип ответа из реестра виджетов")
     answer_spec: Optional[dict] = Field(None, description="Разметка ответа (JSON)")
     scoring_config: Optional[dict] = Field(None, description="Правила проверки (JSON)")
+    submission_config: Optional[dict] = Field(
+        None, description="Дополнительные каналы сдачи: файлы, код, комментарий (JSON)"
+    )
     stimulus_id: Optional[uuid.UUID] = Field(None, description="Общее условие (Stimulus)")
 
 
@@ -654,6 +663,7 @@ class TaskResponse(BaseModel):
     answer_type: str = "text"
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
+    submission_config: Optional[dict] = None
     stimulus_id: Optional[uuid.UUID] = None
 
     class Config:
@@ -668,6 +678,7 @@ def _task_validation_errors(task: Task, data: TaskUpdate) -> list[str]:
     прежнее поведение и профиль не навязывает.
     """
     profile = get_profile(task.subject)
+    submission_errors = validate_submission_config(data.submission_config)
     if task.is_free_response:
         answer_type = data.answer_type if data.answer_type is not None else task.answer_type
         answer_spec = data.answer_spec if data.answer_spec is not None else task.answer_spec
@@ -681,9 +692,9 @@ def _task_validation_errors(task: Task, data: TaskUpdate) -> list[str]:
         )
         if data.max_score is not None and data.max_score <= 0:
             errors.append("Максимум баллов должен быть больше нуля")
-        return errors
+        return submission_errors + errors
     if profile is None:
-        return []
+        return submission_errors
 
     exam_number = data.exam_number if data.exam_number is not None else task.exam_number
     # При смене номера задания профиль может требовать другую часть и максимум
@@ -720,7 +731,7 @@ def _task_validation_errors(task: Task, data: TaskUpdate) -> list[str]:
         scoring_config=scoring_config,
         key=key,
     )
-    return errors
+    return submission_errors + errors
 
 
 async def _ensure_stimulus_owned(
@@ -769,6 +780,7 @@ async def update_task(
             data.answer_type,
             data.answer_spec,
             data.scoring_config,
+            data.submission_config,
         )
     )
     if structural:
@@ -826,6 +838,8 @@ async def update_task(
         task.answer_spec = data.answer_spec
     if data.scoring_config is not None:
         task.scoring_config = data.scoring_config
+    if "submission_config" in data.model_fields_set:
+        task.submission_config = normalize_submission_config(data.submission_config)
     # Привязка/отвязка группы (stimulus): срабатывает и на явный null —
     # иначе нельзя убрать задание из группы. Отсутствие поля в запросе
     # привязку не трогает. Привязаться можно только к своей группе (ТЗ, раздел 8).

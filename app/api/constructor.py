@@ -31,6 +31,7 @@ from app.models.models import (
     User,
 )
 from app.schemas.answer_spec import validate_task_config
+from app.services.submission_config import normalize_submission_config, validate_submission_config
 from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
 from app.subjects import get_profile
 
@@ -60,6 +61,7 @@ class TaskCreate(BaseModel):
     solve_text: Optional[str] = None
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
+    submission_config: Optional[dict] = None
     stimulus_id: Optional[uuid.UUID] = None
     # Привязка уже существующего задания (переиспользование вместо создания).
     task_id: Optional[uuid.UUID] = None
@@ -87,6 +89,7 @@ class ImportedTask(BaseModel):
     solve_text: Optional[str] = None
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
+    submission_config: Optional[dict] = None
     stimulus_ref: Optional[str] = None
 
 
@@ -162,7 +165,19 @@ def _require_profile(subject: str):
     return profile
 
 
-def _resolve_fields(profile, *, exam_number, part, max_score, answer_type, key, answer_spec, scoring_config, kind):
+def _resolve_fields(
+    profile,
+    *,
+    exam_number,
+    part,
+    max_score,
+    answer_type,
+    key,
+    answer_spec,
+    scoring_config,
+    submission_config,
+    kind,
+):
     """Проверяет поля задания по профилю и возвращает (part, max_score).
 
     Ошибки собираются в один список и превращаются в 422 с понятным текстом.
@@ -189,6 +204,7 @@ def _resolve_fields(profile, *, exam_number, part, max_score, answer_type, key, 
         scoring_config=scoring_config,
         key=key,
     )
+    errors += validate_submission_config(submission_config)
     if errors:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -297,6 +313,7 @@ async def add_task(
             key=key,
             answer_spec=payload.answer_spec,
             scoring_config=payload.scoring_config,
+            submission_config=payload.submission_config,
             kind=template.kind,
         )
         task = Task(
@@ -313,6 +330,7 @@ async def add_task(
             solve_text=payload.solve_text,
             answer_spec=payload.answer_spec,
             scoring_config=payload.scoring_config,
+            submission_config=normalize_submission_config(payload.submission_config),
             stimulus_id=payload.stimulus_id,
             subject=template.subject,
             author_id=current_user.id,
@@ -475,6 +493,7 @@ async def export_variant(
             solve_text=task.solve_text,
             answer_spec=task.answer_spec,
             scoring_config=task.scoring_config,
+            submission_config=task.submission_config,
             stimulus_ref=stimulus_refs.get(task.stimulus_id) if task.stimulus_id else None,
         )
         for task, _order in rows
@@ -551,6 +570,7 @@ async def import_variant_json(
             scoring_config=item.scoring_config,
             key=item.key,
         )
+        errors += validate_submission_config(item.submission_config)
         if errors:
             _fail(f"Задание №{index}: " + "; ".join(errors))
         resolved.append((item, part, max_score))
@@ -598,6 +618,7 @@ async def import_variant_json(
             solve_text=item.solve_text,
             answer_spec=item.answer_spec,
             scoring_config=item.scoring_config,
+            submission_config=normalize_submission_config(item.submission_config),
             stimulus_id=stimulus_map[item.stimulus_ref].id if item.stimulus_ref else None,
             subject=document.subject,
             author_id=current_user.id,
@@ -653,6 +674,7 @@ def _clone_task(source: Task, *, subject: str, author_id: Optional[uuid.UUID] = 
         is_hidden=source.is_hidden,
         answer_spec=source.answer_spec,
         scoring_config=source.scoring_config,
+        submission_config=source.submission_config,
         stimulus_id=source.stimulus_id,
         subject=subject,
         author_id=author_id,

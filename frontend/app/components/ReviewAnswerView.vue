@@ -16,9 +16,17 @@ const props = withDefaults(defineProps<{
   fields: ReviewAnswerField[]
   annotations?: ReviewAnnotation[]
   disabled?: boolean
+  comment?: string | null
+  code?: string | null
+  codeLanguage?: string | null
+  attachments?: Array<{ id: string, filename: string, content_type: string, size: number, url: string }>
 }>(), {
   annotations: () => [],
-  disabled: false
+  disabled: false,
+  comment: null,
+  code: null,
+  codeLanguage: null,
+  attachments: () => []
 })
 
 const emit = defineEmits<{
@@ -122,6 +130,71 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
     >
       У этого задания нет структурированного ответа.
     </p>
+
+    <div v-if="comment" class="space-y-1">
+      <p class="text-sm font-medium text-highlighted">
+        Комментарий ученика
+      </p>
+      <div class="rounded-lg border border-default bg-elevated/40 px-3 py-2 text-sm whitespace-pre-wrap text-toned">
+        {{ comment }}
+      </div>
+    </div>
+
+    <div v-if="code" class="space-y-1">
+      <div class="flex items-center gap-2">
+        <p class="text-sm font-medium text-highlighted">
+          Код ученика
+        </p>
+        <UBadge
+          v-if="codeLanguage"
+          :label="codeLanguage"
+          color="neutral"
+          variant="subtle"
+          size="xs"
+        />
+      </div>
+      <pre class="overflow-auto rounded-lg border border-default bg-elevated/40 px-3 py-2 text-xs leading-relaxed text-toned"><code>{{ code }}</code></pre>
+    </div>
+
+    <div v-if="attachments.length" class="space-y-2">
+      <p class="text-sm font-medium text-highlighted">
+        Прикреплённые файлы
+      </p>
+      <div class="space-y-2">
+        <a
+          v-for="attachment in attachments"
+          :key="attachment.id"
+          :href="attachment.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm text-primary hover:bg-elevated/60"
+        >
+          <UIcon
+            :name="attachment.content_type.startsWith('image/') ? 'i-lucide-image' : 'i-lucide-file'"
+            class="size-4 shrink-0"
+          />
+          <span class="truncate">{{ attachment.filename }}</span>
+          <span class="shrink-0 text-xs text-muted">{{ Math.max(1, Math.round(attachment.size / 1024)) }} КБ</span>
+        </a>
+      </div>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <a
+          v-for="attachment in attachments.filter(item => item.content_type.startsWith('image/'))"
+          :key="`img-${attachment.id}`"
+          :href="attachment.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="block overflow-hidden rounded-lg border border-default bg-elevated/20"
+        >
+          <img
+            :src="attachment.url"
+            :alt="attachment.filename"
+            class="max-h-80 w-full object-contain"
+            loading="lazy"
+          >
+        </a>
+      </div>
+    </div>
 
     <p
       v-else-if="!disabled"

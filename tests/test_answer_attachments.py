@@ -1,0 +1,299 @@
+﻿"""Тесты дополнительных каналов сдачи: файлы, код, комментарий."""
+
+from io import BytesIO
+import uuid
+
+from app.core.database import AsyncSessionLocal
+from app.models.models import Task, TestTemplateTask
+from sqlalchemy import select, update
+
+
+async def _start(client, headers, assignment_id):
+    resp = await client.post(
+        "/api/v1/attempts/start",
+        json={"assignment_id": assignment_id},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()
+
+
+async def _enable_submission(task_id):
+    task_uuid = uuid.UUID(str(task_id))
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(Task)
+            .where(Task.id == task_uuid)
+            .values(
+                submission_config={
+                    "review_policy": "manual",
+                    "comment": {"enabled": True, "required": False, "max_length": 2000, "prompt": "Вопрос"},
+                    "files": {
+                        "enabled": True,
+                        "required": False,
+                        "max_count": 3,
+                        "max_bytes": 1024 * 1024,
+                        "allowed_types": ["image/png"],
+                        "allowed_extensions": [".png"],
+                    },
+                    "code": {
+                        "enabled": True,
+                        "required": False,
+                        "language": "python",
+                        "starter_code": "",
+                        "max_bytes": 10000,
+                        "mode": "manual",
+                    },
+                }
+            )
+        )
+        await session.commit()
+
+
+async def _first_task_id(test_template_id):
+    async with AsyncSessionLocal() as session:
+        row = await session.execute(
+            select(TestTemplateTask.task_id)
+            .where(TestTemplateTask.test_template_id == test_template_id)
+            .order_by(TestTemplateTask.order)
+            .limit(1)
+        )
+        return row.scalar_one()
+
+
+async def test_upload_attachment_and_save_extras(client, student_headers, enrolled_assignment, tmp_path, monkeypatch):
+    monkeypatch.setenv("MEDIA_ROOT", str(tmp_path))
+    # settings is cached; patch attribute directly
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    # Save comment + code draft
+    resp = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "42",
+                    "comment": "Не понял условие",
+                    "code": "print(42)",
+                    "code_language": "python",
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert resp.status_code == 200, resp.text
+
+    # Upload attachment
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("solution.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    attachment = resp.json()
+    assert attachment["filename"] == "solution.png"
+    assert attachment["url"].startswith("/api/v1/media/")
+
+    # Attempt detail shows extras and attachment
+    detail = (await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)).json()
+    task = next(item for item in detail["tasks"] if item["task_id"] == task_id)
+    assert task["comment"] == "Не понял условие"
+    assert task["code"] == "print(42)"
+    assert task["code_language"] == "python"
+    assert len(task["attachments"]) == 1
+    assert task["submission_config"]["files"]["enabled"] is True
+
+    # Media is readable by student
+    media_id = attachment["media_id"]
+    media_resp = await client.get(f"/api/v1/media/{media_id}", headers=student_headers)
+    assert media_resp.status_code == 200
+    assert media_resp.content.startswith(b"\x89PNG")
+
+
+async def test_attachment_respects_config(client, student_headers, enrolled_assignment, tmp_path, monkeypatch):
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    # files disabled by default
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("solution.png", BytesIO(b"png"), "image/png")},
+        headers=student_headers,
+    )
+    assert resp.status_code == 422
+
+async def test_upload_after_submit_requires_resubmit(client, teacher_headers, student_headers, enrolled_assignment, tmp_path, monkeypatch):
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    # Upload before submit is allowed
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("a.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert resp.status_code == 201, resp.text
+
+    # Submit attempt
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": task_id, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    # Upload after submit is blocked when resubmit is not allowed
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("b.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert resp.status_code == 400
+
+
+async def test_upload_after_submit_with_resubmit_marks_pending_review(
+    client, teacher_headers, student_headers, seeded_variant, tmp_path, monkeypatch
+):
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    # Create assignment that allows resubmitting manual-review answers.
+    group_resp = await client.post("/api/v1/groups/", json={"name": "Resubmit group"}, headers=teacher_headers)
+    assert group_resp.status_code == 201, group_resp.text
+    group_id = group_resp.json()["id"]
+
+    assignment_resp = await client.post(
+        "/api/v1/assignments/",
+        json={
+            "test_template_id": seeded_variant["test_template_id"],
+            "group_id": group_id,
+            "allow_resubmit_part2": True,
+        },
+        headers=teacher_headers,
+    )
+    assert assignment_resp.status_code == 201, assignment_resp.text
+    assignment_id = assignment_resp.json()["id"]
+
+    groups = (await client.get("/api/v1/groups/", headers=teacher_headers)).json()
+    code = next(g["invite_code"] for g in groups if g["id"] == group_id)
+    join = await client.post("/api/v1/groups/join", json={"invite_code": code}, headers=student_headers)
+    assert join.status_code == 200, join.text
+
+    task_id = str(await _first_task_id(seeded_variant["test_template_id"]))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    # Submit first.
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": task_id, "user_answer": "42", "comment": "первый"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    # Upload after submit is allowed for manual-review task and reopens review.
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("late.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert resp.status_code == 201, resp.text
+
+    detail = (await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)).json()
+    task = next(item for item in detail["tasks"] if item["task_id"] == task_id)
+    assert task["status"] == "pending_review"
+    assert len(task["attachments"]) == 1
+
+
+async def test_review_queue_flags_for_code_and_attachments(
+    client, teacher_headers, student_headers, enrolled_assignment, tmp_path, monkeypatch
+):
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "42",
+                    "comment": "Есть вопрос",
+                    "code": "print(1)",
+                    "code_language": "python",
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    upload = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("solution.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert upload.status_code == 201, upload.text
+
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": task_id, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    queue = (await client.get("/api/v1/reviews/queue?only_pending=true", headers=teacher_headers)).json()
+    item = next(entry for entry in queue["items"] if entry["attempt_id"] == attempt_id)
+    assert item["has_attachments"] is True
+    assert item["has_code"] is True
+    assert item["has_comment"] is True
+
+    only_code = (
+        await client.get("/api/v1/reviews/queue?only_pending=true&has_code=true", headers=teacher_headers)
+    ).json()
+    assert any(entry["attempt_id"] == attempt_id for entry in only_code["items"])
+
+    no_attachments = (
+        await client.get(
+            "/api/v1/reviews/queue?only_pending=true&has_attachments=false", headers=teacher_headers
+        )
+    ).json()
+    assert not any(entry["attempt_id"] == attempt_id for entry in no_attachments["items"])

@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import uuid
 from pathlib import Path
 
@@ -55,6 +56,8 @@ def store_media(
     subject: str | None = None,
     author_id: uuid.UUID | None = None,
     variant_id: int | None = None,
+    answer_id: uuid.UUID | None = None,
+    scope: str = "content",
 ) -> MediaAsset:
     """Сохраняет файл на диск и возвращает (не добавленную в сессию) запись.
 
@@ -75,6 +78,10 @@ def store_media(
         subject=subject,
         author_id=author_id,
         variant_id=variant_id,
+        answer_id=answer_id,
+        scope=scope,
+        checksum=hashlib.sha256(data).hexdigest(),
+        storage_backend="local",
     )
 
 

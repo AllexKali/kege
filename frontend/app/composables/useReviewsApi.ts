@@ -20,6 +20,9 @@ export interface ReviewQueueParams {
   task_number?: number
   subject?: string
   only_pending?: boolean
+  has_attachments?: boolean
+  has_code?: boolean
+  has_comment?: boolean
 }
 
 export function useReviewsApi() {
@@ -33,6 +36,9 @@ export function useReviewsApi() {
     if (params.task_number != null) query.set('task_number', String(params.task_number))
     if (params.subject) query.set('subject', params.subject)
     if (params.only_pending != null) query.set('only_pending', String(params.only_pending))
+    if (params.has_attachments != null) query.set('has_attachments', String(params.has_attachments))
+    if (params.has_code != null) query.set('has_code', String(params.has_code))
+    if (params.has_comment != null) query.set('has_comment', String(params.has_comment))
     const qs = query.toString()
     return qs ? `?${qs}` : ''
   }

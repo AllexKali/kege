@@ -1,6 +1,6 @@
 # Архитектура backend KEGE Platform
 
-Статус: **актуально для основной ветки `main` (тег `v0.12.0`, head миграций `b4d5e6f7a8b9`)**.  
+Статус: **актуально для основной ветки `main` (тег `v0.13.0`, head миграций `e1f2a3b4c5d6`)**.  
 Документ описывает backend как он есть в коде, а не проектное видение. Кабинет репетитора в `main` отсутствует: его код живёт в ветке `tutor-cabinet-phase-1`.
 
 Аудитория: разработчики, системные аналитики, тестировщики, девопсы.  
@@ -149,10 +149,10 @@ nginx/                          # reverse proxy (prod)
 
 - `create_app(*, docs_enabled=None)` собирает FastAPI-приложение;
 - `app = create_app()` — экземпляр для uvicorn (`app.main:app`);
-- версия OpenAPI — `1.0.0` (не путать с релизным тегом `v0.12.0`);
+- версия OpenAPI — `1.0.0` (не путать с релизным тегом `v0.13.0`);
 - `docs_enabled` управляет `/docs`, `/redoc`, `/openapi.json`; в проде `DOCS_ENABLED=false`;
 - CORS настраивается из `settings.cors_origins_list`;
-- подключены 18 роутеров (см. раздел 9);
+- подключены 19 роутеров (см. раздел 9);
 - `GET /` — приветствие;
 - `GET /health` — проверка БД (`SELECT 1`), при ошибке `503`.
 
@@ -280,7 +280,7 @@ AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, expire_
 
 - Скрипты — `migrations/versions/`.
 - Цепочка линейная, один head.
-- На `main` head — `b4d5e6f7a8b9`.
+- На `main` head — `e1f2a3b4c5d6`.
 - На `tutor-cabinet-phase-1` head — `d1a2b3c4e5f6`.
 - Контейнер `web` при старте выполняет `alembic upgrade head` (см. `Dockerfile` CMD).
 - Новая миграция:
@@ -1220,4 +1220,4 @@ docker compose exec -T web python -m pytest tests/test_attempts.py -k test_submi
 
 ---
 
-*Документ актуален для `v0.12.0` (ветка `main`, head миграций `b4d5e6f7a8b9`). При расхождении документа и кода приоритет у кода.*
+*Документ актуален для `v0.13.0` (ветка `main`, head миграций `e1f2a3b4c5d6`). При расхождении документа и кода приоритет у кода.*

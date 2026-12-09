@@ -19,6 +19,7 @@ from app.api.student_profiles import router as student_profiles_router
 from app.api.groups import router as groups_router
 from app.api.assignments import router as assignments_router
 from app.api.attempts import router as attempts_router
+from app.api.answer_attachments import router as answer_attachments_router
 from app.api.analytics import router as analytics_router
 from app.api.analytics_mastery import router as analytics_mastery_router
 from app.api.tasks import router as tasks_router
@@ -183,6 +184,7 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
     app.include_router(groups_router)
     app.include_router(assignments_router)
     app.include_router(attempts_router)
+    app.include_router(answer_attachments_router)
     app.include_router(analytics_router)
     app.include_router(analytics_mastery_router)
     app.include_router(tasks_router)

@@ -5,6 +5,7 @@ import type {
   RubricPayload,
   StimulusResponse,
   SubjectProfile,
+  SubmissionConfig,
   TaskFilePreview,
   TaskPreview
 } from '~/types/api'
@@ -78,6 +79,16 @@ const text = ref('')
 const key = ref('')
 const comment = ref('')
 const solveText = ref('')
+
+// --- дополнительные каналы сдачи (docs/student-submissions.md)
+const submissionEnabled = ref(false)
+const submissionCommentEnabled = ref(false)
+const submissionCommentPrompt = ref('Комментарий или вопрос преподавателю')
+const submissionFilesEnabled = ref(false)
+const submissionFilesMaxCount = ref(5)
+const submissionCodeEnabled = ref(false)
+const submissionCodeLanguage = ref('python')
+const submissionReviewPolicy = ref<'auto' | 'advisory' | 'manual'>('auto')
 
 // --- разметка ответа
 const rowsText = ref('')
@@ -272,6 +283,7 @@ function fillDefaults() {
     : null
   attachments.value = []
   pendingAttachments.value = []
+  fillSubmissionConfig(null)
   // Быстрое создание из группы: сразу подставляем её общее условие.
   stimulusId.value = props.initialStimulusId ?? ''
   resetRubric()
@@ -284,6 +296,53 @@ function resetRubric() {
   rubricReasons.value = []
   rubricCriteria.value = []
   rubricTaskMaxScore.value = null
+}
+
+/** Заполняет настройки дополнительных каналов из сохранённого задания. */
+function fillSubmissionConfig(config: SubmissionConfig | null | undefined): void {
+  const comment = config?.comment
+  const files = config?.files
+  const code = config?.code
+  submissionEnabled.value = Boolean(comment?.enabled || files?.enabled || code?.enabled)
+  submissionCommentEnabled.value = Boolean(comment?.enabled)
+  submissionCommentPrompt.value = comment?.prompt || 'Комментарий или вопрос преподавателю'
+  submissionFilesEnabled.value = Boolean(files?.enabled)
+  submissionFilesMaxCount.value = files?.max_count ?? 5
+  submissionCodeEnabled.value = Boolean(code?.enabled)
+  submissionCodeLanguage.value = code?.language || 'python'
+  submissionReviewPolicy.value = config?.review_policy ?? 'auto'
+}
+
+/** Конфиг для backend; null означает «без дополнительных каналов». */
+function buildSubmissionConfig(): SubmissionConfig | null {
+  if (!submissionEnabled.value) {
+    return null
+  }
+  return {
+    review_policy: submissionReviewPolicy.value,
+    comment: {
+      enabled: submissionCommentEnabled.value,
+      required: false,
+      max_length: 2000,
+      prompt: submissionCommentEnabled.value ? submissionCommentPrompt.value : ''
+    },
+    files: {
+      enabled: submissionFilesEnabled.value,
+      required: false,
+      max_count: submissionFilesMaxCount.value,
+      max_bytes: 0,
+      allowed_types: [],
+      allowed_extensions: []
+    },
+    code: {
+      enabled: submissionCodeEnabled.value,
+      required: false,
+      language: submissionCodeLanguage.value,
+      starter_code: '',
+      max_bytes: 131072,
+      mode: 'manual'
+    }
+  }
 }
 
 function fillFromTask(task: TaskPreview | KnowledgeTask) {
@@ -315,6 +374,7 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
   scoringConfig.value = props.freeResponse
     ? (task.scoring_config ?? defaultScoringConfig(answerType.value, freeTaskMaxScore.value))
     : null
+  fillSubmissionConfig((task as TaskPreview & { submission_config?: SubmissionConfig | null }).submission_config ?? (task as KnowledgeTask).submission_config)
   attachments.value = [...(task.files ?? [])]
   pendingAttachments.value = []
   resetRubric()
@@ -678,6 +738,7 @@ async function save() {
   }
 
   const answerSpec = buildAnswerSpec()
+  const submissionConfig = buildSubmissionConfig()
   saving.value = true
   try {
     let savedTaskId: string
@@ -690,6 +751,7 @@ async function save() {
         answer_type: answerType.value,
         answer_spec: answerSpec,
         scoring_config: scoringConfig,
+        submission_config: submissionConfig,
         stimulus_id: stimulusId.value || null,
         text: text.value,
         key: key.value,
@@ -702,6 +764,7 @@ async function save() {
         answer_type: answerType.value,
         answer_spec: answerSpec,
         scoring_config: scoringConfig,
+        submission_config: submissionConfig,
         stimulus_id: stimulusId.value || null,
         text: text.value,
         key: key.value,
@@ -720,6 +783,7 @@ async function save() {
         answer_type: answerType.value,
         answer_spec: answerSpec,
         scoring_config: scoringConfig,
+        submission_config: submissionConfig,
         stimulus_id: stimulusId.value || null,
         text: text.value,
         key: key.value,
@@ -1467,6 +1531,92 @@ async function save() {
           соответствие/пропуски/последовательность — позиционная проверка,
           множественный выбор — по множеству, короткий текст — точное совпадение.
         </p>
+
+        <!-- Дополнительные каналы сдачи (docs/student-submissions.md) -->
+        <div class="space-y-4 rounded-lg border border-default p-4">
+          <div>
+            <p class="text-sm font-medium text-highlighted">
+              Дополнительные поля ответа
+            </p>
+            <p class="mt-1 text-xs text-muted">
+              Ученик сможет приложить фото решения, файл или код, а также оставить комментарий. На первом этапе код проверяется преподавателем вручную.
+            </p>
+          </div>
+
+          <UCheckbox
+            v-model="submissionEnabled"
+            label="Включить дополнительные каналы для этого задания"
+          />
+
+          <template v-if="submissionEnabled">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <UCheckbox
+                v-model="submissionCommentEnabled"
+                label="Комментарий или вопрос ученика"
+              />
+              <UCheckbox
+                v-model="submissionFilesEnabled"
+                label="Фото и файлы решения"
+              />
+            </div>
+
+            <div v-if="submissionCommentEnabled" class="space-y-2">
+              <UFormField label="Подпись поля комментария">
+                <UInput
+                  v-model="submissionCommentPrompt"
+                  class="w-full"
+                  maxlength="255"
+                  placeholder="Комментарий или вопрос преподавателю"
+                />
+              </UFormField>
+            </div>
+
+            <div v-if="submissionFilesEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <UFormField label="Максимум файлов">
+                <UInput
+                  v-model.number="submissionFilesMaxCount"
+                  type="number"
+                  min="1"
+                  max="20"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
+
+            <UCheckbox
+              v-model="submissionCodeEnabled"
+              label="Код решения (сохраняется и проверяется преподавателем)"
+            />
+
+            <div v-if="submissionCodeEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <UFormField label="Язык по умолчанию">
+                <UInput
+                  v-model="submissionCodeLanguage"
+                  class="w-full"
+                  maxlength="32"
+                  placeholder="python"
+                />
+              </UFormField>
+            </div>
+
+            <UFormField
+              label="Проверка ответа"
+              :description="submissionFilesEnabled || submissionCodeEnabled
+                ? 'Файлы и код по умолчанию уходят преподавателю на ручную проверку.'
+                : 'Комментарий не влияет на автоматическую проверку.'"
+            >
+              <USelect
+                v-model="submissionReviewPolicy"
+                :items="[
+                  { label: 'Автоматически', value: 'auto' },
+                  { label: 'Автоматически + посмотреть', value: 'advisory' },
+                  { label: 'Только вручную', value: 'manual' }
+                ]"
+                class="w-full"
+              />
+            </UFormField>
+          </template>
+        </div>
 
         <!-- Группа номеров (общее условие) -->
         <div class="space-y-3 rounded-lg border border-default p-4">

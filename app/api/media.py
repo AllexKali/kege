@@ -15,11 +15,19 @@ from fastapi.responses import Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
-from app.api.access import can_access_variant, has_subject, is_admin
+from app.api.access import can_access_student, can_access_variant, has_subject, is_admin
 from app.api.deps import get_current_user, require_role
 from app.core.business_log import log_event
 from app.core.database import get_db
-from app.models.models import MediaAsset, Task, TestAttempt, TestTemplate, TestTemplateTask, User
+from app.models.models import (
+    MediaAsset,
+    StudentAnswer,
+    Task,
+    TestAttempt,
+    TestTemplate,
+    TestTemplateTask,
+    User,
+)
 from app.services.media_service import (
     MediaValidationError,
     delete_media_file,
@@ -50,6 +58,8 @@ class MediaResponse(BaseModel):
     size: int
     subject: Optional[str] = None
     variant_id: Optional[int] = None
+    answer_id: Optional[uuid.UUID] = None
+    scope: str = "content"
     url: str
 
 
@@ -61,6 +71,8 @@ def _to_response(asset: MediaAsset) -> MediaResponse:
         size=asset.size,
         subject=asset.subject,
         variant_id=asset.variant_id,
+        answer_id=asset.answer_id,
+        scope=asset.scope,
         url=f"/api/v1/media/{asset.id}",
     )
 
@@ -146,6 +158,36 @@ async def download_media(
     allowed = False
     if is_admin(current_user) or asset.author_id == current_user.id:
         allowed = True
+    elif asset.answer_id is not None:
+        # Вложение сдачи: доступ только владельцу ответа и преподавателю,
+        # который ведёт этого ученика по предмету задания. Привязка к варианту
+        # здесь намеренно не учитывается — иначе чужую работу увидел бы любой
+        # ученик с попыткой по тому же варианту.
+        answer = (
+            await session.execute(
+                select(StudentAnswer).where(StudentAnswer.id == asset.answer_id)
+            )
+        ).scalar_one_or_none()
+        if answer is not None:
+            attempt = (
+                await session.execute(
+                    select(TestAttempt).where(TestAttempt.id == answer.attempt_id)
+                )
+            ).scalar_one_or_none()
+            task = (
+                await session.execute(select(Task).where(Task.id == answer.task_id))
+            ).scalar_one_or_none()
+            if attempt is not None and task is not None:
+                if attempt.student_id == current_user.id:
+                    allowed = True
+                elif (
+                    "teacher" in {role.name for role in current_user.roles}
+                    or "admin" in {role.name for role in current_user.roles}
+                ):
+                    allowed = (
+                        await has_subject(session, current_user, task.subject)
+                        and await can_access_student(session, current_user, attempt.student_id)
+                    )
     elif asset.variant_id is not None:
         variant = (
             await session.execute(select(TestTemplate).where(TestTemplate.id == asset.variant_id))
@@ -201,6 +243,11 @@ async def delete_media(
         raise HTTPException(status_code=404, detail="Файл не найден")
     if not is_admin(current_user) and asset.author_id != current_user.id:
         raise HTTPException(status_code=403, detail="Удалять может только автор или администратор")
+    if asset.answer_id is not None:
+        raise HTTPException(
+            status_code=400,
+            detail="Файл сдачи удаляется через вложение ответа",
+        )
 
     delete_media_file(asset)
     await session.delete(asset)

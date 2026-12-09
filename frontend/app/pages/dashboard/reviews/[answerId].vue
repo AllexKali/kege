@@ -378,6 +378,10 @@ async function reopen() {
             :fields="fields"
             :annotations="annotations"
             :disabled="isDone"
+            :comment="detail.answer.comment"
+            :code="detail.answer.code"
+            :code-language="detail.answer.code_language"
+            :attachments="detail.answer.attachments ?? []"
             @fragment="onFragment"
           />
         </UCard>

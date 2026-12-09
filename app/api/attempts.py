@@ -23,7 +23,9 @@ from app.services.attempt_finalizer import (
     finalize_expired_attempts,
 )
 from app.models.models import (
+    AnswerAttachment,
     Assignment,
+    AttemptTaskConfig,
     Review,
     Rubric,
     StudentAnswer,
@@ -32,6 +34,12 @@ from app.models.models import (
     TestTemplate,
     TestTemplateTask,
     User,
+)
+from app.schemas.submission import AttachmentOut
+from app.services.submission_config import (
+    effective_submission_config,
+    extends_manual_review,
+    normalize_submission_config,
 )
 from pydantic import BaseModel, Field
 
@@ -44,9 +52,13 @@ class StartAttemptRequest(BaseModel):
 
 class SubmitAnswerItem(BaseModel):
     task_id: uuid.UUID
-    user_answer: str
+    user_answer: str = ""
     # Структурированный ответ (Часть 2: подполя, план) — ТЗ, раздел 9.1.
     payload: Optional[dict] = None
+    # Дополнительные каналы сдачи (docs/student-submissions.md).
+    comment: Optional[str] = None
+    code: Optional[str] = None
+    code_language: Optional[str] = None
 
 
 class SubmitAttemptRequest(BaseModel):
@@ -57,6 +69,9 @@ class CheckAnswerRequest(BaseModel):
     task_id: uuid.UUID
     user_answer: str = ""
     payload: Optional[dict] = None
+    comment: Optional[str] = None
+    code: Optional[str] = None
+    code_language: Optional[str] = None
 
 
 class SaveAnswersRequest(BaseModel):
@@ -111,6 +126,7 @@ async def _variant_tasks(session: AsyncSession, template_id: int) -> Dict[uuid.U
                     Task.answer_type,
                     Task.max_score,
                     Task.scoring_config,
+                    Task.submission_config,
                 )
             )
             .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
@@ -118,6 +134,89 @@ async def _variant_tasks(session: AsyncSession, template_id: int) -> Dict[uuid.U
         )
     ).scalars().all()
     return {task.id: task for task in rows}
+
+
+async def _snapshot_task_configs(
+    session: AsyncSession, attempt_id: uuid.UUID, tasks: List[Task]
+) -> None:
+    """Фиксирует конфиг сдачи на старте попытки (``attempt_task_configs``).
+
+    Уже существующие снимки не трогаем (``ON CONFLICT DO NOTHING``): при
+    возобновлении попытки правила должны остаться теми же, что в начале.
+    """
+    if not tasks:
+        return
+    values = [
+        {
+            "attempt_id": attempt_id,
+            "task_id": task.id,
+            "submission_config": effective_submission_config(task.submission_config),
+        }
+        for task in tasks
+    ]
+    await session.execute(
+        pg_insert(AttemptTaskConfig)
+        .values(values)
+        .on_conflict_do_nothing(
+            index_elements=[AttemptTaskConfig.attempt_id, AttemptTaskConfig.task_id]
+        )
+    )
+
+
+async def _submission_configs(
+    session: AsyncSession, attempt_id: uuid.UUID, tasks: Dict[uuid.UUID, Task]
+) -> Dict[uuid.UUID, dict]:
+    """Эффективный конфиг по каждому заданию: снимок попытки или живой конфиг."""
+    snapshot = {
+        task_id: config
+        for task_id, config in (
+            await session.execute(
+                select(AttemptTaskConfig.task_id, AttemptTaskConfig.submission_config).where(
+                    AttemptTaskConfig.attempt_id == attempt_id
+                )
+            )
+        ).all()
+    }
+    return {
+        task_id: effective_submission_config(
+            snapshot.get(task_id, task.submission_config)
+        )
+        for task_id, task in tasks.items()
+    }
+
+
+def _attachment_out(attachment: AnswerAttachment) -> AttachmentOut:
+    media = attachment.media_asset
+    return AttachmentOut(
+        id=attachment.id,
+        media_id=attachment.media_asset_id,
+        filename=media.filename if media else "",
+        content_type=media.content_type if media else "application/octet-stream",
+        size=media.size if media else 0,
+        kind=attachment.kind,
+        caption=attachment.caption,
+        url=f"/api/v1/media/{attachment.media_asset_id}",
+    )
+
+
+async def _attachments_by_answer(
+    session: AsyncSession, answer_ids: List[uuid.UUID]
+) -> Dict[uuid.UUID, List[AttachmentOut]]:
+    """Вложения ответов, сгруппированные по ``answer_id``."""
+    if not answer_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(AnswerAttachment)
+            .options(selectinload(AnswerAttachment.media_asset))
+            .where(AnswerAttachment.answer_id.in_(answer_ids))
+            .order_by(AnswerAttachment.sort_order, AnswerAttachment.created_at)
+        )
+    ).scalars().all()
+    grouped: Dict[uuid.UUID, List[AttachmentOut]] = {}
+    for attachment in rows:
+        grouped.setdefault(attachment.answer_id, []).append(_attachment_out(attachment))
+    return grouped
 
 
 async def _attempt_score(session: AsyncSession, attempt_id: uuid.UUID) -> float:
@@ -161,9 +260,14 @@ async def _submit_result_payload(
     }
 
 
-def _is_manual_review(task: Task) -> bool:
-    """Задание с развёрнутым ответом — проверяется учителем вручную."""
-    return task.part == 2 or task.answer_type == "extended"
+def _is_manual_review(task: Task, config: Optional[dict] = None) -> bool:
+    """Ответ проверяется учителем вручную.
+
+    Это либо Часть 2/развёрнутый ответ, либо ``review_policy = manual`` в
+    конфиге сдачи задания. ``config`` — уже вычисленный эффективный конфиг
+    (например, из снимка попытки); иначе берётся ``task.submission_config``.
+    """
+    return extends_manual_review(task, config)
 
 
 def _review_view(review: Review) -> dict:
@@ -231,6 +335,22 @@ async def _load_reviews_by_answer(
         )
     ).scalars().all()
     return {review.student_answer_id: review for review in rows}
+
+
+async def _attachment_counts(
+    session: AsyncSession, answer_ids: List[uuid.UUID]
+) -> Dict[uuid.UUID, int]:
+    """Число вложений по каждому ответу (для проверки «ответ не пуст»)."""
+    if not answer_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(AnswerAttachment.answer_id, func.count(AnswerAttachment.id))
+            .where(AnswerAttachment.answer_id.in_(answer_ids))
+            .group_by(AnswerAttachment.answer_id)
+        )
+    ).all()
+    return {answer_id: int(count) for answer_id, count in rows}
 
 
 async def _attempts_with_pending_review(
@@ -345,11 +465,84 @@ async def _test_score_for_attempt(
     return await _test_score_for(session, {}, template, attempt.score)
 
 
+CODE_LANGUAGE_MAX = 32
+
+
+def _clean_extras(
+    config: dict,
+    comment: Optional[str],
+    code: Optional[str],
+    code_language: Optional[str],
+) -> tuple[Optional[str], Optional[str], Optional[str]]:
+    """Нормализует и валидирует дополнительные каналы ответа.
+
+    Возвращает значения для записи:
+    - ``None`` — поле не передано, существующее значение надо сохранить;
+    - ``""`` — поле явно очищено (в БД будет сохранён NULL);
+    - непустая строка — новое значение.
+
+    Лимиты берутся из эффективного конфига задания; без включённого канала
+    непустое значение отклоняется, чтобы нельзя было обойти настройку задания.
+    """
+    if comment is None:
+        cleaned_comment = None
+    else:
+        cleaned_comment = (comment or "").strip()
+        comment_cfg = config.get("comment") or {}
+        if cleaned_comment:
+            if not comment_cfg.get("enabled"):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Это задание не принимает комментарий",
+                )
+            max_length = int(comment_cfg.get("max_length") or 2000)
+            if len(cleaned_comment) > max_length:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Комментарий длиннее {max_length} символов",
+                )
+
+    if code is None:
+        cleaned_code = None
+        cleaned_language = (
+            (code_language or "").strip()[:CODE_LANGUAGE_MAX]
+            if code_language is not None
+            else None
+        )
+    else:
+        cleaned_code = code if code.strip() else ""
+        code_cfg = config.get("code") or {}
+        if cleaned_code:
+            if not code_cfg.get("enabled"):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Это задание не принимает код",
+                )
+            max_bytes = int(code_cfg.get("max_bytes") or 131072)
+            if len(cleaned_code.encode("utf-8")) > max_bytes:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Код больше {max_bytes} байт",
+                )
+            language = (code_language or code_cfg.get("language") or "python").strip()
+            cleaned_language = language[:CODE_LANGUAGE_MAX] or "python"
+        else:
+            # Код очищен — язык без кода не имеет смысла.
+            cleaned_language = ""
+
+    return cleaned_comment, cleaned_code, cleaned_language
+
+
 def _apply_answer(
     answer: StudentAnswer,
     task: Task,
     user_answer: str,
     payload: Optional[dict] = None,
+    *,
+    comment: Optional[str] = None,
+    code: Optional[str] = None,
+    code_language: Optional[str] = None,
+    config: Optional[dict] = None,
 ) -> tuple[str, float]:
     """Проверяет ответ и записывает результат в строку StudentAnswer.
 
@@ -359,11 +552,19 @@ def _apply_answer(
 
     ``user_answer`` — текстовое представление ответа (обрезается до длины
     колонки), ``payload`` — структурированный ответ Части 2 (подполя, план).
+    ``comment``/``code`` — необязательные каналы сдачи; ручная проверка
+    включается и по ``review_policy`` конфига.
     """
     answer.user_answer = (user_answer or "")[:255]
     if payload is not None:
         answer.payload = payload
-    if _is_manual_review(task):
+    if comment is not None:
+        answer.comment = comment or None
+    if code is not None:
+        answer.code = code or None
+    if code_language is not None:
+        answer.code_language = code_language or None
+    if _is_manual_review(task, config):
         answer.is_correct = False
         answer.status = STATUS_PENDING_REVIEW
         answer.points = 0.0
@@ -387,6 +588,11 @@ def _answer_values(
     task: Task,
     user_answer: str,
     payload: Optional[dict],
+    *,
+    comment: Optional[str] = None,
+    code: Optional[str] = None,
+    code_language: Optional[str] = None,
+    config: Optional[dict] = None,
 ) -> dict:
     """Готовит значения для атомарного upsert ответа.
 
@@ -403,7 +609,16 @@ def _answer_values(
         points=0.0,
         payload=payload,
     )
-    _apply_answer(candidate, task, user_answer, payload)
+    _apply_answer(
+        candidate,
+        task,
+        user_answer,
+        payload,
+        comment=comment,
+        code=code,
+        code_language=code_language,
+        config=config,
+    )
     return {
         "attempt_id": attempt_id,
         "task_id": task.id,
@@ -412,6 +627,9 @@ def _answer_values(
         "status": candidate.status,
         "points": candidate.points,
         "payload": payload,
+        "comment": candidate.comment,
+        "code": candidate.code,
+        "code_language": candidate.code_language,
         "answered_at": candidate.answered_at,
     }
 
@@ -421,14 +639,36 @@ async def _upsert_answer(
     values: dict,
     *,
     preserve_payload: bool = False,
+    preserve_extras: bool = False,
 ) -> StudentAnswer:
-    """Вставляет ответ или обновляет существующий по (attempt_id, task_id)."""
+    """Вставляет ответ или обновляет существующий по (attempt_id, task_id).
+
+    ``preserve_payload``/``preserve_extras`` означают «поле не передано»:
+    прежнее значение в БД сохраняется. Так ``/check`` в тренажёре не стирает
+    код и комментарий, если клиент прислал только короткий ответ. Пустая
+    строка для очистки приходит как явный ``""`` и перезаписывает значение.
+    """
     stmt = pg_insert(StudentAnswer).values(**values)
     excluded = stmt.excluded
     payload_value = (
         func.coalesce(excluded.payload, StudentAnswer.payload)
         if preserve_payload
         else excluded.payload
+    )
+    comment_value = (
+        func.coalesce(excluded.comment, StudentAnswer.comment)
+        if preserve_extras
+        else excluded.comment
+    )
+    code_value = (
+        func.coalesce(excluded.code, StudentAnswer.code)
+        if preserve_extras
+        else excluded.code
+    )
+    code_language_value = (
+        func.coalesce(excluded.code_language, StudentAnswer.code_language)
+        if preserve_extras
+        else excluded.code_language
     )
     stmt = stmt.on_conflict_do_update(
         index_elements=[StudentAnswer.attempt_id, StudentAnswer.task_id],
@@ -438,6 +678,9 @@ async def _upsert_answer(
             "status": excluded.status,
             "points": excluded.points,
             "payload": payload_value,
+            "comment": comment_value,
+            "code": code_value,
+            "code_language": code_language_value,
             "answered_at": excluded.answered_at,
         },
     ).returning(StudentAnswer)
@@ -640,6 +883,9 @@ async def start_test_attempt(
                             status="incorrect",
                             points=0.0,
                             payload=prev.payload,
+                            comment=prev.comment,
+                            code=prev.code,
+                            code_language=prev.code_language,
                             answered_at=prev.answered_at,
                         )
                     )
@@ -647,15 +893,27 @@ async def start_test_attempt(
                     await session.commit()
                     await session.refresh(attempt)
 
-    # 10. Ранее сохранённые ответы — чтобы ученик продолжил с того же места
+    # 10. Снимок конфига сдачи: правила не должны меняться, если учитель
+    #     отредактирует задание, пока ученик пишет.
+    rows_tasks = [task for task, _order in rows]
+    await _snapshot_task_configs(session, attempt.id, rows_tasks)
+    await session.commit()
+    configs = await _submission_configs(
+        session, attempt.id, {task.id: task for task in rows_tasks}
+    )
+
+    # 11. Ранее сохранённые ответы — чтобы ученик продолжил с того же места
     answer_rows = (
         await session.execute(
             select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id)
         )
     ).scalars().all()
     answers_by_task = {row.task_id: row for row in answer_rows}
+    attachments_by_answer = await _attachments_by_answer(
+        session, [row.id for row in answer_rows]
+    )
 
-    # 11. Формируем список задач для ученика (скрываем правильные ответы!)
+    # 12. Формируем список задач для ученика (скрываем правильные ответы!)
     tasks_for_student = []
     for task, order in rows:
         saved = answers_by_task.get(task.id)
@@ -669,8 +927,13 @@ async def start_test_attempt(
             "answer_spec": task.answer_spec,
             "stimulus": _stimulus_view(task),
             "files": [{"id": f.id, "name": f.name, "relative_url": f.relative_url} for f in task.files],
+            "submission_config": configs.get(task.id),
             "user_answer": saved.user_answer if saved else "",
             "payload": saved.payload if saved else None,
+            "comment": saved.comment if saved else None,
+            "code": saved.code if saved else None,
+            "code_language": saved.code_language if saved else None,
+            "attachments": attachments_by_answer.get(saved.id, []) if saved else [],
             "status": saved.status if saved else None,
         })
 
@@ -718,6 +981,7 @@ async def submit_test_attempt(
 
     # 2. Задачи варианта (нужны ключ и номер для проверки, в т.ч. частичной)
     tasks = await _variant_tasks(session, attempt.test_template_id)
+    configs = await _submission_configs(session, attempt.id, tasks)
 
     # 3. Идемпотентность: если браузер не получил ответ на первый submit
     #    (или ученик нажал кнопку дважды), возвращаем уже сохранённый итог,
@@ -749,6 +1013,7 @@ async def submit_test_attempt(
         )
     ).scalars().all()
     answers_by_task = {row.task_id: row for row in existing_rows}
+    attachment_counts = await _attachment_counts(session, [row.id for row in existing_rows])
 
     if attempt.finished_at:
         return await _submit_result_payload(
@@ -767,8 +1032,30 @@ async def submit_test_attempt(
         if task is None:
             continue  # Пропускаем чужие/несуществующие задачи
 
+        config = configs.get(ans.task_id) or effective_submission_config(
+            task.submission_config
+        )
+        extras_fields = {"comment", "code", "code_language"}
+        extras_given = bool(extras_fields & ans.model_fields_set)
+        raw_comment = ans.comment if "comment" in ans.model_fields_set else None
+        raw_code = ans.code if "code" in ans.model_fields_set else None
+        raw_code_language = ans.code_language if "code_language" in ans.model_fields_set else None
+        comment, code, code_language = _clean_extras(
+            config, raw_comment, raw_code, raw_code_language
+        )
+
         row = answers_by_task.get(ans.task_id)
-        if not answer_has_content(ans.user_answer, ans.payload):
+        # Не переданные в submit доп. поля не должны «обнулять» уже
+        # сохранённые: для проверки наличия ответа берём значения из строки.
+        effective_comment = comment if comment is not None else (row.comment if row else None)
+        effective_code = code if code is not None else (row.code if row else None)
+        if not answer_has_content(
+            ans.user_answer,
+            ans.payload,
+            effective_comment,
+            effective_code,
+            attachment_counts.get(row.id, 0) if row is not None else 0,
+        ):
             if row is not None:
                 await session.delete(row)
                 answers_by_task.pop(ans.task_id, None)
@@ -787,7 +1074,16 @@ async def submit_test_attempt(
             session.add(row)
             answers_by_task[ans.task_id] = row
 
-        _apply_answer(row, task, ans.user_answer, ans.payload)
+        _apply_answer(
+            row,
+            task,
+            ans.user_answer,
+            ans.payload,
+            comment=comment,
+            code=code,
+            code_language=code_language,
+            config=config,
+        )
 
     # 5. Итоговый балл — сумма баллов за все сохранённые ответы
     await session.flush()
@@ -878,13 +1174,25 @@ async def save_attempt_answers(
     # но запись делаем атомарным upsert: одновременные сохранения одного
     # задания не создают дубли и не требуют блокировать попытку целиком.
     tasks = await _variant_tasks(session, attempt.test_template_id)
+    configs = await _submission_configs(session, attempt.id, tasks)
     saved = 0
     for ans in data.answers:
         task = tasks.get(ans.task_id)
         if task is None:
             continue  # Пропускаем чужие/несуществующие задачи
-        if resubmit and not _is_manual_review(task):
-            continue  # После сдачи можно менять только Часть 2
+        config = configs.get(ans.task_id) or effective_submission_config(
+            task.submission_config
+        )
+        if resubmit and not _is_manual_review(task, config):
+            continue  # После сдачи можно менять только Часть 2 / ручную проверку
+
+        extras_given = bool({"comment", "code", "code_language"} & ans.model_fields_set)
+        raw_comment = ans.comment if "comment" in ans.model_fields_set else None
+        raw_code = ans.code if "code" in ans.model_fields_set else None
+        raw_code_language = ans.code_language if "code_language" in ans.model_fields_set else None
+        comment, code, code_language = _clean_extras(
+            config, raw_comment, raw_code, raw_code_language
+        )
 
         existing = answers_by_task.get(ans.task_id)
         # payload — часть ответа: очистка поля должна убрать и структуру
@@ -898,10 +1206,20 @@ async def save_attempt_answers(
 
         row = await _upsert_answer(
             session,
-            _answer_values(attempt.id, task, ans.user_answer, effective_payload),
+            _answer_values(
+                attempt.id,
+                task,
+                ans.user_answer,
+                effective_payload,
+                comment=comment,
+                code=code,
+                code_language=code_language,
+                config=config,
+            ),
+            preserve_extras=not extras_given,
         )
 
-        if resubmit and _is_manual_review(task):
+        if resubmit and _is_manual_review(task, config):
             # Старая проверка устарела: снимаем итог, требуем проверку заново.
             await session.execute(delete(Review).where(Review.student_answer_id == row.id))
         saved += 1
@@ -956,12 +1274,32 @@ async def check_task_answer(
     if task is None:
         raise HTTPException(status_code=404, detail="Задание не относится к этому варианту")
 
+    config = (await _submission_configs(session, attempt.id, {task.id: task}))[
+        task.id
+    ]
+    comment, code, code_language = _clean_extras(
+        config, data.comment, data.code, data.code_language
+    )
+    # Явно переданные каналы перезаписываются (пустая строка очищает);
+    # непереданные — сохраняют прежнее значение.
+    extras_given = bool({"comment", "code", "code_language"} & data.model_fields_set)
+
     # Атомарный upsert: два параллельных /check одного задания не создадут
     # дубль. payload не затирается, если в запросе его не передали.
     row = await _upsert_answer(
         session,
-        _answer_values(attempt.id, task, data.user_answer, data.payload),
+        _answer_values(
+            attempt.id,
+            task,
+            data.user_answer,
+            data.payload,
+            comment=comment,
+            code=code,
+            code_language=code_language,
+            config=config,
+        ),
         preserve_payload=True,
+        preserve_extras=not extras_given,
     )
     checked_count = (
         await session.execute(
@@ -1153,6 +1491,12 @@ class AttemptTaskDetail(BaseModel):
     files: List[AttemptFile] = []
     # Структурированный ответ Части 2 (подполя, план).
     payload: Optional[dict] = None
+    # Дополнительные каналы сдачи (docs/student-submissions.md).
+    comment: Optional[str] = None
+    code: Optional[str] = None
+    code_language: Optional[str] = None
+    attachments: List[AttachmentOut] = []
+    submission_config: Optional[dict] = None
     # Результат ручной проверки Части 2 (ТЗ, раздел 10.4): баллы по критериям и
     # журнал замечаний. Показывается ученику, только если в назначении включён
     # ``show_review`` и проверка завершена; преподавателю — всегда.
@@ -1244,11 +1588,19 @@ async def get_attempt_details(
         await session.execute(select(StudentAnswer).where(StudentAnswer.attempt_id == attempt.id))
     ).scalars().all()
     answers_by_task = {a.task_id: a for a in answer_rows}
+    attachments_by_answer = await _attachments_by_answer(
+        session, [a.id for a in answer_rows]
+    )
+    configs = await _submission_configs(
+        session, attempt.id, {task.id: task for task, _ in rows}
+    )
 
     # Проверки Части 2 по ответам (баллы по критериям и журнал замечаний).
     reviews_by_answer = await _load_reviews_by_answer(session, [a.id for a in answer_rows])
     has_pending_review = any(a.status == STATUS_PENDING_REVIEW for a in answer_rows)
-    has_part2 = any(_is_manual_review(task) for task, _ in rows)
+    has_part2 = any(
+        _is_manual_review(task, configs.get(task.id)) for task, _ in rows
+    )
     pending_attempts = {attempt.id} if has_pending_review else set()
     part2_attempts = {attempt.id} if has_part2 else set()
 
@@ -1256,7 +1608,11 @@ async def get_attempt_details(
     # заданий и только когда ученику разрешено видеть правильные ответы.
     reference_by_task: Dict[uuid.UUID, Optional[str]] = {}
     if reveal_answers:
-        extended_ids = [task.id for task, _ in rows if _is_manual_review(task)]
+        extended_ids = [
+            task.id
+            for task, _ in rows
+            if _is_manual_review(task, configs.get(task.id))
+        ]
         if extended_ids:
             rubric_rows = (
                 await session.execute(
@@ -1298,6 +1654,13 @@ async def get_attempt_details(
                 stimulus=_stimulus_view(task),
                 files=[AttemptFile.model_validate(f) for f in task.files],
                 payload=ans.payload if ans else None,
+                comment=ans.comment if ans else None,
+                code=ans.code if ans else None,
+                code_language=ans.code_language if ans else None,
+                attachments=(
+                    attachments_by_answer.get(ans.id, []) if ans is not None else []
+                ),
+                submission_config=configs.get(task.id),
                 review=review_view,
                 reference_answer=reference_by_task.get(task.id),
                 solve_text=(

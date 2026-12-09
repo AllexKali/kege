@@ -15,6 +15,10 @@
 export interface DraftAnswer {
   user_answer: string
   payload?: Record<string, unknown> | null
+  /** Дополнительные каналы сдачи (docs/student-submissions.md). */
+  comment?: string | null
+  code?: string | null
+  code_language?: string | null
 }
 
 export interface AttemptDraft {

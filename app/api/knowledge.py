@@ -55,6 +55,10 @@ from app.models.models import (
 )
 from app.services.media_service import delete_media_file
 from app.services.numbering import next_task_kb_number
+from app.services.submission_config import (
+    normalize_submission_config,
+    validate_submission_config,
+)
 
 router = APIRouter(prefix="/api/v1/knowledge", tags=["Knowledge Base"])
 
@@ -93,6 +97,7 @@ class KnowledgeTaskCreate(BaseModel):
     solve_text: Optional[str] = None
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
+    submission_config: Optional[dict] = None
     stimulus_id: Optional[uuid.UUID] = Field(None, description="Общее условие (Stimulus)")
 
 
@@ -117,6 +122,7 @@ class KnowledgeTaskResponse(BaseModel):
     is_hidden: bool = False
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
+    submission_config: Optional[dict] = None
     stimulus_id: Optional[uuid.UUID] = None
     stimulus: Optional[StimulusRef] = None
     author_id: Optional[uuid.UUID] = None
@@ -213,6 +219,7 @@ async def _build_responses(
                 is_hidden=task.is_hidden,
                 answer_spec=task.answer_spec,
                 scoring_config=task.scoring_config,
+                submission_config=task.submission_config,
                 stimulus_id=task.stimulus_id,
                 stimulus=StimulusRef.model_validate(stimulus) if stimulus else None,
                 author_id=task.author_id,
@@ -331,6 +338,7 @@ async def create_knowledge_task(
     if payload.stimulus_id:
         await _ensure_stimulus_owned(session, current_user, payload.stimulus_id)
     key = payload.key or ""
+    submission_errors = validate_submission_config(payload.submission_config)
     if payload.is_free_response:
         from app.schemas.answer_spec import validate_task_config
 
@@ -340,6 +348,7 @@ async def create_knowledge_task(
             scoring_config=payload.scoring_config,
             key=key,
         )
+        errors += submission_errors
         if errors:
             raise HTTPException(status_code=422, detail="; ".join(errors))
         part, max_score = payload.part or 1, payload.max_score or 1.0
@@ -350,7 +359,8 @@ async def create_knowledge_task(
         part, max_score = _resolve_fields(
             profile, exam_number=payload.exam_number, part=payload.part,
             max_score=payload.max_score, answer_type=payload.answer_type, key=key,
-            answer_spec=payload.answer_spec, scoring_config=payload.scoring_config, kind="exam",
+            answer_spec=payload.answer_spec, scoring_config=payload.scoring_config,
+            submission_config=payload.submission_config, kind="exam",
         )
 
     kb_number = await next_task_kb_number(session, payload.subject)
@@ -369,6 +379,7 @@ async def create_knowledge_task(
         solve_text=payload.solve_text,
         answer_spec=payload.answer_spec,
         scoring_config=payload.scoring_config,
+        submission_config=normalize_submission_config(payload.submission_config),
         stimulus_id=payload.stimulus_id,
         subject=payload.subject,
         author_id=current_user.id,
@@ -433,6 +444,7 @@ async def update_knowledge_task(
             data.answer_type,
             data.answer_spec,
             data.scoring_config,
+            data.submission_config,
         )
     )
     if structural:
@@ -466,6 +478,8 @@ async def update_knowledge_task(
         task.answer_spec = data.answer_spec
     if data.scoring_config is not None:
         task.scoring_config = data.scoring_config
+    if "submission_config" in data.model_fields_set:
+        task.submission_config = normalize_submission_config(data.submission_config)
     # Явный null отвязывает задание от группы; отсутствие поля — не трогает.
     if "stimulus_id" in data.model_fields_set:
         if data.stimulus_id:

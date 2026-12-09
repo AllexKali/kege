@@ -20,19 +20,20 @@ from datetime import datetime
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, func, or_
+from sqlalchemy import delete, exists, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
 from app.api.access import can_access_student, has_subject, is_admin, teacher_subject_codes
-from app.api.attempts import _stimulus_view, _task_max_points
+from app.api.attempts import _attachment_out, _stimulus_view, _task_max_points
 from app.api.deps import require_role
 from app.api.rubrics import _load_rubric, _rubric_response
 from app.core.business_log import log_event
 from app.core.database import get_db
 from app.core.grading import STATUS_CORRECT, STATUS_INCORRECT, STATUS_PARTIAL, STATUS_PENDING_REVIEW
 from app.models.models import (
+    AnswerAttachment,
     Assignment,
     Group,
     Review,
@@ -289,6 +290,15 @@ async def review_queue(
     task_number: Optional[int] = Query(None, description="Фильтр по номеру задания"),
     subject: Optional[str] = Query(None, description="Фильтр по предмету"),
     only_pending: bool = Query(True, description="Только непроверенные работы"),
+    has_attachments: Optional[bool] = Query(
+        None, description="Только сдачи с файлами (true) или без них (false)"
+    ),
+    has_code: Optional[bool] = Query(
+        None, description="Только сдачи с кодом (true) или без кода (false)"
+    ),
+    has_comment: Optional[bool] = Query(
+        None, description="Только сдачи с комментарием-вопросом"
+    ),
     limit: int = Query(500, ge=1, le=2000),
 ):
     """Очередь сдач с непроверенной Частью 2 (ТЗ, раздел 10.1)."""
@@ -316,7 +326,21 @@ async def review_queue(
         .outerjoin(Group, Group.id == Assignment.group_id)
         .join(User, User.id == TestAttempt.student_id)
         .where(TestAttempt.finished_at.isnot(None))
-        .where(or_(Task.part == 2, Task.answer_type == "extended"))
+        # Часть 2/развёрнутый ответ, ручная проверка по конфигу сдачи, а также
+        # сдачи с файлами или кодом (для фильтров has_attachments/has_code).
+        .where(
+            or_(
+                Task.part == 2,
+                Task.answer_type == "extended",
+                StudentAnswer.status == STATUS_PENDING_REVIEW,
+                exists(
+                    select(AnswerAttachment.id).where(
+                        AnswerAttachment.answer_id == StudentAnswer.id
+                    )
+                ),
+                StudentAnswer.code.isnot(None),
+            )
+        )
         .order_by(TestAttempt.finished_at.asc(), TestTemplateTask.order.asc())
     )
 
@@ -339,6 +363,27 @@ async def review_queue(
         stmt = stmt.where(Task.number == task_number)
     if subject is not None:
         stmt = stmt.where(Task.subject == subject)
+    if has_attachments is not None:
+        attachment_exists = exists(
+            select(AnswerAttachment.id).where(
+                AnswerAttachment.answer_id == StudentAnswer.id
+            )
+        )
+        stmt = stmt.where(
+            attachment_exists if has_attachments else ~attachment_exists
+        )
+    if has_code is not None:
+        stmt = stmt.where(
+            StudentAnswer.code.isnot(None)
+            if has_code
+            else StudentAnswer.code.is_(None)
+        )
+    if has_comment is not None:
+        stmt = stmt.where(
+            StudentAnswer.comment.isnot(None)
+            if has_comment
+            else StudentAnswer.comment.is_(None)
+        )
 
     rows = (await session.execute(stmt.limit(limit))).all()
     answer_ids = [answer.id for answer, *_ in rows]
@@ -351,6 +396,15 @@ async def review_queue(
             )
         )
         review_map = {aid: st for aid, st in review_rows.all()}
+
+    attachment_counts: dict[uuid.UUID, int] = {}
+    if answer_ids:
+        count_rows = await session.execute(
+            select(AnswerAttachment.answer_id, func.count(AnswerAttachment.id))
+            .where(AnswerAttachment.answer_id.in_(answer_ids))
+            .group_by(AnswerAttachment.answer_id)
+        )
+        attachment_counts = {aid: int(count) for aid, count in count_rows.all()}
 
     template_ids = {attempt.test_template_id for _, attempt, *_ in rows}
     titles: dict[int, str] = {}
@@ -369,6 +423,12 @@ async def review_queue(
         if only_pending and not is_pending:
             continue
 
+        finished_at = attempt.finished_at
+        waiting_hours = (
+            max(0, int((datetime.utcnow() - finished_at).total_seconds() // 3600))
+            if finished_at is not None
+            else 0
+        )
         items.append(
             ReviewQueueItem(
                 answer_id=answer.id,
@@ -387,8 +447,12 @@ async def review_queue(
                 subject=task.subject,
                 max_score=_task_max_points(task),
                 answered_at=answer.answered_at,
-                submitted_at=attempt.finished_at,
+                submitted_at=finished_at,
                 review_status=review_map.get(answer.id, "none"),
+                has_attachments=attachment_counts.get(answer.id, 0) > 0,
+                has_code=bool((answer.code or "").strip()),
+                has_comment=bool((answer.comment or "").strip()),
+                waiting_hours=waiting_hours,
             )
         )
 
@@ -443,6 +507,14 @@ async def get_review_screen(
 
     rubric = await _load_rubric(session, task.id)
     review = await _review_for_answer(session, answer.id)
+    attachments = (
+        await session.execute(
+            select(AnswerAttachment)
+            .options(selectinload(AnswerAttachment.media_asset))
+            .where(AnswerAttachment.answer_id == answer.id)
+            .order_by(AnswerAttachment.sort_order, AnswerAttachment.created_at)
+        )
+    ).scalars().all()
 
     return ReviewDetailResponse(
         answer_id=answer.id,
@@ -470,6 +542,10 @@ async def get_review_screen(
             payload=answer.payload,
             user_answer=answer.user_answer,
             answered_at=answer.answered_at,
+            comment=answer.comment,
+            code=answer.code,
+            code_language=answer.code_language,
+            attachments=[_attachment_out(item) for item in attachments],
         ),
         rubric=_rubric_response(rubric, task),
         review=_review_out(review),

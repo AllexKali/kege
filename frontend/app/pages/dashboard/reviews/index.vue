@@ -28,6 +28,9 @@ const subjects = ref<Subject[]>([])
 const subject = ref<string | undefined>(undefined)
 const groupId = ref<number | undefined>(undefined)
 const onlyPending = ref(true)
+const hasAttachments = ref<boolean | undefined>(undefined)
+const hasCode = ref<boolean | undefined>(undefined)
+const hasComment = ref<boolean | undefined>(undefined)
 const search = ref('')
 
 const columns: TableColumn<ReviewQueueItem>[] = [
@@ -51,6 +54,12 @@ const groupItems = computed(() => [
   { label: 'Все группы', value: undefined },
   ...groups.value.map(item => ({ label: item.name, value: item.id }))
 ])
+
+const boolFilterItems = [
+  { label: 'Все', value: undefined },
+  { label: 'Только с', value: true },
+  { label: 'Только без', value: false }
+]
 
 const filtered = computed(() => {
   const query = search.value.trim().toLowerCase()
@@ -94,7 +103,10 @@ async function load() {
     const response = await reviewsApi.queue({
       subject: subject.value,
       group_id: groupId.value,
-      only_pending: onlyPending.value
+      only_pending: onlyPending.value,
+      has_attachments: hasAttachments.value,
+      has_code: hasCode.value,
+      has_comment: hasComment.value
     })
     items.value = response.items
     total.value = response.total
@@ -125,7 +137,7 @@ onMounted(() => {
   load()
 })
 
-watch([subject, groupId, onlyPending], load)
+watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load)
 </script>
 
 <template>
@@ -186,6 +198,27 @@ watch([subject, groupId, onlyPending], load)
         :items="groupItems"
         icon="i-lucide-users-round"
         class="w-full"
+      />
+      <USelect
+        v-model="hasAttachments"
+        :items="boolFilterItems"
+        icon="i-lucide-paperclip"
+        class="w-full"
+        placeholder="Файлы"
+      />
+      <USelect
+        v-model="hasCode"
+        :items="boolFilterItems"
+        icon="i-lucide-code"
+        class="w-full"
+        placeholder="Код"
+      />
+      <USelect
+        v-model="hasComment"
+        :items="boolFilterItems"
+        icon="i-lucide-message-square"
+        class="w-full"
+        placeholder="Комментарий"
       />
       <USwitch
         v-model="onlyPending"
@@ -252,6 +285,32 @@ watch([subject, groupId, onlyPending], load)
               >
                 {{ row.original.group_name }}
               </p>
+              <div class="mt-1 flex flex-wrap gap-1">
+                <UBadge
+                  v-if="row.original.has_attachments"
+                  label="файл"
+                  icon="i-lucide-paperclip"
+                  color="primary"
+                  variant="subtle"
+                  size="xs"
+                />
+                <UBadge
+                  v-if="row.original.has_code"
+                  label="код"
+                  icon="i-lucide-code"
+                  color="neutral"
+                  variant="subtle"
+                  size="xs"
+                />
+                <UBadge
+                  v-if="row.original.has_comment"
+                  label="вопрос"
+                  icon="i-lucide-message-square"
+                  color="warning"
+                  variant="subtle"
+                  size="xs"
+                />
+              </div>
             </div>
           </template>
 

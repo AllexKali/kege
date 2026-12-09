@@ -1,6 +1,6 @@
 # Бизнес-события KEGE Platform
 
-Статус: **актуально для основной ветки `main` (тег `v0.12.0`)**.
+Статус: **актуально для основной ветки `main` (тег `v0.13.0`)**.
 
 Документ описывает структурные бизнес-события, которые backend пишет через `app.core.business_log.log_event`. Эти события предназначены для наблюдаемости продукта и операций: по ним можно понять, что произошло в системе (вход, импорт КИМ, старт/сдача попытки, проверка Части 2), кто и какой объект затронут, и быстро найти проблему в Grafana/Loki.
 
@@ -180,10 +180,12 @@ log_event(...)
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `media_uploaded` | `info` | медиафайл загружен | `username`, `media_id`, `subject`, `variant_id`, `size`, `content_type` | `app\api\media.py:120` |
-| `media_rejected` | `warning` | файл медиа отклонён | `username`, `file_name`, `reason` | `app\api\media.py:106` |
+| `media_uploaded` | `info` | медиафайл загружен | `username`, `media_id`, `subject`, `variant_id`, `size`, `content_type` | `app\api\media.py:132` |
+| `media_rejected` | `warning` | файл медиа отклонён | `username`, `file_name`, `reason` | `app\api\media.py:118` |
 | `task_attachment_uploaded` | `info` | к заданию прикреплён файл | `username`, `task_id`, `file_id`, `file_name`, `size` | `app\api\tasks.py:342` |
 | `task_attachment_deleted` | `info` | файл задания удалён | `username`, `task_id`, `file_id` | `app\api\tasks.py:386` |
+| `answer_attachment_uploaded` | `info` | ученик приложил файл к ответу | `attempt_id`, `task_id`, `answer_id`, `attachment_id`, `size`, `content_type`, `student_id` | `app\api\answer_attachments.py:291` |
+| `answer_attachment_deleted` | `info` | ученик удалил вложение ответа | `attempt_id`, `task_id`, `attachment_id`, `student_id` | `app\api\answer_attachments.py:351` |
 
 ### 5.7. Проверка Части 2, рубрики, шкалы
 

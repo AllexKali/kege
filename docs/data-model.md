@@ -1,6 +1,6 @@
 # Модель данных KEGE Platform
 
-Статус документа: **актуально для основной ветки `main` (тег `v0.12.0`, head миграций `b4d5e6f7a8b9`)**.  
+Статус документа: **актуально для основной ветки `main` (тег `v0.13.0`, head миграций `e1f2a3b4c5d6`)**.  
 Кабинет репетитора описан в разделе «Следующий этап» — он реализован в коде в отдельной ветке `tutor-cabinet-phase-1`, но в документации основной ветки представлен как запланированное направление развития.
 
 Документ предназначен для бизнес- и системных аналитиков, разработчиков, тестировщиков и девопсов. Он описывает:
@@ -233,6 +233,7 @@
 | `max_score` | `Float` | `NULL` | Максимум первичных баллов |
 | `answer_type` | `String(32)` | `DEFAULT "text"`, `NOT NULL` | Тип ответа: `text`, `table`, `matching`, `gap_table`, `sequence_order`, `multi_select`, `short_text`, `extended` |
 | `is_free_response` | `Boolean` | `DEFAULT false`, `NOT NULL` | Признак standalone-задания без шаблона предмета |
+| `submission_config` | `JSONB` | `NULL` | Конфигурация дополнительных каналов сдачи (комментарий, файлы, код, `review_policy`); см. `docs/student-submissions.md` |
 
 **Ограничения:**
 - `UNIQUE(external_task_id, number)`
@@ -273,8 +274,12 @@
 | `subject` | `String(50)` | `NULL`, индекс | Предмет (опционально) |
 | `author_id` | `UUID` | `NULL` | Кто загрузил |
 | `variant_id` | `Integer` | `NULL` | К какому варианту привязан (если файл варианта) |
+| `answer_id` | `UUID` | `FK student_answers.id SET NULL`, `NULL`, индекс | Вложение ответа ученика (если `scope=answer`) |
+| `scope` | `String(16)` | `DEFAULT 'content'`, `NOT NULL` | Область файла: `content` (условие/вариант) или `answer` |
+| `checksum` | `String(64)` | `NULL` | SHA-256 содержимого |
+| `storage_backend` | `String(32)` | `DEFAULT 'local'`, `NOT NULL` | Бэкенд хранения (`local`, в будущем S3) |
 
-**Бизнес-примечания:** физический файл лежит в `MEDIA_ROOT/storage_path`. Загрузка ограничена белым списком типов и расширений (`MEDIA_ALLOWED_TYPES`, `MEDIA_ALLOWED_EXTENSIONS`) и лимитом `MEDIA_MAX_BYTES`. Активные типы (SVG, HTML, XML) при скачивании отдаются как `attachment`, остальные — как `inline`.
+**Бизнес-примечания:** физический файл лежит в `MEDIA_ROOT/storage_path`. Загрузка ограничена белым списком типов и расширений (`MEDIA_ALLOWED_TYPES`, `MEDIA_ALLOWED_EXTENSIONS`) и лимитом `MEDIA_MAX_BYTES`. Активные типы (SVG, HTML, XML) при скачивании отдаются как `attachment`, остальные — как `inline`. Для `scope=answer` доступ проверяется по владельцу ответа/доступу преподавателя к ученику и предмету (не по `variant_id`).
 
 ---
 
@@ -340,13 +345,48 @@
 | `id` | `UUID` PK | Идентификатор ответа |
 | `attempt_id` | `UUID` FK | Попытка |
 | `task_id` | `UUID` FK | Задание |
-| `user_answer` | `String(255)`, NOT NULL | Ответ ученика (строка) |
+| `user_answer` | `String(255)`, NOT NULL | Краткий ответ ученика (строка) |
 | `payload` | `JSONB`, NULL | Структурированный ответ (поля Части 2) |
+| `comment` | `Text`, NULL | Комментарий/вопрос ученика (доп. канал сдачи) |
+| `code` | `Text`, NULL | Код решения ученика |
+| `code_language` | `String(32)`, NULL | Язык кода (`python`, `cpp` и т.п.) |
 | `status` | `String(16)`, DEFAULT "incorrect" | `correct` / `partial` / `incorrect` / `pending_review` |
 | `points` | `Float`, DEFAULT 0 | Начисленные баллы |
 | `check_count` | `Integer`, DEFAULT 0 | Количество проверок (тренажёр) |
+| `answered_at` | `DateTime`, DEFAULT utcnow | Время последнего сохранения/проверки |
 
 **Ограничения:** `UNIQUE(attempt_id, task_id)`.
+
+**Бизнес-примечания:** `comment`/`code` — дополнительные каналы сдачи; включаются конфигом задания (`tasks.submission_config`). Пустая строка при сохранении очищает поле. Наличие файлов/кода может переводить ответ в ручную проверку по `review_policy`.
+
+#### `attempt_task_configs`
+
+Снимок `submission_config` задания на момент старта попытки (чтобы правила не менялись во время прохождения).
+
+| Поле | Тип | Назначение |
+|------|-----|------------|
+| `id` | `UUID` PK | Идентификатор |
+| `attempt_id` | `UUID` FK `test_attempts.id CASCADE` | Попытка |
+| `task_id` | `UUID` FK `tasks.id CASCADE` | Задание |
+| `submission_config` | `JSONB`, NULL | Нормализованный конфиг сдачи |
+
+**Ограничения:** `UNIQUE(attempt_id, task_id)`.
+
+#### `answer_attachments`
+
+Вложения к ответу ученика (фото/файл решения).
+
+| Поле | Тип | Назначение |
+|------|-----|------------|
+| `id` | `UUID` PK | Идентификатор |
+| `answer_id` | `UUID` FK `student_answers.id CASCADE` | Ответ-владелец |
+| `media_asset_id` | `UUID` FK `media_assets.id CASCADE` | Файл в хранилище |
+| `kind` | `String(16)`, DEFAULT `other` | Тип (`solution`, `screenshot`, `code`, `other`) |
+| `caption` | `String(255)`, NULL | Подпись |
+| `sort_order` | `Integer`, DEFAULT 0 | Порядок |
+| `created_at` | `DateTime`, DEFAULT utcnow | Время загрузки |
+
+**Бизнес-примечания:** физический объект удаляется отдельно от строки БД. Доступ к файлу проверяется по владельцу ответа или доступу преподавателя к ученику и предмету.
 
 ---
 
@@ -452,7 +492,7 @@
 
 ## 4. Следующий этап: кабинет репетитора (запланировано)
 
-> **Важно:** этот раздел описывает функционал, который выносится в отдельную ветку `tutor-cabinet-phase-1` и будет интегрирован в основную ветку в следующем выпуске. В документации текущего выпуска (`v0.12.0`, ветка `main`) кабинет репетитора представлен как **следующий этап проекта**.
+> **Важно:** этот раздел описывает функционал, который выносится в отдельную ветку `tutor-cabinet-phase-1` и будет интегрирован в основную ветку в следующем выпуске. В документации текущего выпуска (`v0.13.0`, ветка `main`) кабинет репетитора представлен как **следующий этап проекта**.
 
 Кабинет репетитора расширяет существующий профиль ученика и добавляет 7 новых таблиц. Все таблицы связаны с `users.id` (ученик) через `ON DELETE CASCADE`.
 
@@ -696,7 +736,8 @@ student_packages 1:N lesson_records (package_id, ON DELETE SET NULL)
 | `e9f0a1b2c3d4` | `student_sources`, `student_profiles` (базовые поля) | Применена |
 | `f0a1b2c3d4e5` | `task_files.media_asset_id` + индекс + FK (вложения задач) | Применена |
 | `a4c1e2f3b5d6` | `calendar_events.event_type` и `calendar_event_overrides.event_type` | Применена |
-| `b4d5e6f7a8b9` | `calendar_homework`: ДЗ на конкретное вхождение занятия | Применена (head) |
+| `b4d5e6f7a8b9` | `calendar_homework`: ДЗ на конкретное вхождение занятия | Применена |
+| `e1f2a3b4c5d6` | `submission_config`: доп. каналы сдачи (комментарий, файлы, код), `answer_attachments`, `attempt_task_configs` | Применена (head) |
 | `d1a2b3c4e5f6` | **(ветка `tutor-cabinet-phase-1`)** Расширение `student_profiles` + 7 таблиц кабинета репетитора | **В разработке, не в `main`** |
 
 ### Команды для работы с миграциями
@@ -766,4 +807,4 @@ WHERE student_id = :student_id
 
 ---
 
-*Документ актуален для `v0.12.0` (ветка `main`, head миграций `b4d5e6f7a8b9`). Кабинет репетитора развивается в ветке `tutor-cabinet-phase-1` и будет описан в отдельном выпуске документации.*
+*Документ актуален для `v0.13.0` (ветка `main`, head миграций `e1f2a3b4c5d6`). Кабинет репетитора развивается в ветке `tutor-cabinet-phase-1` и будет описан в отдельном выпуске документации.*

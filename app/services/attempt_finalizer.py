@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any, Iterable, Optional
 import uuid
 
+from sqlalchemy import func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -23,12 +24,14 @@ from app.core.grading import (
     grade_task_answer,
 )
 from app.models.models import (
+    AnswerAttachment,
     Assignment,
     StudentAnswer,
     Task,
     TestAttempt,
     TestTemplateTask,
 )
+from app.services.submission_config import extends_manual_review
 
 
 def _value_has_content(value: Any) -> bool:
@@ -44,13 +47,29 @@ def _value_has_content(value: Any) -> bool:
     return True
 
 
-def answer_has_content(user_answer: Optional[str], payload: Optional[dict]) -> bool:
-    """Ответ содержит текст или заполненную структуру (подполя, план)."""
-    return bool((user_answer or "").strip()) or _value_has_content(payload)
+def answer_has_content(
+    user_answer: Optional[str],
+    payload: Optional[dict],
+    comment: Optional[str] = None,
+    code: Optional[str] = None,
+    attachments: int = 0,
+) -> bool:
+    """Ответ содержит текст, структуру, комментарий, код или вложения.
+
+    Проверка нужна при сдаче и авто-завершении: без учёта новых каналов
+    строка ответа удалялась бы как «пустая», а файлы оставались без владельца.
+    """
+    return (
+        bool((user_answer or "").strip())
+        or _value_has_content(payload)
+        or bool((comment or "").strip())
+        or bool((code or "").strip())
+        or attachments > 0
+    )
 
 
 def _is_manual_review(task: Task) -> bool:
-    return task.part == 2 or task.answer_type == "extended"
+    return extends_manual_review(task)
 
 
 def _grade_saved_answer(answer: StudentAnswer, task: Task) -> None:
@@ -162,6 +181,24 @@ async def finalize_expired_attempts(
     for answer in answer_rows:
         answers_by_attempt[answer.attempt_id].append(answer)
 
+    # Число вложений по ответам пачки — одним запросом. Нужно, чтобы ответ
+    # с одними файлами не считался пустым и не удалялся при авто-завершении.
+    attachment_counts: dict[uuid.UUID, int] = {}
+    if answer_rows:
+        count_rows = (
+            await session.execute(
+                select(
+                    AnswerAttachment.answer_id,
+                    func.count(AnswerAttachment.id),
+                )
+                .where(
+                    AnswerAttachment.answer_id.in_([answer.id for answer in answer_rows])
+                )
+                .group_by(AnswerAttachment.answer_id)
+            )
+        ).all()
+        attachment_counts = {answer_id: count for answer_id, count in count_rows}
+
     tasks_cache: dict[int, dict[uuid.UUID, Task]] = {}
     finalized = 0
     events: list[tuple[uuid.UUID, int, int, uuid.UUID, float]] = []
@@ -174,7 +211,13 @@ async def finalize_expired_attempts(
         score = 0.0
         for answer in answers_by_attempt.get(attempt.id, ()):
             task = tasks.get(answer.task_id)
-            if task is None or not answer_has_content(answer.user_answer, answer.payload):
+            if task is None or not answer_has_content(
+                answer.user_answer,
+                answer.payload,
+                answer.comment,
+                answer.code,
+                attachment_counts.get(answer.id, 0),
+            ):
                 await session.delete(answer)
                 continue
             _grade_saved_answer(answer, task)

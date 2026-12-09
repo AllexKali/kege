@@ -4,8 +4,8 @@ from typing import List, Optional
 from enum import Enum as PyEnum
 
 from sqlalchemy import (
-    String, Text, Integer, Boolean, Date, DateTime, ForeignKey, Enum, Float, Table, Column,
-    CheckConstraint, ForeignKeyConstraint, UniqueConstraint, Index, func, text,
+    String, Text, Integer, BigInteger, Boolean, Date, DateTime, ForeignKey, Enum, Float,
+    Table, Column, CheckConstraint, ForeignKeyConstraint, UniqueConstraint, Index, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 from sqlalchemy.dialects.postgresql import UUID, JSONB
@@ -317,6 +317,10 @@ class Task(Base):
     # Стратегия выбирается по имени из реестра grading.py; без конфигурации
     # действует легаси-путь проверки информатики.
     scoring_config: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Дополнительные каналы сдачи (файлы, код, комментарий) — см.
+    # docs/student-submissions.md. Отдельно от answer_spec: это «как сдавать»,
+    # а не разметка основного виджета ответа.
+    submission_config: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
     # Общее условие группы заданий (текст источника, схема, таблица, фрагменты).
     stimulus_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -390,7 +394,7 @@ class MediaAsset(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     filename: Mapped[str] = mapped_column(String(255), nullable=False)
     content_type: Mapped[str] = mapped_column(String(100), nullable=False)
-    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    size: Mapped[int] = mapped_column(BigInteger, nullable=False)
     storage_path: Mapped[str] = mapped_column(String(500), nullable=False)
     subject: Mapped[Optional[str]] = mapped_column(
         String(50), ForeignKey("subjects.code", ondelete="SET NULL"), nullable=True
@@ -401,6 +405,23 @@ class MediaAsset(Base):
     # Вариант, к которому относится файл (проверка доступа при раздаче).
     variant_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("test_templates.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    # Файл сдачи ученика: принадлежит конкретному ответу. Для таких файлов
+    # доступ проверяется по ответу, а не по варианту (иначе чужую работу
+    # увидел бы любой ученик с попыткой по тому же варианту).
+    answer_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("student_answers.id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
+    # content — файл условия/варианта, answer — вложение сдачи.
+    scope: Mapped[str] = mapped_column(
+        String(16), default="content", server_default="content", nullable=False, index=True
+    )
+    # sha256 содержимого: дедупликация и проверка целостности.
+    checksum: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    # local — текущий том Docker; s3 — будущее объектное хранилище.
+    storage_backend: Mapped[str] = mapped_column(
+        String(16), default="local", server_default="local", nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
@@ -771,6 +792,28 @@ class TestAttempt(Base):
     answers: Mapped[List["StudentAnswer"]] = relationship("StudentAnswer", back_populates="attempt", cascade="all, delete-orphan")
 
 
+class AttemptTaskConfig(Base):
+    """Снимок конфига сдачи на момент старта попытки.
+
+    Задание можно отредактировать, пока ученик пишет. Снимок фиксирует, какие
+    каналы сдачи (файлы, код, комментарий) были разрешены в начале попытки,
+    чтобы правила не менялись на середине и у уже сданной работы.
+    """
+
+    __tablename__ = "attempt_task_configs"
+
+    attempt_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("test_attempts.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    task_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tasks.id", ondelete="CASCADE"),
+        primary_key=True,
+    )
+    submission_config: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class StudentAnswer(Base):
     __tablename__ = "student_answers"
     # Все запросы ответов идут парой (attempt_id, task_id): загрузка черновика,
@@ -802,9 +845,54 @@ class StudentAnswer(Base):
     # multi_select и др.). ``user_answer`` остаётся текстовым представлением
     # для обратной совместимости и кратких ответов.
     payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    # Дополнительные каналы сдачи (docs/student-submissions.md):
+    # пояснение/вопрос ученика, исходный код и язык. Короткий ответ и структура
+    # Части 2 остаются в user_answer/payload.
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    code: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    code_language: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     answered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     attempt: Mapped[TestAttempt] = relationship(TestAttempt, back_populates="answers")
+    attachments: Mapped[List["AnswerAttachment"]] = relationship(
+        "AnswerAttachment", back_populates="answer", cascade="all, delete-orphan",
+        order_by="AnswerAttachment.sort_order",
+    )
+
+
+class AnswerAttachment(Base):
+    """Вложение сдачи ученика (фото решения, PDF, скриншот).
+
+    Связь ответа с файлом ``media_assets``. В отличие от ``TaskFile`` это
+    личная сдача: права проверяются по ``answer_id``, а не по варианту.
+    """
+
+    __tablename__ = "answer_attachments"
+    __table_args__ = (
+        UniqueConstraint(
+            "answer_id", "media_asset_id", name="uq_answer_attachments_answer_media"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    answer_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("student_answers.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    media_asset_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("media_assets.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    # solution | screenshot | code | other.
+    kind: Mapped[str] = mapped_column(
+        String(16), default="other", server_default="other", nullable=False
+    )
+    caption: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    answer: Mapped[StudentAnswer] = relationship(StudentAnswer, back_populates="attachments")
+    media_asset: Mapped[MediaAsset] = relationship(MediaAsset, lazy="joined")
 
 
 class Review(Base):
