@@ -105,8 +105,28 @@ async def test_upload_attachment_and_save_extras(client, student_headers, enroll
     assert attachment["filename"] == "solution.png"
     assert attachment["url"].startswith("/api/v1/media/")
 
-    # Attempt detail shows extras and attachment
-    detail = (await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)).json()
+    # Пока попытка не сдана, ученик получает разбор только после сдачи (403),
+    # но start при возобновлении отдаёт сохранённые доп. поля и вложения.
+    resumed = await _start(client, student_headers, assignment_id)
+    assert resumed["resumed"] is True
+    task = next(item for item in resumed["tasks"] if item["task_id"] == task_id)
+    assert task["comment"] == "Не понял условие"
+    assert task["code"] == "print(42)"
+    assert task["code_language"] == "python"
+    assert len(task["attachments"]) == 1
+    assert task["submission_config"]["files"]["enabled"] is True
+
+    # Разбор попытки после сдачи тоже показывает доп. поля и вложение.
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": task_id, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    detail_resp = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
+    assert detail_resp.status_code == 200, detail_resp.text
+    detail = detail_resp.json()
     task = next(item for item in detail["tasks"] if item["task_id"] == task_id)
     assert task["comment"] == "Не понял условие"
     assert task["code"] == "print(42)"
@@ -297,3 +317,229 @@ async def test_review_queue_flags_for_code_and_attachments(
         )
     ).json()
     assert not any(entry["attempt_id"] == attempt_id for entry in no_attachments["items"])
+
+
+async def test_detail_hides_unfinished_attempt_from_student_but_shows_to_teacher(
+    client, teacher_headers, student_headers, enrolled_assignment, tmp_path, monkeypatch
+):
+    """Незавершённая попытка: ученику разбор закрыт, учитель видит доп. поля."""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    resp = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "42",
+                    "comment": "черновик",
+                    "code": "print(42)",
+                    "code_language": "python",
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert resp.status_code == 200, resp.text
+
+    upload = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("draft.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert upload.status_code == 201, upload.text
+
+    resp = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
+    assert resp.status_code == 403, resp.text
+
+    resp = await client.get(f"/api/v1/attempts/{attempt_id}", headers=teacher_headers)
+    assert resp.status_code == 200, resp.text
+    task = next(item for item in resp.json()["tasks"] if item["task_id"] == task_id)
+    assert task["comment"] == "черновик"
+    assert task["code"] == "print(42)"
+    assert len(task["attachments"]) == 1
+    assert task["status"] == "pending_review"
+
+
+async def test_delete_attachment_removes_file(
+    client, student_headers, enrolled_assignment, tmp_path, monkeypatch
+):
+    """Удаление вложения убирает и запись, и объект из хранилища."""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    upload = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("solution.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert upload.status_code == 201, upload.text
+    attachment = upload.json()
+
+    resp = await client.delete(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments/{attachment['id']}",
+        headers=student_headers,
+    )
+    assert resp.status_code == 204, resp.text
+
+    media_resp = await client.get(
+        f"/api/v1/media/{attachment['media_id']}", headers=student_headers
+    )
+    assert media_resp.status_code == 404
+
+    resumed = await _start(client, student_headers, assignment_id)
+    task = next(item for item in resumed["tasks"] if item["task_id"] == task_id)
+    assert task["attachments"] == []
+
+
+async def test_clearing_code_clears_language(
+    client, student_headers, enrolled_assignment
+):
+    """Явная очистка кода убирает и язык, даже если клиент прислал его снова."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    resp = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "42",
+                    "code": "print(42)",
+                    "code_language": "python",
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert resp.status_code == 200, resp.text
+
+    resp = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "42",
+                    "code": "",
+                    "code_language": "python",
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert resp.status_code == 200, resp.text
+
+    resumed = await _start(client, student_headers, assignment_id)
+    task = next(item for item in resumed["tasks"] if item["task_id"] == task_id)
+    assert task["code"] is None
+    assert task["code_language"] is None
+
+
+async def test_attachment_only_answer_survives_submit(
+    client, student_headers, enrolled_assignment, tmp_path, monkeypatch
+):
+    """Ответ без текста и кода, но с файлом, не должен удаляться при сдаче."""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    upload = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("photo.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert upload.status_code == 201, upload.text
+
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": task_id, "user_answer": ""}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    resp = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
+    assert resp.status_code == 200, resp.text
+    task = next(item for item in resp.json()["tasks"] if item["task_id"] == task_id)
+    assert task["user_answer"] == ""
+    assert len(task["attachments"]) == 1
+    assert task["status"] == "pending_review"
+
+
+async def test_other_student_cannot_access_attachment(
+    client,
+    student_headers,
+    make_user,
+    auth_headers,
+    enrolled_assignment,
+    tmp_path,
+    monkeypatch,
+):
+    """Чужой ученик не может загрузить или скачать вложение ответа."""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    upload = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("solution.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert upload.status_code == 201, upload.text
+    attachment = upload.json()
+
+    username, password = await make_user("student2", "studentpass", "student")
+    other_headers = await auth_headers(username, password)
+
+    resp = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("other.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=other_headers,
+    )
+    assert resp.status_code == 403, resp.text
+
+    resp = await client.get(
+        f"/api/v1/media/{attachment['media_id']}", headers=other_headers
+    )
+    assert resp.status_code == 404, resp.text
