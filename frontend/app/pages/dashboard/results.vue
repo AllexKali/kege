@@ -65,6 +65,11 @@ const reviewOpen = ref(false)
 const reviewLoading = ref(false)
 const review = ref<AttemptDetail | null>(null)
 const reviewTarget = ref<AttemptSummary | null>(null)
+const teacherFeedback = computed(() =>
+  review.value?.tasks
+    .filter(task => task.review && (task.review.comment || task.review.annotations.length))
+    .map(task => ({ task, review: task.review! })) ?? []
+)
 
 async function openReview(attempt: AttemptSummary) {
   reviewTarget.value = attempt
@@ -418,6 +423,58 @@ function canResubmit(attempt: AttemptSummary): boolean {
               </p>
             </div>
           </div>
+
+          <UCard
+            v-if="teacherFeedback.length"
+            class="border-primary/30 bg-primary/5"
+          >
+            <template #header>
+              <div class="flex items-center gap-2">
+                <UIcon
+                  name="i-lucide-message-square-text"
+                  class="size-5 text-primary"
+                />
+                <span class="font-medium text-highlighted">Обратная связь учителя</span>
+              </div>
+            </template>
+            <div class="space-y-4">
+              <div
+                v-for="item in teacherFeedback"
+                :key="item.task.task_id"
+                class="space-y-2 border-b border-default pb-3 last:border-0 last:pb-0"
+              >
+                <p class="text-sm font-medium text-highlighted">
+                  Задание №{{ item.task.number }}
+                </p>
+                <div
+                  v-if="item.review.comment"
+                  class="text-sm text-toned"
+                >
+                  <TaskHtml :html="item.review.comment" />
+                </div>
+                <ul
+                  v-if="item.review.annotations.length"
+                  class="space-y-1 text-sm text-toned"
+                >
+                  <li
+                    v-for="annotation in item.review.annotations"
+                    :key="annotation.id"
+                  >
+                    <span
+                      v-if="annotation.quote"
+                      class="italic"
+                    >«{{ annotation.quote }}» — </span>
+                    <span v-if="annotation.points_delta">
+                      Снято {{ annotation.points_delta }} балл(а): {{ annotation.reason }}
+                    </span>
+                    <span v-if="annotation.comment">
+                      {{ annotation.points_delta ? ' · ' : '' }}{{ annotation.comment }}
+                    </span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </UCard>
 
           <p
             v-if="!review.answers_revealed"

@@ -6,7 +6,7 @@ definePageMeta({ title: 'Уведомления', roles: ['student', 'teacher', 
 const api = useNotificationsApi()
 const toast = useToast()
 const items = ref<NotificationItem[]>([])
-const unread = ref(0)
+const unread = useState<number>('unread_notifications', () => 0)
 const loading = ref(false)
 
 async function load() {

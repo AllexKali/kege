@@ -264,7 +264,7 @@ async function reopen() {
 
       <div
         v-if="detail"
-        class="flex flex-wrap items-center gap-2"
+        class="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end"
       >
         <UBadge
           v-if="isDone"
@@ -287,6 +287,7 @@ async function reopen() {
           color="neutral"
           variant="outline"
           :loading="saving"
+          class="w-full sm:w-auto"
           @click="reopen"
         />
         <template v-else>
@@ -296,6 +297,7 @@ async function reopen() {
             color="neutral"
             variant="outline"
             :loading="saving"
+            class="w-full sm:w-auto"
             @click="saveDraft"
           />
           <UButton
@@ -303,6 +305,7 @@ async function reopen() {
             icon="i-lucide-check-check"
             color="primary"
             :loading="saving"
+            class="w-full sm:w-auto"
             @click="complete"
           />
         </template>
@@ -532,26 +535,30 @@ async function reopen() {
                 placeholder="Что именно нужно исправить или учесть?"
               />
             </UFormField>
-            <div class="flex items-center justify-end gap-2">
+            <div class="grid gap-2 sm:grid-cols-2">
               <UButton
                 label="Отмена"
                 color="neutral"
                 variant="ghost"
+                class="w-full"
                 @click="cancelPending"
               />
               <UButton
                 label="Только комментарий"
                 color="primary"
+                class="w-full"
                 @click="addAnnotation('comment')"
               />
               <UButton
                 label="Снять баллы"
                 color="warning"
+                class="w-full"
                 @click="addAnnotation('deduction')"
               />
               <UButton
                 label="Снять и прокомментировать"
                 color="primary"
+                class="w-full sm:col-span-2"
                 @click="addAnnotation('both')"
               />
             </div>

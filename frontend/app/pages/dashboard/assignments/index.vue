@@ -27,10 +27,11 @@ const search = ref('')
 // Фильтры учителя по цели назначения и режиму.
 const groupFilter = ref('all')
 const modeFilter = ref('all')
-// Вкладки ученика: назначенные / в процессе / законченные / все.
-type StudentTab = 'assigned' | 'in_progress' | 'finished' | 'all'
-const studentTab = ref<StudentTab>('assigned')
-const studentSortDescending = ref(false)
+// Статус — дополнительный фильтр. По умолчанию показываем все актуальные
+// задания: назначенные и уже начатые; завершённые остаются отдельным фильтром.
+type StudentTab = 'active' | 'assigned' | 'in_progress' | 'finished' | 'all'
+const studentTab = ref<StudentTab>('active')
+const studentSortDescending = ref(true)
 // Сортировка управляется таблицей (TanStack): { id: колонка, desc }.
 const sorting = ref<{ id: string, desc: boolean }[]>([{ id: 'variant', desc: false }])
 
@@ -125,6 +126,7 @@ const studentCounts = computed(() => {
 })
 
 const studentTabs = computed(() => [
+  { label: 'Актуальные', value: 'active', badge: studentCounts.value.assigned + studentCounts.value.in_progress },
   { label: 'Назначены', value: 'assigned', badge: studentCounts.value.assigned },
   { label: 'В процессе', value: 'in_progress', badge: studentCounts.value.in_progress },
   { label: 'Законченные', value: 'finished', badge: studentCounts.value.finished },
@@ -132,18 +134,21 @@ const studentTabs = computed(() => [
 ])
 
 const studentVisible = computed(() => {
+  if (studentTab.value === 'active') {
+    return filtered.value.filter(assignment => studentBucket(assignment) !== 'finished')
+  }
   if (studentTab.value === 'all') {
     return filtered.value
   }
   return filtered.value.filter(assignment => studentBucket(assignment) === studentTab.value)
 })
 
-// Сначала задания с более ранней датой доступа; без заданной даты доступны сразу.
+// Сначала новые назначения, затем старые.
 const studentSorted = computed(() => [...studentVisible.value].sort((a, b) => {
-  const aAccess = parseUtc(a.start_time)?.getTime() ?? Number.NEGATIVE_INFINITY
-  const bAccess = parseUtc(b.start_time)?.getTime() ?? Number.NEGATIVE_INFINITY
-  if (aAccess !== bAccess) {
-    return studentSortDescending.value ? bAccess - aAccess : aAccess - bAccess
+  const aCreated = parseUtc(a.created_at)?.getTime() ?? 0
+  const bCreated = parseUtc(b.created_at)?.getTime() ?? 0
+  if (aCreated !== bCreated) {
+    return studentSortDescending.value ? bCreated - aCreated : aCreated - bCreated
   }
   const byAvailable = Number(statusOf(b).canStart) - Number(statusOf(a).canStart)
   if (byAvailable !== 0) return byAvailable
@@ -445,25 +450,74 @@ function openAssignment(assignment: AssignmentResponse) {
           :columns="columns"
         >
           <template #variant-header="{ column }">
-            <UButton label="Вариант" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+            <UButton
+              label="Вариант"
+              :trailing-icon="sortIcon(column.getIsSorted())"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              @click="column.getToggleSortingHandler()?.($event)"
+            />
           </template>
           <template #mode-header="{ column }">
-            <UButton label="Режим" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+            <UButton
+              label="Режим"
+              :trailing-icon="sortIcon(column.getIsSorted())"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              @click="column.getToggleSortingHandler()?.($event)"
+            />
           </template>
           <template #target-header="{ column }">
-            <UButton label="Кому" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+            <UButton
+              label="Кому"
+              :trailing-icon="sortIcon(column.getIsSorted())"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              @click="column.getToggleSortingHandler()?.($event)"
+            />
           </template>
           <template #created_at-header="{ column }">
-            <UButton label="Дата назначения" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+            <UButton
+              label="Дата назначения"
+              :trailing-icon="sortIcon(column.getIsSorted())"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              @click="column.getToggleSortingHandler()?.($event)"
+            />
           </template>
           <template #window-header="{ column }">
-            <UButton label="Доступен с / время окончания" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+            <UButton
+              label="Доступен с / время окончания"
+              :trailing-icon="sortIcon(column.getIsSorted())"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              @click="column.getToggleSortingHandler()?.($event)"
+            />
           </template>
           <template #attempts-header="{ column }">
-            <UButton label="Попытки" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+            <UButton
+              label="Попытки"
+              :trailing-icon="sortIcon(column.getIsSorted())"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              @click="column.getToggleSortingHandler()?.($event)"
+            />
           </template>
           <template #answers-header="{ column }">
-            <UButton label="Ответы" :trailing-icon="sortIcon(column.getIsSorted())" color="neutral" variant="ghost" size="sm" @click="column.getToggleSortingHandler()?.($event)" />
+            <UButton
+              label="Ответы"
+              :trailing-icon="sortIcon(column.getIsSorted())"
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              @click="column.getToggleSortingHandler()?.($event)"
+            />
           </template>
 
           <template #variant-cell="{ row }">
@@ -557,7 +611,10 @@ function openAssignment(assignment: AssignmentResponse) {
 
     <template v-else-if="!errorMessage">
       <!-- Ученик: карточки назначенных заданий -->
-      <div v-if="filtered.length" class="flex flex-wrap items-center justify-between gap-3">
+      <div
+        v-if="filtered.length"
+        class="flex flex-wrap items-center justify-between gap-3"
+      >
         <UTabs
           :model-value="studentTab"
           :items="studentTabs"
@@ -568,9 +625,9 @@ function openAssignment(assignment: AssignmentResponse) {
         />
         <UButton
           v-if="studentVisible.length"
-          :label="studentSortDescending ? 'Сначала поздние' : 'Сначала ранние'"
+          :label="studentSortDescending ? 'Сначала новые' : 'Сначала старые'"
           :icon="studentSortDescending ? 'i-lucide-arrow-down-wide-narrow' : 'i-lucide-arrow-up-wide-narrow'"
-          :aria-label="`Сортировка по дате доступа: ${studentSortDescending ? 'сначала поздние' : 'сначала ранние'}`"
+          :aria-label="`Сортировка по дате назначения: ${studentSortDescending ? 'сначала новые' : 'сначала старые'}`"
           color="neutral"
           variant="outline"
           size="sm"

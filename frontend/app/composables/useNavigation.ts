@@ -36,7 +36,8 @@ export function useDashboardNav() {
         { label: 'Календарь', icon: 'i-lucide-calendar-days', to: '/dashboard/calendar' },
         { label: 'Мои группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
         { label: 'Задания', icon: 'i-lucide-list-checks', to: '/dashboard/assignments' },
-        { label: 'Мои результаты', icon: 'i-lucide-trophy', to: '/dashboard/results' }
+        { label: 'Мои результаты', icon: 'i-lucide-trophy', to: '/dashboard/results' },
+        { label: 'Уведомления', icon: 'i-lucide-bell', to: '/dashboard/notifications' }
       )
     }
 

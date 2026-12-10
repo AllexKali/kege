@@ -7,7 +7,8 @@ const router = useRouter()
 const toast = useToast()
 const { items } = useDashboardNav()
 const notificationsApi = useNotificationsApi()
-const unreadNotifications = ref(0)
+const unreadNotifications = useState<number>('unread_notifications', () => 0)
+let notificationTimer: ReturnType<typeof setInterval> | null = null
 
 const pageTitle = computed(() => (route.meta.title as string | undefined) || 'КЕГЭ')
 
@@ -47,6 +48,16 @@ async function loadNotificationCount() {
 }
 
 onMounted(loadNotificationCount)
+
+onBeforeUnmount(() => {
+  if (notificationTimer) {
+    clearInterval(notificationTimer)
+  }
+})
+
+onMounted(() => {
+  notificationTimer = setInterval(loadNotificationCount, 60 * 1000)
+})
 </script>
 
 <template>
@@ -120,6 +131,7 @@ onMounted(loadNotificationCount)
               icon="i-lucide-bell"
               color="neutral"
               variant="ghost"
+              class="relative"
               aria-label="Уведомления"
             >
               <UBadge
@@ -127,7 +139,7 @@ onMounted(loadNotificationCount)
                 :label="String(unreadNotifications)"
                 color="error"
                 size="xs"
-                class="absolute -right-1 -top-1"
+                class="pointer-events-none absolute -right-1 -top-1 min-w-5 justify-center ring-2 ring-default"
               />
             </UButton>
             <UColorModeButton />
