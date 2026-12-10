@@ -1,17 +1,22 @@
 name: CI
 
-# Запускается на каждый push и на pull request.
+# Запускается на push в main, на релизные теги и на pull request.
 # Backend: pytest на реальном PostgreSQL. Frontend: lint + проверка типов + сборка.
 
 on:
   push:
-    branches: ["**"]
+    branches:
+      - main
+    tags:
+      - "v*"
   pull_request:
   workflow_call:
 
-# Если пришёл новый push в ту же ветку — отменяем предыдущий незавершённый прогон.
+# Если один и тот же коммит пришёл как push в main и как тег, не держим два
+# параллельных прогона. Для обычных коммитов разные SHA тоже выполняются
+# независимо.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.sha }}
   cancel-in-progress: true
 
 jobs:
