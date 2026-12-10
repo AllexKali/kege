@@ -307,14 +307,11 @@ async def _submit_result_payload(
 def _is_manual_review(task: Task, config: Optional[dict] = None) -> bool:
     """Ответ проверяется учителем вручную.
 
-    Развёрнутый ответ (Часть 2) всегда проверяется вручную. Для Части 1
-    основная правильность ответа считается сразу, даже если ученик добавил
-    комментарий, код или файл: эти дополнительные каналы могут попасть
-    учителю на просмотр отдельно, а автоматический результат не должен
-    исчезать из тренажёра.
+    Это либо Часть 2/развёрнутый ответ, либо ``review_policy = manual`` в
+    конфиге сдачи задания. В тренажёре отдельный endpoint ``/check`` может
+    принудительно выполнить автоматическую проверку Части 1, не меняя
+    семантику ручной проверки для проверочной/экзамена.
     """
-    if task.part == 1 and task.answer_type != "extended":
-        return False
     return extends_manual_review(task, config)
 
 
@@ -1328,9 +1325,12 @@ async def check_task_answer(
     if task is None:
         raise HTTPException(status_code=404, detail="Задание не относится к этому варианту")
 
-    config = (await _submission_configs(session, attempt.id, {task.id: task}))[
-        task.id
-    ]
+    config = (await _submission_configs(session, attempt.id, {task.id: task}))[task.id]
+    # В тренажёре ученик должен сразу видеть correct/incorrect для Части 1,
+    # даже если к ответу прикреплены дополнительные каналы для последующего
+    # комментария учителя.
+    if task.part == 1 and task.answer_type != "extended":
+        config = {**config, "review_policy": "auto"}
     comment, code, code_language = _clean_extras(
         config, data.comment, data.code, data.code_language
     )

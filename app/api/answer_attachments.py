@@ -47,13 +47,6 @@ router = APIRouter(prefix="/api/v1/attempts", tags=["Attempts & Solving"])
 ATTACHMENT_KINDS = {"solution", "screenshot", "code", "other"}
 
 
-def _manual_review_for_task(task: Task, config: dict) -> bool:
-    """Часть 1 оценивается сразу; дополнительные каналы не превращают её в pending."""
-    if task.part == 1 and task.answer_type != "extended":
-        return False
-    return extends_manual_review(task, config)
-
-
 def _attachment_out(attachment: AnswerAttachment) -> AttachmentOut:
     media = attachment.media_asset
     return AttachmentOut(
@@ -161,7 +154,7 @@ async def _answer_for_update(
         task_id=task.id,
         user_answer="",
         is_correct=False,
-        status="pending_review" if _manual_review_for_task(task, config) else "incorrect",
+        status="pending_review" if extends_manual_review(task, config) else "incorrect",
         points=0.0,
         answered_at=datetime.utcnow(),
     )
