@@ -6,7 +6,6 @@ definePageMeta({ title: 'Уведомления', roles: ['student', 'teacher', 
 
 const api = useNotificationsApi()
 const toast = useToast()
-const router = useRouter()
 const items = ref<NotificationItem[]>([])
 const unread = useState<number>('unread_notifications', () => 0)
 const loading = ref(false)
@@ -48,10 +47,10 @@ async function markAllRead() {
 }
 
 async function openNotification(item: NotificationItem) {
-  await markRead(item)
   if (item.entity_type === 'attempt' && item.entity_id) {
-    await router.push(`/dashboard/results/${item.entity_id}`)
+    window.open(`/dashboard/results/${item.entity_id}`, '_blank', 'noopener,noreferrer')
   }
+  await markRead(item)
 }
 
 onMounted(load)

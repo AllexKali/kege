@@ -9,7 +9,7 @@ from sqlalchemy.future import select
 
 from app.api.deps import get_current_user
 from app.core.database import get_db
-from app.models.models import Notification, User
+from app.models.models import Notification, StudentAnswer, User
 from app.schemas.notification import NotificationListResponse, NotificationOut
 
 
@@ -33,6 +33,35 @@ async def list_notifications(
     if unread_only:
         stmt = stmt.where(Notification.read_at.is_(None))
     rows = (await session.execute(stmt)).scalars().all()
+    # Старые уведомления создавались с entity_type=answer. Нормализуем их
+    # на лету, чтобы они тоже открывали полноценный разбор попытки.
+    old_answer_ids = []
+    for row in rows:
+        if row.entity_type == "answer" and row.entity_id:
+            try:
+                old_answer_ids.append(uuid.UUID(row.entity_id))
+            except ValueError:
+                continue
+    answer_attempts: dict[uuid.UUID, uuid.UUID] = {}
+    if old_answer_ids:
+        answer_attempts = dict(
+            (
+                await session.execute(
+                    select(StudentAnswer.id, StudentAnswer.attempt_id).where(
+                        StudentAnswer.id.in_(old_answer_ids)
+                    )
+                )
+            ).all()
+        )
+    items = []
+    for row in rows:
+        output = NotificationOut.model_validate(row)
+        if row.entity_type == "answer" and row.entity_id:
+            attempt_id = answer_attempts.get(uuid.UUID(row.entity_id))
+            if attempt_id:
+                output.entity_type = "attempt"
+                output.entity_id = str(attempt_id)
+        items.append(output)
     unread = int(
         (
             await session.execute(
@@ -44,7 +73,7 @@ async def list_notifications(
         ).scalar_one()
     )
     return NotificationListResponse(
-        items=[NotificationOut.model_validate(row) for row in rows],
+        items=items,
         unread=unread,
     )
 

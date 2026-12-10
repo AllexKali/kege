@@ -61,7 +61,7 @@ async function load() {
 onMounted(load)
 
 async function openReview(attempt: AttemptSummary) {
-  await navigateTo(`/dashboard/results/${attempt.attempt_id}`)
+  window.open(`/dashboard/results/${attempt.attempt_id}`, '_blank', 'noopener,noreferrer')
 }
 
 function variantLabel(attempt: AttemptSummary): string {
