@@ -38,16 +38,17 @@ class CriterionScoreIn(BaseModel):
 
 
 class AnnotationIn(BaseModel):
-    """Замечание журнала снятых баллов (ТЗ, раздел 10.3)."""
+    """Комментарий к фрагменту и/или снятие баллов."""
 
     model_config = ConfigDict(extra="forbid")
 
-    criterion_id: Optional[uuid.UUID] = Field(None, description="Критерий (обязателен на проверке)")
+    criterion_id: Optional[uuid.UUID] = Field(None, description="Критерий снятия баллов")
     criterion_title: Optional[str] = Field(None, max_length=255)
     element_index: Optional[int] = Field(None, ge=0, description="Индекс элемента эталона")
     element_label: Optional[str] = Field(None, max_length=500)
     points_delta: float = Field(0.0, ge=0, description="Сколько баллов снято")
-    reason: Optional[str] = Field(None, description="Причина из заготовок или свободный текст")
+    reason: Optional[str] = Field(None, description="Причина снятия баллов")
+    comment: Optional[str] = Field(None, description="Комментарий учителя к фрагменту")
     field: Optional[str] = Field(None, max_length=255, description="Подпись подполя ответа")
     start: Optional[int] = Field(None, ge=0, description="Начало фрагмента в тексте подполя")
     end: Optional[int] = Field(None, ge=0, description="Конец фрагмента (не включительно)")
@@ -100,6 +101,7 @@ class AnnotationOut(BaseModel):
     element_label: Optional[str] = None
     points_delta: float = 0.0
     reason: Optional[str] = None
+    comment: Optional[str] = None
     field: Optional[str] = None
     start: Optional[int] = None
     end: Optional[int] = None

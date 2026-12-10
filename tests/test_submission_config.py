@@ -210,7 +210,7 @@ async def test_expired_attempt_uses_snapshot_for_manual_review(
                 )
             )
         ).scalar_one()
-        assert answer.status == "pending_review"
+        assert answer.status == "на_проверке"
         assert answer.points == 0.0
 
 
@@ -266,5 +266,5 @@ async def test_manual_review_falls_back_to_variant_config_without_snapshot(
                 )
             )
         ).scalar_one()
-        assert answer.status == "pending_review"
+        assert answer.status == "на_проверке"
 

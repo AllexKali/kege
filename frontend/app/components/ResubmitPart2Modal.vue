@@ -167,7 +167,7 @@ async function save() {
               variant="subtle"
             />
             <UBadge
-              v-if="task.status === 'pending_review'"
+              v-if="task.status === 'на_проверке'"
               label="Было на проверке"
               color="warning"
               icon="i-lucide-clock"

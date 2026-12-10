@@ -59,7 +59,7 @@ function statusMeta(status: AnswerStatus | null | undefined): StatusMeta {
   if (status === 'partial') {
     return { label: 'Частично верно', color: 'warning', icon: 'i-lucide-minus' }
   }
-  if (status === 'pending_review') {
+  if (status === 'на_проверке') {
     return { label: 'На проверке', color: 'warning', icon: 'i-lucide-clock' }
   }
   return { label: 'Нет ответа', color: 'neutral', icon: 'i-lucide-circle' }
@@ -75,7 +75,7 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
   if (status === 'incorrect') {
     return 'error'
   }
-  if (status === 'pending_review') {
+  if (status === 'на_проверке') {
     return 'warning'
   }
   return answered ? 'primary' : 'neutral'

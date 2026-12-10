@@ -199,7 +199,7 @@ async def test_upload_after_submit_requires_resubmit(client, teacher_headers, st
     assert resp.status_code == 400
 
 
-async def test_upload_after_submit_with_resubmit_marks_pending_review(
+async def test_upload_after_submit_with_resubmit_marks_на_проверке(
     client, teacher_headers, student_headers, seeded_variant, tmp_path, monkeypatch
 ):
     from app.core import config
@@ -252,7 +252,7 @@ async def test_upload_after_submit_with_resubmit_marks_pending_review(
 
     detail = (await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)).json()
     task = next(item for item in detail["tasks"] if item["task_id"] == task_id)
-    assert task["status"] == "pending_review"
+    assert task["status"] == "на_проверке"
     assert len(task["attachments"]) == 1
 
 
@@ -368,7 +368,7 @@ async def test_detail_hides_unfinished_attempt_from_student_but_shows_to_teacher
     assert task["comment"] == "черновик"
     assert task["code"] == "print(42)"
     assert len(task["attachments"]) == 1
-    assert task["status"] == "pending_review"
+    assert task["status"] == "на_проверке"
 
 
 async def test_delete_attachment_removes_file(
@@ -496,7 +496,7 @@ async def test_attachment_only_answer_survives_submit(
     task = next(item for item in resp.json()["tasks"] if item["task_id"] == task_id)
     assert task["user_answer"] == ""
     assert len(task["attachments"]) == 1
-    assert task["status"] == "pending_review"
+    assert task["status"] == "на_проверке"
 
 
 async def test_other_student_cannot_access_attachment(

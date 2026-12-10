@@ -25,7 +25,7 @@ def test_observation_value_uses_points_and_skips_pending():
     assert observation_value("correct", 1, 1) == 1.0
     assert observation_value("partial", 1, 2) == 0.5
     assert observation_value("incorrect", 0, 1) == 0.0
-    assert observation_value("pending_review", 0, 1) is None
+    assert observation_value("на_проверке", 0, 1) is None
     assert observation_value("correct", 2, 2) == 1.0
     assert observation_value("correct", 5, 2) == 1.0  # защита от выхода за максимум
 
@@ -62,7 +62,7 @@ def test_pending_answers_are_counted_but_not_scored():
     stats = aggregate(
         [
             *(_observations([1, 1], "correct")),
-            *(_observations([0], "pending_review")),
+            *(_observations([0], "на_проверке")),
         ],
         NOW,
     )

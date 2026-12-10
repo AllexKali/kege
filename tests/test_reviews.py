@@ -327,7 +327,7 @@ async def test_reopen_review(
                 select(StudentAnswer).where(StudentAnswer.id == uuid.UUID(answer_id))
             )
         ).scalar_one()
-        assert answer.status == "pending_review"
+        assert answer.status == "на_проверке"
         assert answer.points == 0.0
 
     pending = await client.get("/api/v1/reviews/queue", headers=teacher_headers)
@@ -473,7 +473,7 @@ async def test_resubmit_part2_when_allowed(
             )
         ).scalar_one()
         assert answer.payload == new_payload
-        assert answer.status == "pending_review"
+        assert answer.status == "на_проверке"
         assert answer.points == 0.0
         review = (
             await session.execute(

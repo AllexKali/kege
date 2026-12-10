@@ -6,7 +6,7 @@
 - **Frontend (`/frontend`)**: Nuxt 4, Nuxt UI v4 (Tailwind CSS), Vue 3 SPA, Vitest. API calls proxied to backend in dev.
 - **Monitoring (`/monitoring`)**: Grafana Alloy → Loki → Grafana. JSON logs are collected by Alloy.
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
-- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `f4a5b6c7d8e9`.
+- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `b6c7d8e9f0a1`.
 - **Tests (`/tests`)**: 38 pytest files (plus `conftest.py`). Frontend tests live next to components/composables.
 - **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`, `student-submissions.md`, `media-storage.md`. Read the index first.
 
@@ -77,7 +77,7 @@
 - Normal tasks = 1 primary point. Tasks 26 & 27 = 2 primary points; partial credit (1) if one of two values is correct.
 - `normalize()` lowercases, collapses whitespace/tabs/newlines and literal `\n`, trims.
 - Strategy registry via `@register_strategy(name)`: `exact`, `positional`, `set`, `per_value`. `scoring_config.strategy` overrides the legacy informatics path.
-- Statuses: `correct`, `partial`, `incorrect`, `pending_review`. Extended answers always go to `pending_review`.
+- Statuses: `correct`, `partial`, `incorrect`, `на_проверке`. Extended answers always go to `на_проверке`.
 - `task_max_points_for()` and `task_max_points()` are used by grading, analytics and task editing.
 - Validation of `answer_type` / `answer_spec` / `scoring_config` / `key` lives in `app/schemas/answer_spec.py` (`validate_task_config`).
 
@@ -88,7 +88,7 @@
 - `POST /api/v1/attempts/start` checks target membership, `start_time`, auto-finalizes expired attempts, checks `deadline`, enforces `max_attempts`, resumes an unfinished attempt instead of creating a duplicate, and uses an advisory xact lock (`kege:attempt-start`) against concurrent starts.
 - In `trainer` mode, answers from the previous attempt are copied as `incorrect` so the student can rework them; per-task `check` is allowed only in `trainer`.
 - `POST /submit` is idempotent: if `finished_at` is set, the stored result is returned. Empty answers are deleted.
-- `PUT /answers` saves a draft; for a finished attempt it works only with `allow_resubmit_part2` and only for Part 2 (old review is deleted, answer returns to `pending_review`).
+- `PUT /answers` saves a draft; for a finished attempt it works only with `allow_resubmit_part2` and only for Part 2 (old review is deleted, answer returns to `на_проверке`).
 - `finalize_expired_attempts()` sets `finished_at = deadline` (not now) and is used by the monitor, start, attempt details and analytics.
 - Solutions are never shown in `trainer` mode; `show_answers`, `show_solution`, `solution_from_attempt`, `show_review` control student visibility.
 

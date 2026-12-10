@@ -20,7 +20,7 @@ from sqlalchemy.future import select
 
 from app.core.business_log import log_event
 from app.core.grading import (
-    STATUS_PENDING_REVIEW,
+    STATUS_AWAITING_REVIEW,
     grade_task_answer,
 )
 from app.models.models import (
@@ -85,7 +85,7 @@ def _grade_saved_answer(
     answer.user_answer = (answer.user_answer or "")[:255]
     if _is_manual_review(task, config):
         answer.is_correct = False
-        answer.status = STATUS_PENDING_REVIEW
+        answer.status = STATUS_AWAITING_REVIEW
         answer.points = 0.0
         return
 

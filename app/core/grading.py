@@ -97,7 +97,7 @@ STRATEGY_SET = "set"
 STRATEGY_PER_VALUE = "per_value"
 
 # Статус развёрнутого ответа, ожидающего ручной проверки.
-STATUS_PENDING_REVIEW = "pending_review"
+STATUS_AWAITING_REVIEW = "на_проверке"
 
 _DIGIT_SEPARATORS_RE = re.compile(r"[\s,;.:\-]+")
 _PUNCTUATION_RE = re.compile(r"[.,;:!?\"'«»()\[\]{}]+")

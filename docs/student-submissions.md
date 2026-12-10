@@ -90,9 +90,9 @@
 |----------|-----------|
 | `auto` | Автопроверка как обычно. Вложения/код видны учителю, но балл не блокируют. |
 | `advisory` | Автобалл выставляется сразу, но сдача попадает в очередь «посмотреть» (фильтр `has_attachments`/`has_code`). |
-| `manual` | Ответ получает `pending_review`, балл — только после `POST /reviews/{answer_id}/complete`. **Значение по умолчанию**, если включены `files` или `code`. |
+| `manual` | Ответ получает `на_проверке`, балл — только после `POST /reviews/{answer_id}/complete`. **Значение по умолчанию**, если включены `files` или `code`. |
 
-`comment` сам по себе никогда не переводит ответ в `pending_review` — иначе ученик, задавший вопрос, терял бы автобалл.
+`comment` сам по себе никогда не переводит ответ в `на_проверке` — иначе ученик, задавший вопрос, терял бы автобалл.
 
 ### 3.2. Снимок конфига на попытке
 
@@ -199,7 +199,7 @@ start attempt
 ### 5.2. Черновик и завершённая попытка
 
 - до сдачи файлы можно добавлять и удалять;
-- после сдачи — по тем же правилам, что `PUT /answers`: только при `allow_resubmit_part2` и только для Части 2; загрузка файла возвращает ответ в `pending_review` (старая проверка удаляется, как сейчас);
+- после сдачи — по тем же правилам, что `PUT /answers`: только при `allow_resubmit_part2` и только для Части 2; загрузка файла возвращает ответ в `на_проверке` (старая проверка удаляется, как сейчас);
 - для `mode = trainer` загрузка файлов разрешена, но решения не показываются (существующие флаги `show_answers`/`show_solution` не меняются).
 
 ---
@@ -278,7 +278,7 @@ media.answer_id задан:
 
 - в `ReviewQueueItem` добавить `has_attachments: bool`, `has_code: bool`, `has_comment: bool`, `waiting_hours: int`;
 - фильтры `has_attachments`, `has_code`, `has_comment` (`bool | None`);
-- `only_pending=true` по-прежнему означает `status == pending_review`; для `review_policy=advisory` сдачи видны при `only_pending=false` и по флагу;
+- `only_pending=true` по-прежнему означает `status == на_проверке`; для `review_policy=advisory` сдачи видны при `only_pending=false` и по флагу;
 - фильтрация по флагам — через `EXISTS`/агрегаты с индексами `answer_attachments(answer_id)`, а не через `JOIN`, размножающий строки.
 
 ### 6.5. Экран проверки
@@ -435,7 +435,7 @@ web (FastAPI) --enqueue--> code_runs (PostgreSQL SKIP LOCKED или Redis)
 - таблица `code_tests`: `task_id`, `name`, `stdin`, `expected_stdout`, `is_hidden`, `weight`, `time_limit_ms`;
 - стратегия `code_tests` через `@register_strategy` в `app/core/grading.py`;
 - `code.mode = "auto"` включает запуск при сдаче; `manual` — только ручная проверка;
-- статусы: `correct` / `partial` / `incorrect`; спорные случаи (превышено время, ошибка выполнения) — `pending_review` или 0 баллов по политике задания.
+- статусы: `correct` / `partial` / `incorrect`; спорные случаи (превышено время, ошибка выполнения) — `на_проверке` или 0 баллов по политике задания.
 
 `Task.key` для кода не используется; ключом является набор тестов.
 

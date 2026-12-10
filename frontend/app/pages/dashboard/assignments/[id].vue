@@ -208,7 +208,7 @@ function statusMeta(status: AnswerStatus | null | undefined): StatusMeta {
       return { label: 'Частично верно', color: 'warning', icon: 'i-lucide-minus' }
     case 'incorrect':
       return { label: 'Неверно', color: 'error', icon: 'i-lucide-x' }
-    case 'pending_review':
+    case 'на_проверке':
       return { label: 'На проверке', color: 'warning', icon: 'i-lucide-clock' }
     default:
       return { label: 'Нет ответа', color: 'neutral', icon: 'i-lucide-circle' }

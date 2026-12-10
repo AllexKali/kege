@@ -368,7 +368,7 @@
 | `comment` | `Text`, NULL | Комментарий/вопрос ученика (доп. канал сдачи) |
 | `code` | `Text`, NULL | Код решения ученика |
 | `code_language` | `String(32)`, NULL | Язык кода (`python`, `cpp` и т.п.) |
-| `status` | `String(16)`, DEFAULT "incorrect" | `correct` / `partial` / `incorrect` / `pending_review` |
+| `status` | `String(16)`, DEFAULT "incorrect" | `correct` / `partial` / `incorrect` / `на_проверке` |
 | `points` | `Float`, DEFAULT 0 | Начисленные баллы |
 | `check_count` | `Integer`, DEFAULT 0 | Количество проверок (тренажёр) |
 | `answered_at` | `DateTime`, DEFAULT utcnow | Время последнего сохранения/проверки |

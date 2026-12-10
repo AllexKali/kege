@@ -35,8 +35,8 @@ class Observation:
 
 
 def observation_value(status: str, points: float, max_points: float) -> Optional[float]:
-    """Доля набранного балла. ``pending_review`` не является наблюдением."""
-    if status == "pending_review":
+    """Доля набранного балла. ``на_проверке`` не является наблюдением."""
+    if status == "на_проверке":
         return None
     if max_points <= 0:
         return 0.0
@@ -92,13 +92,13 @@ def aggregate(
             result.correct += 1
         elif obs.status == "partial":
             result.partial += 1
-        elif obs.status == "pending_review":
+        elif obs.status == "на_проверке":
             result.pending += 1
         else:
             result.incorrect += 1
         if result.last_activity is None or obs.answered_at > result.last_activity:
             result.last_activity = obs.answered_at
-        if obs.status == "pending_review":
+        if obs.status == "на_проверке":
             continue
         weight = recency_weight(obs.answered_at, now, half_life_days)
         result.effective_samples += weight
@@ -180,7 +180,7 @@ def trend_percent(
     recent: List[float] = []
     previous: List[float] = []
     for obs in observations:
-        if obs.status == "pending_review":
+        if obs.status == "на_проверке":
             continue
         age_days = max(0.0, (now - obs.answered_at).total_seconds() / 86400.0)
         if age_days < window:

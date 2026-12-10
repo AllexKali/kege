@@ -749,7 +749,7 @@ export interface CheckAnswerResult {
   solve_text?: string | null
 }
 
-export type AnswerStatus = 'correct' | 'partial' | 'incorrect' | 'pending_review'
+export type AnswerStatus = 'correct' | 'partial' | 'incorrect' | 'на_проверке'
 
 /** Статус ручной проверки попытки (ТЗ, раздел 11). */
 export type AttemptReviewStatus = 'awaiting_review' | 'reviewed'
@@ -766,7 +766,7 @@ export interface ReviewCriterionScore {
   checked_elements?: number[]
 }
 
-/** Замечание журнала снятых баллов (ТЗ, 10.3). */
+/** Комментарий и/или снятие баллов к выделенному фрагменту. */
 export interface ReviewAnnotation {
   id: string
   criterion_id: string | null
@@ -776,6 +776,7 @@ export interface ReviewAnnotation {
   /** Сколько баллов снято замечанием (положительное число). */
   points_delta: number
   reason?: string | null
+  comment?: string | null
   /** Подпись подполя ответа, к которому относится фрагмент. */
   field?: string | null
   start?: number | null
@@ -931,7 +932,7 @@ export interface ReviewAnswerInfo {
   code?: string | null
   code_language?: string | null
   attachments?: AnswerAttachment[]
-  status?: 'correct' | 'partial' | 'incorrect' | 'pending_review'
+  status?: 'correct' | 'partial' | 'incorrect' | 'на_проверке'
   points?: number
   max_points?: number
 }
@@ -969,6 +970,7 @@ export interface ReviewAnnotationPayload {
   element_label?: string | null
   points_delta: number
   reason?: string | null
+  comment?: string | null
   field?: string | null
   start?: number | null
   end?: number | null

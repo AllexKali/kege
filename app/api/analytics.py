@@ -772,7 +772,7 @@ async def get_student_tasks_analytics(
             entry["correct"] += 1
         elif answer.status == "partial":
             entry["partial"] += 1
-        elif answer.status == "pending_review":
+        elif answer.status == "на_проверке":
             entry["pending"] += 1
         else:
             entry["incorrect"] += 1

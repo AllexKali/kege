@@ -154,7 +154,7 @@ async def _answer_for_update(
         task_id=task.id,
         user_answer="",
         is_correct=False,
-        status="pending_review" if extends_manual_review(task, config) else "incorrect",
+        status="на_проверке" if extends_manual_review(task, config) else "incorrect",
         points=0.0,
         answered_at=datetime.utcnow(),
     )
@@ -288,7 +288,7 @@ async def upload_answer_attachment(
 
     # Файл после сдачи возвращает ответ на проверку: старая оценка устарела.
     if attempt.finished_at is not None:
-        answer.status = "pending_review"
+        answer.status = "на_проверке"
         answer.is_correct = False
         answer.points = 0.0
         await session.execute(delete(Review).where(Review.student_answer_id == answer.id))

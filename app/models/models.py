@@ -996,12 +996,10 @@ class ReviewCriterionScore(Base):
 
 
 class ReviewAnnotation(Base):
-    """Замечание журнала снятых баллов (ТЗ, раздел 10.3).
+    """Комментарий к фрагменту ответа и/или основание снятия баллов.
 
-    Преподаватель выделяет фрагмент ответа (``field`` + ``start``/``end`` +
-    ``quote``) либо добавляет замечание без фрагмента. Указывает критерий,
-    необязательный элемент эталона, сколько баллов снято (``points_delta``) и
-    причину из заготовок или свободным текстом.
+    Преподаватель может независимо оставить комментарий, снять баллы или
+    выполнить оба действия для одного выделения.
     """
 
     __tablename__ = "review_annotations"
@@ -1022,6 +1020,8 @@ class ReviewAnnotation(Base):
     points_delta: Mapped[float] = mapped_column(Float, default=0.0, server_default="0", nullable=False)
     # Причина из типовых заготовок или свободный текст.
     reason: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Отдельный комментарий учителя к выделенному фрагменту.
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     # Фрагмент ответа: поле (подпись подполя), позиции [start, end) и цитата.
     field: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)

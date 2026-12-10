@@ -14,7 +14,7 @@ from app.api.access import can_access_student
 from app.api.deps import get_current_user
 from app.api.score_scales import convert_primary_score
 from app.core.grading import (
-    STATUS_PENDING_REVIEW,
+    STATUS_AWAITING_REVIEW,
     grade_task_answer,
     task_max_points_for,
 )
@@ -398,7 +398,7 @@ async def _attachment_counts(
     return {answer_id: int(count) for answer_id, count in rows}
 
 
-async def _attempts_with_pending_review(
+async def _attempts_awaiting_review(
     session: AsyncSession, attempt_ids: List[uuid.UUID]
 ) -> set:
     """Подмножество попыток, у которых есть ответы Части 2 на проверке (ТЗ, 11)."""
@@ -408,7 +408,7 @@ async def _attempts_with_pending_review(
         select(StudentAnswer.attempt_id)
         .where(
             StudentAnswer.attempt_id.in_(attempt_ids),
-            StudentAnswer.status == STATUS_PENDING_REVIEW,
+            StudentAnswer.status == STATUS_AWAITING_REVIEW,
         )
         .distinct()
     )
@@ -592,7 +592,7 @@ def _apply_answer(
     """Проверяет ответ и записывает результат в строку StudentAnswer.
 
     Развёрнутые ответы (Часть 2) автоматически не оцениваются — им ставится
-    статус ``pending_review`` (ТЗ, раздел 6.2). Остальные проверяются по
+    статус ``на_проверке`` (ТЗ, раздел 6.2). Остальные проверяются по
     конфигурации задания, а без неё — легаси-логикой информатики.
 
     ``user_answer`` — текстовое представление ответа (обрезается до длины
@@ -611,7 +611,7 @@ def _apply_answer(
         answer.code_language = code_language or None
     if _is_manual_review(task, config):
         answer.is_correct = False
-        answer.status = STATUS_PENDING_REVIEW
+        answer.status = STATUS_AWAITING_REVIEW
         answer.points = 0.0
     else:
         status, points = grade_task_answer(
@@ -1187,7 +1187,7 @@ async def save_attempt_answers(
     Если назначение разрешает менять Часть 2 после сдачи
     (``allow_resubmit_part2``), завершённую попытку можно частично переписать:
     принимаются только развёрнутые ответы, их старые проверки удаляются, а ответ
-    снова помечается как ``pending_review`` (ТЗ, раздел 11).
+    снова помечается как ``на_проверке`` (ТЗ, раздел 11).
     """
     attempt = await _load_attempt(session, attempt_id, for_share=True)
 
@@ -1486,7 +1486,7 @@ async def list_my_attempts(
 
     # Статус ручной проверки Части 2 (ТЗ, раздел 11): вычисляем на лету.
     attempt_ids = [a.id for a in rows]
-    pending_attempts = await _attempts_with_pending_review(session, attempt_ids)
+    pending_attempts = await _attempts_awaiting_review(session, attempt_ids)
     part2_attempts = await _attempts_with_part2_answers(session, attempt_ids)
 
     test_cache: Dict[tuple, Optional[int]] = {}
@@ -1651,11 +1651,11 @@ async def get_attempt_details(
 
     # Проверки Части 2 по ответам (баллы по критериям и журнал замечаний).
     reviews_by_answer = await _load_reviews_by_answer(session, [a.id for a in answer_rows])
-    has_pending_review = any(a.status == STATUS_PENDING_REVIEW for a in answer_rows)
+    has_awaiting_review = any(a.status == STATUS_AWAITING_REVIEW for a in answer_rows)
     has_part2 = any(
         _is_manual_review(task, configs.get(task.id)) for task, _ in rows
     )
-    pending_attempts = {attempt.id} if has_pending_review else set()
+    pending_attempts = {attempt.id} if has_awaiting_review else set()
     part2_attempts = {attempt.id} if has_part2 else set()
 
     # Эталонные ответы рубрик (ТЗ, раздел 10.4). Нужны только для развёрнутых

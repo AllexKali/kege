@@ -114,7 +114,7 @@ async def test_resubmit_part2_allowed(
 
     detail = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
     task2 = next(t for t in detail.json()["tasks"] if t["task_id"] == task2_id)
-    assert task2["status"] == "pending_review"
+    assert task2["status"] == "на_проверке"
     assert task2["payload"]["Обоснование"] == "Новое"
     task1 = next(t for t in detail.json()["tasks"] if t["task_id"] == task1_id)
     assert (task1["user_answer"] or "") != "взлом"

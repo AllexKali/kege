@@ -3,7 +3,7 @@
 Проверяют сквозной путь ученика для задания ``extended``:
 
 - черновик и сдача сохраняют структурированный ответ в ``StudentAnswer.payload``;
-- при сдаче ответ получает статус ``pending_review`` (ручная проверка);
+- при сдаче ответ получает статус ``на_проверке`` (ручная проверка);
 - при возобновлении попытки payload и текстовый ответ восстанавливаются.
 """
 import pytest
@@ -47,10 +47,10 @@ async def _start(client, headers, assignment_id: int) -> dict:
 
 
 @pytest.mark.asyncio
-async def test_extended_answer_stored_and_pending_review(
+async def test_extended_answer_stored_and_на_проверке(
     client, student_headers, enrolled_assignment
 ):
-    """Сдача сохраняет payload и ставит статус pending_review."""
+    """Сдача сохраняет payload и ставит статус на_проверке."""
     task_id = await _make_second_task_extended(enrolled_assignment["test_template_id"])
     started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
 
@@ -79,7 +79,7 @@ async def test_extended_answer_stored_and_pending_review(
     ).json()
     found = next(t for t in detail["tasks"] if t["task_id"] == task_id)
     assert found["payload"] == EXT_PAYLOAD
-    assert found["status"] == "pending_review"
+    assert found["status"] == "на_проверке"
     assert found["points"] == 0.0
 
 

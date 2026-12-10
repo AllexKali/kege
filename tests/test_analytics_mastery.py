@@ -134,7 +134,7 @@ async def test_pending_and_partial_credit(client, make_user, auth_headers, teach
     await _join_group(group_id, student_id)
     task26 = await _task(26, max_score=2)
     await _answers(student_id, seeded_variant["test_template_id"], task26, ["partial"], points=1)
-    await _answers(student_id, seeded_variant["test_template_id"], task26, ["pending_review"])
+    await _answers(student_id, seeded_variant["test_template_id"], task26, ["на_проверке"])
     await _answers(student_id, seeded_variant["test_template_id"], task26, ["incorrect"])
 
     resp = await client.get(

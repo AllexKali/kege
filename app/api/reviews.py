@@ -31,7 +31,7 @@ from app.api.deps import require_role
 from app.api.rubrics import _load_rubric, _rubric_response
 from app.core.business_log import log_event
 from app.core.database import get_db
-from app.core.grading import STATUS_CORRECT, STATUS_INCORRECT, STATUS_PARTIAL, STATUS_PENDING_REVIEW
+from app.core.grading import STATUS_AWAITING_REVIEW, STATUS_CORRECT, STATUS_INCORRECT, STATUS_PARTIAL
 from app.models.models import (
     AnswerAttachment,
     Assignment,
@@ -153,8 +153,17 @@ def _review_out(review: Optional[Review]) -> Optional[ReviewOut]:
 
 
 def _validate_annotation(item: AnnotationIn) -> None:
-    if item.criterion_id is None:
-        raise HTTPException(status_code=422, detail="У замечания должен быть указан критерий")
+    has_deduction = item.points_delta > 0
+    has_comment = bool((item.comment or "").strip())
+    if has_deduction and item.criterion_id is None:
+        raise HTTPException(status_code=422, detail="Для снятия баллов укажите критерий")
+    if has_deduction and not (item.reason or "").strip():
+        raise HTTPException(status_code=422, detail="Для снятия баллов укажите причину")
+    if not has_deduction and not has_comment:
+        raise HTTPException(
+            status_code=422,
+            detail="Укажите комментарий или положительное количество снимаемых баллов",
+        )
     if item.start is not None and item.end is not None and item.end < item.start:
         raise HTTPException(status_code=422, detail="Конец фрагмента раньше начала")
 
@@ -226,6 +235,7 @@ async def _apply_review_state(
                     element_label=item.element_label,
                     points_delta=item.points_delta,
                     reason=item.reason,
+                    comment=item.comment,
                     field=item.field,
                     start=item.start,
                     end=item.end,
@@ -333,7 +343,7 @@ async def review_queue(
             or_(
                 Task.part == 2,
                 Task.answer_type == "extended",
-                StudentAnswer.status == STATUS_PENDING_REVIEW,
+                StudentAnswer.status == STATUS_AWAITING_REVIEW,
                 exists(
                     select(AnswerAttachment.id).where(
                         AnswerAttachment.answer_id == StudentAnswer.id
@@ -694,7 +704,7 @@ async def reopen_review(
     review.last_reopened_at = datetime.utcnow()
 
     # Ответ снова ждёт ручной проверки — баллы снимаются до повторного завершения.
-    answer.status = STATUS_PENDING_REVIEW
+    answer.status = STATUS_AWAITING_REVIEW
     answer.is_correct = False
     answer.points = 0.0
     await _touch_attempt_score(session, attempt.id)
@@ -738,6 +748,7 @@ def _annotation_from(data: AnnotationIn, review_id: uuid.UUID) -> ReviewAnnotati
         element_label=data.element_label,
         points_delta=data.points_delta,
         reason=data.reason,
+        comment=data.comment,
         field=data.field,
         start=data.start,
         end=data.end,
@@ -756,7 +767,7 @@ async def add_annotation(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Добавить замечание в журнал (кнопка «Снять балл»)."""
+    """Добавить комментарий и/или снятие баллов к выделенному фрагменту."""
     answer = await _load_answer(session, answer_id)
     await _assert_reviewer(session, current_user, answer)
 
@@ -787,7 +798,7 @@ async def update_annotation(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Изменить замечание до завершения проверки."""
+    """Изменить комментарий и/или снятие баллов до завершения проверки."""
     answer = await _load_answer(session, answer_id)
     await _assert_reviewer(session, current_user, answer)
 
@@ -815,6 +826,7 @@ async def update_annotation(
     annotation.element_label = data.element_label
     annotation.points_delta = data.points_delta
     annotation.reason = data.reason
+    annotation.comment = data.comment
     annotation.field = data.field
     annotation.start = data.start
     annotation.end = data.end

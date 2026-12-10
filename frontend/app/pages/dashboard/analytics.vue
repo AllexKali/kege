@@ -416,7 +416,7 @@ const taskChartStats = computed<TaskChartStat[]>(() => {
         partial += 1
       } else if (status === 'incorrect') {
         incorrect += 1
-      } else if (status === 'pending_review') {
+      } else if (status === 'на_проверке') {
         pending += 1
       } else {
         none += 1
@@ -699,7 +699,7 @@ function statusTitle(order: number, submission: AnalyticsSubmission): string {
       ? 'Частично верно'
       : status === 'incorrect'
         ? 'Неверно'
-        : status === 'pending_review'
+        : status === 'на_проверке'
           ? 'На проверке'
           : 'Нет оценки'
   const points = submission.points?.[String(order)]
@@ -722,13 +722,13 @@ function statusLabel(status: AnswerStatus | undefined): string {
   if (status === 'correct') return 'Верно'
   if (status === 'partial') return 'Частично верно'
   if (status === 'incorrect') return 'Неверно'
-  if (status === 'pending_review') return 'На проверке'
+  if (status === 'на_проверке') return 'На проверке'
   return ''
 }
 
 function statusTextColor(status: AnswerStatus | undefined): string {
   if (status === 'correct') return 'text-success'
-  if (status === 'partial' || status === 'pending_review') return 'text-warning'
+  if (status === 'partial' || status === 'на_проверке') return 'text-warning'
   if (status === 'incorrect') return 'text-error'
   return 'text-muted'
 }

@@ -700,11 +700,11 @@ User.created_by_id == current_user.id → True
 - иначе — легаси-путь;
 - `scoring_config` — JSONB вида `{"strategy": "positional", "errors_to_score": {"1": 1, "2": 0}}`.
 
-Статусы: `correct`, `partial`, `incorrect`, `pending_review`.
+Статусы: `correct`, `partial`, `incorrect`, `на_проверке`.
 
 #### Развёрнутый ответ
 
-`attempt_finalizer._is_manual_review(task)` определяет, что ответ требует ручной проверки. Такой ответ получает `pending_review` и 0 баллов до проверки.
+`attempt_finalizer._is_manual_review(task)` определяет, что ответ требует ручной проверки. Такой ответ получает `на_проверке` и 0 баллов до проверки.
 
 ### 11.2. Закрытие просроченных попыток (`app/services/attempt_finalizer.py`)
 
@@ -890,7 +890,7 @@ POST /api/v1/attempts/{id}/check
 ### 12.6. Ручная проверка Части 2
 
 ```
-GET  /api/v1/reviews/queue          → очередь pending_review
+GET  /api/v1/reviews/queue          → очередь на_проверке
 GET  /api/v1/reviews/{answer_id}    → экран проверки
 PUT  /api/v1/reviews/{answer_id}    → черновик
 POST /api/v1/reviews/{answer_id}/complete → завершение

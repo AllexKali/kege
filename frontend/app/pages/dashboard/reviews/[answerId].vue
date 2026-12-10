@@ -41,14 +41,20 @@ const points = ref<number[]>([])
 const checked = ref<number[][]>([])
 const comment = ref('')
 const annotations = ref<ReviewAnnotation[]>([])
-const answerStatus = ref<'correct' | 'partial' | 'incorrect' | 'pending_review'>('incorrect')
+const answerStatus = ref<'correct' | 'partial' | 'incorrect' | 'на_проверке'>('incorrect')
 const answerPoints = ref(0)
 
 const pending = ref<{ field: string, start: number, end: number, quote: string } | null>(null)
-const pendingForm = reactive<{ criterion_id: string, points_delta: number, reason: string }>({
+const pendingForm = reactive<{
+  criterion_id: string
+  points_delta: number
+  reason: string
+  comment: string
+}>({
   criterion_id: '',
   points_delta: 1,
-  reason: ''
+  reason: '',
+  comment: ''
 })
 
 const criteria = computed(() => detail.value?.rubric.criteria ?? [])
@@ -110,6 +116,7 @@ function annotationPayload(annotation: ReviewAnnotation): ReviewAnnotationPayloa
     element_label: annotation.element_label,
     points_delta: annotation.points_delta,
     reason: annotation.reason,
+    comment: annotation.comment,
     field: annotation.field,
     start: annotation.start,
     end: annotation.end,
@@ -122,7 +129,7 @@ function buildPayload() {
     comment: comment.value || null,
     criterion_scores: criterionScoresPayload(criteria.value, points.value, checked.value),
     annotations: annotations.value.map(annotationPayload),
-    answer_status: answerStatus.value === 'pending_review' ? null : answerStatus.value,
+    answer_status: answerStatus.value === 'на_проверке' ? null : answerStatus.value,
     answer_points: answerStatus.value === 'partial' ? Number(answerPoints.value) || 0 : null
   }
 }
@@ -135,23 +142,38 @@ function onFragment(fragment: { field: string, start: number, end: number, quote
   pendingForm.criterion_id = criteria.value[0]?.id ?? ''
   pendingForm.reason = reasons.value[0] ?? ''
   pendingForm.points_delta = 1
+  pendingForm.comment = ''
 }
 
 function cancelPending() {
   pending.value = null
 }
 
-async function addAnnotation() {
+async function addAnnotation(action: 'comment' | 'deduction' | 'both') {
   const fragment = pending.value
-  if (!fragment || !pendingForm.criterion_id) {
+  if (!fragment) {
+    return
+  }
+  const pointsDelta = action === 'comment' ? 0 : Number(pendingForm.points_delta) || 0
+  if ((action === 'deduction' || action === 'both')
+    && (!pendingForm.criterion_id || pointsDelta <= 0 || !pendingForm.reason.trim())) {
+    toast.add({
+      title: 'Для снятия баллов укажите критерий, причину и количество баллов',
+      color: 'warning'
+    })
+    return
+  }
+  if ((action === 'comment' || action === 'both') && !pendingForm.comment.trim()) {
+    toast.add({ title: 'Введите текст замечания', color: 'warning' })
     return
   }
   const criterion = criteria.value.find(item => item.id === pendingForm.criterion_id)
   const payload: ReviewAnnotationPayload = {
-    criterion_id: pendingForm.criterion_id,
+    criterion_id: action === 'comment' ? null : pendingForm.criterion_id,
     criterion_title: criterion?.title ?? null,
-    points_delta: Number(pendingForm.points_delta) || 0,
-    reason: pendingForm.reason || null,
+    points_delta: pointsDelta,
+    reason: action === 'comment' ? null : pendingForm.reason || null,
+    comment: action === 'comment' || action === 'both' ? pendingForm.comment : null,
     field: fragment.field,
     start: fragment.start,
     end: fragment.end,
@@ -162,7 +184,7 @@ async function addAnnotation() {
     annotations.value = [...annotations.value, created]
     pending.value = null
   } catch (err) {
-    toast.add({ title: apiErrorMessage(err, 'Не удалось добавить замечание'), color: 'error' })
+    toast.add({ title: apiErrorMessage(err, 'Не удалось сохранить действие'), color: 'error' })
   }
 }
 
@@ -463,14 +485,14 @@ async function reopen() {
 
         <UCard v-if="!isDone">
           <template #header>
-            <span class="font-medium text-highlighted">Снять балл</span>
+            <span class="font-medium text-highlighted">Действие с выделением</span>
           </template>
 
           <div
             v-if="!pending"
             class="text-sm text-muted"
           >
-            Выделите фрагмент ответа слева — здесь появится форма замечания.
+            Выделите фрагмент ответа слева — выберите действие с выделением.
           </div>
 
           <div
@@ -503,6 +525,13 @@ async function reopen() {
                 class="w-32"
               />
             </UFormField>
+            <UFormField label="Комментарий к выделению">
+              <UTextarea
+                v-model="pendingForm.comment"
+                :rows="3"
+                placeholder="Что именно нужно исправить или учесть?"
+              />
+            </UFormField>
             <div class="flex items-center justify-end gap-2">
               <UButton
                 label="Отмена"
@@ -511,11 +540,19 @@ async function reopen() {
                 @click="cancelPending"
               />
               <UButton
-                label="Добавить"
-                icon="i-lucide-plus"
+                label="Только комментарий"
                 color="primary"
-                :disabled="!pendingForm.criterion_id"
-                @click="addAnnotation"
+                @click="addAnnotation('comment')"
+              />
+              <UButton
+                label="Снять баллы"
+                color="warning"
+                @click="addAnnotation('deduction')"
+              />
+              <UButton
+                label="Снять и прокомментировать"
+                color="primary"
+                @click="addAnnotation('both')"
               />
             </div>
           </div>
@@ -524,7 +561,7 @@ async function reopen() {
         <UCard>
           <template #header>
             <div class="flex items-center justify-between">
-              <span class="font-medium text-highlighted">Журнал замечаний</span>
+              <span class="font-medium text-highlighted">Комментарии и снятие баллов</span>
               <UBadge
                 :label="String(annotations.length)"
                 color="neutral"
@@ -537,7 +574,7 @@ async function reopen() {
             v-if="!annotations.length"
             class="text-sm text-muted"
           >
-            Замечаний пока нет.
+            Комментариев и снятий баллов пока нет.
           </div>
 
           <ul
@@ -552,8 +589,13 @@ async function reopen() {
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
                   <p class="font-medium text-highlighted">
-                    <span v-if="annotation.points_delta">−{{ annotation.points_delta }} · </span>
-                    {{ annotation.criterion_title || 'Критерий' }}
+                    <span v-if="annotation.points_delta">
+                      −{{ annotation.points_delta }} · {{ annotation.reason }}
+                    </span>
+                    <span v-if="annotation.comment">
+                      {{ annotation.points_delta ? ' · ' : '' }}{{ annotation.comment }}
+                    </span>
+                    <span v-if="!annotation.points_delta && !annotation.comment">Комментарий</span>
                   </p>
                   <p
                     v-if="annotation.quote"
