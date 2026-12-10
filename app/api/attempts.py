@@ -353,6 +353,7 @@ def _review_view(review: Review) -> dict:
                 "element_label": a.element_label,
                 "points_delta": a.points_delta,
                 "reason": a.reason,
+                "comment": a.comment,
                 "field": a.field,
                 "start": a.start,
                 "end": a.end,
@@ -1552,8 +1553,8 @@ class AttemptTaskDetail(BaseModel):
     attachments: List[AttachmentOut] = []
     submission_config: Optional[dict] = None
     # Результат ручной проверки Части 2 (ТЗ, раздел 10.4): баллы по критериям и
-    # журнал замечаний. Показывается ученику, только если в назначении включён
-    # ``show_review`` и проверка завершена; преподавателю — всегда.
+    # журнал замечаний. Ученик получает завершённую проверку; преподаватель —
+    # также черновик.
     review: Optional[dict] = None
     # Эталонный ответ рубрики (ТЗ, раздел 10.4): ученику — только при ``show_answers``.
     reference_answer: Optional[str] = None
@@ -1618,8 +1619,6 @@ async def get_attempt_details(
         if assignment is not None:
             if not assignment.show_answers:
                 reveal_answers = False
-            if not assignment.show_review:
-                reveal_review = False
             reveal_solutions = bool(
                 assignment.show_solution
                 and assignment.mode != "trainer"
