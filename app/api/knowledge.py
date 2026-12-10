@@ -56,7 +56,7 @@ from app.models.models import (
 from app.services.media_service import delete_media_file
 from app.services.numbering import next_task_kb_number
 from app.services.submission_config import (
-    normalize_submission_config,
+    clean_submission_config,
     validate_submission_config,
 )
 
@@ -141,6 +141,9 @@ class VariantFromTasksRequest(BaseModel):
     kind: str = Field("exam", pattern="^(exam|topic)$")
     year: Optional[int] = Field(None, ge=2000, le=2100)
     is_public: bool = False
+    submission_config: Optional[dict] = Field(
+        None, description="Настройки дополнительных каналов сдачи по умолчанию"
+    )
     task_ids: List[uuid.UUID] = Field(default_factory=list)
 
 
@@ -379,7 +382,7 @@ async def create_knowledge_task(
         solve_text=payload.solve_text,
         answer_spec=payload.answer_spec,
         scoring_config=payload.scoring_config,
-        submission_config=normalize_submission_config(payload.submission_config),
+        submission_config=clean_submission_config(payload.submission_config),
         stimulus_id=payload.stimulus_id,
         subject=payload.subject,
         author_id=current_user.id,
@@ -479,7 +482,7 @@ async def update_knowledge_task(
     if data.scoring_config is not None:
         task.scoring_config = data.scoring_config
     if "submission_config" in data.model_fields_set:
-        task.submission_config = normalize_submission_config(data.submission_config)
+        task.submission_config = clean_submission_config(data.submission_config)
     # Явный null отвязывает задание от группы; отсутствие поля — не трогает.
     if "stimulus_id" in data.model_fields_set:
         if data.stimulus_id:
@@ -616,6 +619,13 @@ async def create_variant_from_tasks(
                 )
         tasks.sort(key=lambda task: (task.exam_number or task.number, str(task.id)))
 
+    errors = validate_submission_config(payload.submission_config)
+    if errors:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="; ".join(errors),
+        )
+
     template = TestTemplate(
         title=payload.title,
         author_id=current_user.id,
@@ -624,6 +634,7 @@ async def create_variant_from_tasks(
         kind=payload.kind,
         year=payload.year,
         source="manual",
+        submission_config=clean_submission_config(payload.submission_config),
     )
     session.add(template)
     await session.flush()

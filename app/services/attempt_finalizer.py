@@ -26,12 +26,18 @@ from app.core.grading import (
 from app.models.models import (
     AnswerAttachment,
     Assignment,
+    AttemptTaskConfig,
     StudentAnswer,
     Task,
     TestAttempt,
+    TestTemplate,
     TestTemplateTask,
 )
-from app.services.submission_config import extends_manual_review
+from app.services.submission_config import (
+    effective_submission_config,
+    extends_manual_review,
+    resolve_submission_config,
+)
 
 
 def _value_has_content(value: Any) -> bool:
@@ -68,14 +74,16 @@ def answer_has_content(
     )
 
 
-def _is_manual_review(task: Task) -> bool:
-    return extends_manual_review(task)
+def _is_manual_review(task: Task, config: Optional[dict] = None) -> bool:
+    return extends_manual_review(task, config)
 
 
-def _grade_saved_answer(answer: StudentAnswer, task: Task) -> None:
+def _grade_saved_answer(
+    answer: StudentAnswer, task: Task, config: Optional[dict] = None
+) -> None:
     """Проверяет сохранённый черновик так же, как при обычной сдаче."""
     answer.user_answer = (answer.user_answer or "")[:255]
-    if _is_manual_review(task):
+    if _is_manual_review(task, config):
         answer.is_correct = False
         answer.status = STATUS_PENDING_REVIEW
         answer.points = 0.0
@@ -199,6 +207,23 @@ async def finalize_expired_attempts(
         ).all()
         attachment_counts = {answer_id: count for answer_id, count in count_rows}
 
+    # Снимок конфига сдачи на старте попытки. Именно он определяет, уйдёт ли
+    # просроченный ответ на ручную проверку: настройки варианта/задания могли
+    # измениться после старта.
+    snapshot_configs: dict[uuid.UUID, dict[uuid.UUID, dict]] = defaultdict(dict)
+    snapshot_rows = (
+        await session.execute(
+            select(
+                AttemptTaskConfig.attempt_id,
+                AttemptTaskConfig.task_id,
+                AttemptTaskConfig.submission_config,
+            ).where(AttemptTaskConfig.attempt_id.in_(attempt_ids))
+        )
+    ).all()
+    for attempt_id, task_id, config in snapshot_rows:
+        snapshot_configs[attempt_id][task_id] = config
+
+    template_configs: dict[int, Optional[dict]] = {}
     tasks_cache: dict[int, dict[uuid.UUID, Task]] = {}
     finalized = 0
     events: list[tuple[uuid.UUID, int, int, uuid.UUID, float]] = []
@@ -207,6 +232,16 @@ async def finalize_expired_attempts(
         if tasks is None:
             tasks = await _tasks_for_template(session, attempt.test_template_id)
             tasks_cache[attempt.test_template_id] = tasks
+
+        if attempt.test_template_id not in template_configs:
+            template_configs[attempt.test_template_id] = (
+                await session.execute(
+                    select(TestTemplate.submission_config).where(
+                        TestTemplate.id == attempt.test_template_id
+                    )
+                )
+            ).scalar_one_or_none()
+        variant_config = template_configs[attempt.test_template_id]
 
         score = 0.0
         for answer in answers_by_attempt.get(attempt.id, ()):
@@ -220,7 +255,13 @@ async def finalize_expired_attempts(
             ):
                 await session.delete(answer)
                 continue
-            _grade_saved_answer(answer, task)
+            saved_config = snapshot_configs.get(attempt.id, {}).get(answer.task_id)
+            config = (
+                effective_submission_config(saved_config)
+                if saved_config is not None
+                else resolve_submission_config(variant_config, task.submission_config)
+            )
+            _grade_saved_answer(answer, task, config)
             score += float(answer.points or 0.0)
 
         attempt.score = score

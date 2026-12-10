@@ -233,7 +233,7 @@
 | `max_score` | `Float` | `NULL` | Максимум первичных баллов |
 | `answer_type` | `String(32)` | `DEFAULT "text"`, `NOT NULL` | Тип ответа: `text`, `table`, `matching`, `gap_table`, `sequence_order`, `multi_select`, `short_text`, `extended` |
 | `is_free_response` | `Boolean` | `DEFAULT false`, `NOT NULL` | Признак standalone-задания без шаблона предмета |
-| `submission_config` | `JSONB` | `NULL` | Конфигурация дополнительных каналов сдачи (комментарий, файлы, код, `review_policy`); см. `docs/student-submissions.md` |
+| `submission_config` | `JSONB` | `NULL` | Переопределение доп. каналов сдачи для задания (частичный конфиг, наследует вариант); см. `docs/student-submissions.md` |
 
 **Ограничения:**
 - `UNIQUE(external_task_id, number)`
@@ -294,9 +294,10 @@
 | `is_public` | `Boolean` | `DEFAULT false`, `NOT NULL` | Общий или личный |
 | `author_id` | `UUID` | `FK users.id`, `NULL` | Автор варианта |
 | `created_at` | `DateTime` | `DEFAULT utcnow`, `NOT NULL` | Время создания |
+| `submission_config` | `JSONB` | `NULL` | Настройки доп. каналов сдачи по умолчанию для заданий варианта (частичный конфиг) |
 | ... | ... | ... | subject, kind, year, source и др. |
 
-**Бизнес-примечания:** админ видит все варианты; учитель — общие и свои личные; ученик — вариант, по которому есть попытка.
+**Бизнес-примечания:** админ видит все варианты; учитель — общие и свои личные; ученик — вариант, по которому есть попытка. Задания без своего `submission_config` наследуют настройки варианта (умолчания → вариант → задание → снимок попытки).
 
 #### `test_template_tasks`
 
@@ -357,11 +358,11 @@
 
 **Ограничения:** `UNIQUE(attempt_id, task_id)`.
 
-**Бизнес-примечания:** `comment`/`code` — дополнительные каналы сдачи; включаются конфигом задания (`tasks.submission_config`). Пустая строка при сохранении очищает поле. Наличие файлов/кода может переводить ответ в ручную проверку по `review_policy`.
+**Бизнес-примечания:** `comment`/`code` — дополнительные каналы сдачи; включаются конфигом варианта/задания (`test_templates.submission_config` → `tasks.submission_config`). Пустая строка при сохранении очищает поле. Наличие файлов/кода может переводить ответ в ручную проверку по `review_policy`.
 
 #### `attempt_task_configs`
 
-Снимок `submission_config` задания на момент старта попытки (чтобы правила не менялись во время прохождения).
+Снимок **итогового** `submission_config` задания на момент старта попытки (вариант → задание → умолчания), чтобы правила не менялись во время прохождения.
 
 | Поле | Тип | Назначение |
 |------|-----|------------|
@@ -737,7 +738,8 @@ student_packages 1:N lesson_records (package_id, ON DELETE SET NULL)
 | `f0a1b2c3d4e5` | `task_files.media_asset_id` + индекс + FK (вложения задач) | Применена |
 | `a4c1e2f3b5d6` | `calendar_events.event_type` и `calendar_event_overrides.event_type` | Применена |
 | `b4d5e6f7a8b9` | `calendar_homework`: ДЗ на конкретное вхождение занятия | Применена |
-| `e1f2a3b4c5d6` | `submission_config`: доп. каналы сдачи (комментарий, файлы, код), `answer_attachments`, `attempt_task_configs` | Применена (head) |
+| `e1f2a3b4c5d6` | `submission_config`: доп. каналы сдачи (комментарий, файлы, код), `answer_attachments`, `attempt_task_configs` | Применена |
+| `e2a3b4c5d6f7` | `test_templates.submission_config`: настройки доп. каналов сдачи на уровне варианта | Применена (head) |
 | `d1a2b3c4e5f6` | **(ветка `tutor-cabinet-phase-1`)** Расширение `student_profiles` + 7 таблиц кабинета репетитора | **В разработке, не в `main`** |
 
 ### Команды для работы с миграциями

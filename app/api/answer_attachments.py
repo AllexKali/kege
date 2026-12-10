@@ -26,6 +26,7 @@ from app.models.models import (
     StudentAnswer,
     Task,
     TestAttempt,
+    TestTemplate,
     TestTemplateTask,
     User,
 )
@@ -38,6 +39,7 @@ from app.services.media_service import (
 from app.services.submission_config import (
     effective_submission_config,
     extends_manual_review,
+    resolve_submission_config,
 )
 
 router = APIRouter(prefix="/api/v1/attempts", tags=["Attempts & Solving"])
@@ -98,9 +100,16 @@ async def _effective_config(
             )
         )
     ).scalar_one_or_none()
-    return effective_submission_config(
-        snapshot if snapshot is not None else task.submission_config
-    )
+    if snapshot is not None:
+        return effective_submission_config(snapshot)
+    variant_config = (
+        await session.execute(
+            select(TestTemplate.submission_config).where(
+                TestTemplate.id == attempt.test_template_id
+            )
+        )
+    ).scalar_one_or_none()
+    return resolve_submission_config(variant_config, task.submission_config)
 
 
 async def _resubmit_allowed(

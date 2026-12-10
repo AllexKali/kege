@@ -39,7 +39,7 @@ from app.schemas.submission import AttachmentOut
 from app.services.submission_config import (
     effective_submission_config,
     extends_manual_review,
-    normalize_submission_config,
+    resolve_submission_config,
 )
 from pydantic import BaseModel, Field
 
@@ -136,11 +136,40 @@ async def _variant_tasks(session: AsyncSession, template_id: int) -> Dict[uuid.U
     return {task.id: task for task in rows}
 
 
+async def _variant_submission_config(
+    session: AsyncSession, template_id: int
+) -> Optional[dict]:
+    """Настройки сдачи, заданные на уровне варианта."""
+    return (
+        await session.execute(
+            select(TestTemplate.submission_config).where(TestTemplate.id == template_id)
+        )
+    ).scalar_one_or_none()
+
+
+async def _submission_config_for_attempt(
+    session: AsyncSession, attempt_id: uuid.UUID
+) -> Optional[dict]:
+    """Настройки варианта по попытке (для путей, где передан только attempt_id)."""
+    return (
+        await session.execute(
+            select(TestTemplate.submission_config)
+            .join(TestAttempt, TestAttempt.test_template_id == TestTemplate.id)
+            .where(TestAttempt.id == attempt_id)
+        )
+    ).scalar_one_or_none()
+
+
 async def _snapshot_task_configs(
-    session: AsyncSession, attempt_id: uuid.UUID, tasks: List[Task]
+    session: AsyncSession,
+    attempt_id: uuid.UUID,
+    tasks: List[Task],
+    variant_config: Optional[dict] = None,
 ) -> None:
     """Фиксирует конфиг сдачи на старте попытки (``attempt_task_configs``).
 
+    В снимок пишется итоговый конфиг (вариант → задание → умолчания), чтобы
+    изменения варианта во время прохождения не влияли на текущих учеников.
     Уже существующие снимки не трогаем (``ON CONFLICT DO NOTHING``): при
     возобновлении попытки правила должны остаться теми же, что в начале.
     """
@@ -150,7 +179,9 @@ async def _snapshot_task_configs(
         {
             "attempt_id": attempt_id,
             "task_id": task.id,
-            "submission_config": effective_submission_config(task.submission_config),
+            "submission_config": resolve_submission_config(
+                variant_config, task.submission_config
+            ),
         }
         for task in tasks
     ]
@@ -164,9 +195,16 @@ async def _snapshot_task_configs(
 
 
 async def _submission_configs(
-    session: AsyncSession, attempt_id: uuid.UUID, tasks: Dict[uuid.UUID, Task]
+    session: AsyncSession,
+    attempt_id: uuid.UUID,
+    tasks: Dict[uuid.UUID, Task],
+    variant_config: Optional[dict] = None,
 ) -> Dict[uuid.UUID, dict]:
-    """Эффективный конфиг по каждому заданию: снимок попытки или живой конфиг."""
+    """Эффективный конфиг по каждому заданию: снимок попытки или живой конфиг.
+
+    ``variant_config`` можно передать, если он уже загружен; иначе настройки
+    варианта читаются по попытке.
+    """
     snapshot = {
         task_id: config
         for task_id, config in (
@@ -177,12 +215,18 @@ async def _submission_configs(
             )
         ).all()
     }
-    return {
-        task_id: effective_submission_config(
-            snapshot.get(task_id, task.submission_config)
-        )
-        for task_id, task in tasks.items()
-    }
+    if variant_config is None and any(task_id not in snapshot for task_id in tasks):
+        variant_config = await _submission_config_for_attempt(session, attempt_id)
+    result: Dict[uuid.UUID, dict] = {}
+    for task_id, task in tasks.items():
+        saved = snapshot.get(task_id)
+        if saved is not None:
+            result[task_id] = effective_submission_config(saved)
+        else:
+            result[task_id] = resolve_submission_config(
+                variant_config, task.submission_config
+            )
+    return result
 
 
 def _attachment_out(attachment: AnswerAttachment) -> AttachmentOut:
@@ -894,12 +938,18 @@ async def start_test_attempt(
                     await session.refresh(attempt)
 
     # 10. Снимок конфига сдачи: правила не должны меняться, если учитель
-    #     отредактирует задание, пока ученик пишет.
+    #     отредактирует вариант или задание, пока ученик пишет.
     rows_tasks = [task for task, _order in rows]
-    await _snapshot_task_configs(session, attempt.id, rows_tasks)
+    variant_config = await _variant_submission_config(session, assignment.test_template_id)
+    await _snapshot_task_configs(
+        session, attempt.id, rows_tasks, variant_config=variant_config
+    )
     await session.commit()
     configs = await _submission_configs(
-        session, attempt.id, {task.id: task for task in rows_tasks}
+        session,
+        attempt.id,
+        {task.id: task for task in rows_tasks},
+        variant_config=variant_config,
     )
 
     # 11. Ранее сохранённые ответы — чтобы ученик продолжил с того же места

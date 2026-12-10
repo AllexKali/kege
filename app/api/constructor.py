@@ -31,7 +31,7 @@ from app.models.models import (
     User,
 )
 from app.schemas.answer_spec import validate_task_config
-from app.services.submission_config import normalize_submission_config, validate_submission_config
+from app.services.submission_config import clean_submission_config, validate_submission_config
 from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
 from app.subjects import get_profile
 
@@ -48,6 +48,9 @@ class VariantCreate(BaseModel):
     kind: str = Field("exam", pattern="^(exam|topic)$", description="exam — полный вариант, topic — подборка")
     year: Optional[int] = Field(None, ge=2000, le=2100)
     is_public: bool = False
+    submission_config: Optional[dict] = Field(
+        None, description="Настройки дополнительных каналов сдачи по умолчанию"
+    )
 
 
 class TaskCreate(BaseModel):
@@ -102,6 +105,9 @@ class VariantDocument(BaseModel):
     kind: str = Field("exam", pattern="^(exam|topic)$")
     year: Optional[int] = Field(None, ge=2000, le=2100)
     is_public: bool = False
+    submission_config: Optional[dict] = Field(
+        None, description="Настройки дополнительных каналов сдачи по умолчанию"
+    )
     stimuli: List[ImportedStimulus] = Field(default_factory=list)
     tasks: List[ImportedTask] = Field(default_factory=list)
 
@@ -232,6 +238,7 @@ async def _variant_response(session: AsyncSession, template: TestTemplate) -> Va
         kind=template.kind,
         year=template.year,
         source=template.source,
+        submission_config=template.submission_config,
     )
 
 
@@ -247,6 +254,12 @@ async def create_variant(
     if not await has_subject(session, current_user, payload.subject):
         raise HTTPException(status_code=403, detail="Нет доступа к предмету")
     _require_profile(payload.subject)
+    errors = validate_submission_config(payload.submission_config)
+    if errors:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="; ".join(errors),
+        )
 
     template = TestTemplate(
         title=payload.title,
@@ -256,6 +269,7 @@ async def create_variant(
         kind=payload.kind,
         year=payload.year,
         source="manual",
+        submission_config=clean_submission_config(payload.submission_config),
     )
     session.add(template)
     await session.commit()
@@ -330,7 +344,7 @@ async def add_task(
             solve_text=payload.solve_text,
             answer_spec=payload.answer_spec,
             scoring_config=payload.scoring_config,
-            submission_config=normalize_submission_config(payload.submission_config),
+            submission_config=clean_submission_config(payload.submission_config),
             stimulus_id=payload.stimulus_id,
             subject=template.subject,
             author_id=current_user.id,
@@ -506,6 +520,7 @@ async def export_variant(
         kind=template.kind,
         year=template.year,
         is_public=template.is_public,
+        submission_config=template.submission_config,
         stimuli=stimuli_out,
         tasks=tasks_out,
     )
@@ -542,6 +557,10 @@ async def import_variant_json(
     if not await has_subject(session, current_user, document.subject):
         raise HTTPException(status_code=403, detail="Нет доступа к предмету")
     profile = _require_profile(document.subject)
+
+    document_errors = validate_submission_config(document.submission_config)
+    if document_errors:
+        _fail("; ".join(document_errors))
 
     # Сначала валидируем все задания, потом создаём — чтобы не оставлять мусор.
     resolved: list[tuple[ImportedTask, int, float]] = []
@@ -583,6 +602,7 @@ async def import_variant_json(
         kind=document.kind,
         year=document.year,
         source="json_import",
+        submission_config=clean_submission_config(document.submission_config),
     )
     session.add(template)
     await session.flush()
@@ -618,7 +638,7 @@ async def import_variant_json(
             solve_text=item.solve_text,
             answer_spec=item.answer_spec,
             scoring_config=item.scoring_config,
-            submission_config=normalize_submission_config(item.submission_config),
+            submission_config=clean_submission_config(item.submission_config),
             stimulus_id=stimulus_map[item.stimulus_ref].id if item.stimulus_ref else None,
             subject=document.subject,
             author_id=current_user.id,
@@ -726,6 +746,7 @@ async def duplicate_variant(
         kind=template.kind,
         year=template.year,
         source=template.source,
+        submission_config=template.submission_config,
     )
     session.add(copy)
     await session.flush()

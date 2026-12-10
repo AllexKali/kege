@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import type { StimulusResponse, SubjectProfile, TaskPreview, VariantDetailResponse } from '~/types/api'
+import type {
+  StimulusResponse,
+  SubjectProfile,
+  SubmissionConfig,
+  SubmissionConfigInput,
+  TaskPreview,
+  VariantDetailResponse
+} from '~/types/api'
 
 definePageMeta({ title: 'Вариант (КИМ)', roles: ['teacher', 'admin'] })
 
@@ -37,6 +44,18 @@ const exporting = ref(false)
 const previewOpen = ref(false)
 const previewAnswers = ref<Record<string, string>>({})
 
+// Настройки дополнительных каналов сдачи по умолчанию (docs/student-submissions.md).
+const submissionOpen = ref(false)
+const submissionSaving = ref(false)
+const submissionEnabled = ref(false)
+const submissionCommentEnabled = ref(false)
+const submissionCommentPrompt = ref('Комментарий или вопрос преподавателю')
+const submissionFilesEnabled = ref(false)
+const submissionFilesMaxCount = ref(5)
+const submissionCodeEnabled = ref(false)
+const submissionCodeLanguage = ref('python')
+const submissionReviewPolicy = ref<'auto' | 'advisory' | 'manual'>('auto')
+
 /** Есть ли в варианте вложенные файлы (тогда доступно скачивание архивом). */
 const hasFiles = computed(
   () => (variant.value?.tasks ?? []).some(task => (task.files?.length ?? 0) > 0)
@@ -62,6 +81,7 @@ async function load() {
   errorMessage.value = ''
   try {
     variant.value = await api.get(variantId)
+    fillSubmissionConfig(variant.value.submission_config)
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить вариант')
     variant.value = null
@@ -275,6 +295,80 @@ async function toggleVisibility() {
     })
   } finally {
     visibilitySaving.value = false
+  }
+}
+
+/** Заполняет настройки сдачи из сохранённого конфига варианта. */
+function fillSubmissionConfig(config: SubmissionConfigInput | null | undefined): void {
+  const comment = config?.comment
+  const files = config?.files
+  const code = config?.code
+  submissionEnabled.value = Boolean(comment?.enabled || files?.enabled || code?.enabled)
+  submissionCommentEnabled.value = Boolean(comment?.enabled)
+  submissionCommentPrompt.value = comment?.prompt || 'Комментарий или вопрос преподавателю'
+  submissionFilesEnabled.value = Boolean(files?.enabled)
+  submissionFilesMaxCount.value = files?.max_count ?? 5
+  submissionCodeEnabled.value = Boolean(code?.enabled)
+  submissionCodeLanguage.value = code?.language || 'python'
+  submissionReviewPolicy.value = config?.review_policy ?? 'auto'
+}
+
+/** Конфиг для backend; null означает «настройки не заданы». */
+function buildSubmissionConfig(): SubmissionConfig | null {
+  if (!submissionEnabled.value) {
+    return null
+  }
+  return {
+    review_policy: submissionReviewPolicy.value,
+    comment: {
+      enabled: submissionCommentEnabled.value,
+      required: false,
+      max_length: 2000,
+      prompt: submissionCommentEnabled.value ? submissionCommentPrompt.value : ''
+    },
+    files: {
+      enabled: submissionFilesEnabled.value,
+      required: false,
+      max_count: submissionFilesMaxCount.value,
+      max_bytes: 20 * 1024 * 1024,
+      allowed_types: [],
+      allowed_extensions: []
+    },
+    code: {
+      enabled: submissionCodeEnabled.value,
+      required: false,
+      language: submissionCodeLanguage.value,
+      starter_code: '',
+      max_bytes: 131072,
+      mode: 'manual'
+    }
+  }
+}
+
+/** Сохраняет настройки сдачи на уровне варианта. */
+async function saveSubmissionConfig(): Promise<void> {
+  const current = variant.value
+  if (!current) {
+    return
+  }
+  submissionSaving.value = true
+  try {
+    const updated = await api.setSubmissionConfig(current.id, buildSubmissionConfig())
+    variant.value = { ...current, submission_config: updated.submission_config ?? null }
+    fillSubmissionConfig(variant.value.submission_config)
+    toast.add({
+      title: 'Настройки сдачи сохранены',
+      description: 'Задания без собственных настроек будут их наследовать.',
+      color: 'success'
+    })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось сохранить настройки',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  } finally {
+    submissionSaving.value = false
   }
 }
 
@@ -510,6 +604,120 @@ async function duplicateTask(task: TaskPreview) {
           variant="soft"
           size="sm"
         />
+      </div>
+
+      <!-- Настройки сдачи по умолчанию: задания без своего конфига их наследуют. -->
+      <div v-if="canManage" class="rounded-xl border border-default bg-default">
+        <button
+          type="button"
+          class="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left"
+          @click="submissionOpen = !submissionOpen"
+        >
+          <UIcon name="i-lucide-paperclip" class="size-4 text-muted" />
+          <span class="flex-1 min-w-0 text-sm font-medium text-highlighted">
+            Каналы сдачи по умолчанию
+          </span>
+          <UBadge
+            :label="submissionEnabled ? 'настроены' : 'не настроены'"
+            :color="submissionEnabled ? 'primary' : 'neutral'"
+            variant="subtle"
+            size="sm"
+          />
+          <UIcon
+            :name="submissionOpen ? 'i-lucide-chevron-up' : 'i-lucide-chevron-down'"
+            class="size-4 text-muted shrink-0"
+          />
+        </button>
+
+        <div v-if="submissionOpen" class="border-t border-default px-4 py-4 space-y-4">
+          <p class="text-xs text-muted">
+            Ученик сможет приложить фото решения, файл или код, а также оставить комментарий.
+            Настройки действуют на все задания варианта; задание может переопределить их.
+          </p>
+
+          <UCheckbox
+            v-model="submissionEnabled"
+            label="Включить дополнительные каналы для заданий варианта"
+          />
+
+          <template v-if="submissionEnabled">
+            <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <UCheckbox
+                v-model="submissionCommentEnabled"
+                label="Комментарий или вопрос ученика"
+              />
+              <UCheckbox
+                v-model="submissionFilesEnabled"
+                label="Фото и файлы решения"
+              />
+            </div>
+
+            <div v-if="submissionCommentEnabled" class="space-y-2">
+              <UFormField label="Подпись поля комментария">
+                <UInput
+                  v-model="submissionCommentPrompt"
+                  class="w-full"
+                  maxlength="255"
+                  placeholder="Комментарий или вопрос преподавателю"
+                />
+              </UFormField>
+            </div>
+
+            <div v-if="submissionFilesEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <UFormField label="Максимум файлов">
+                <UInput
+                  v-model.number="submissionFilesMaxCount"
+                  type="number"
+                  min="1"
+                  max="20"
+                  class="w-full"
+                />
+              </UFormField>
+            </div>
+
+            <UCheckbox
+              v-model="submissionCodeEnabled"
+              label="Код решения (сохраняется и проверяется преподавателем)"
+            />
+
+            <div v-if="submissionCodeEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <UFormField label="Язык по умолчанию">
+                <UInput
+                  v-model="submissionCodeLanguage"
+                  class="w-full"
+                  maxlength="32"
+                  placeholder="python"
+                />
+              </UFormField>
+            </div>
+
+            <UFormField
+              label="Проверка ответа"
+              :description="submissionFilesEnabled || submissionCodeEnabled
+                ? 'Файлы и код по умолчанию уходят преподавателю на ручную проверку.'
+                : 'Комментарий не влияет на автоматическую проверку.'"
+            >
+              <USelect
+                v-model="submissionReviewPolicy"
+                :items="[
+                  { label: 'Автоматически', value: 'auto' },
+                  { label: 'Автоматически + посмотреть', value: 'advisory' },
+                  { label: 'Только вручную', value: 'manual' }
+                ]"
+                class="w-full"
+              />
+            </UFormField>
+          </template>
+
+          <div class="flex justify-end">
+            <UButton
+              label="Сохранить настройки"
+              icon="i-lucide-save"
+              :loading="submissionSaving"
+              @click="saveSubmissionConfig"
+            />
+          </div>
+        </div>
       </div>
 
       <div class="space-y-3">

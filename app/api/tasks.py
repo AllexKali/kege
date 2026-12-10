@@ -20,7 +20,7 @@ from app.api.access import (
 from app.core.grading import task_max_points
 from app.schemas.answer_spec import validate_task_config
 from app.services.submission_config import (
-    normalize_submission_config,
+    clean_submission_config,
     validate_submission_config,
 )
 from app.subjects import get_profile
@@ -69,6 +69,8 @@ class VariantResponse(BaseModel):
     kind: str = "exam"
     year: Optional[int] = None
     source: str = "kompege"
+    # Настройки дополнительных каналов сдачи по умолчанию для заданий варианта.
+    submission_config: Optional[dict] = None
 
     class Config:
         from_attributes = True
@@ -267,6 +269,7 @@ async def list_variants(
                 kind=t.kind,
                 year=t.year,
                 source=t.source,
+                submission_config=t.submission_config,
             )
         )
     return result
@@ -431,6 +434,7 @@ class VariantDetailResponse(BaseModel):
     kind: str = "exam"
     year: Optional[int] = None
     source: str = "kompege"
+    submission_config: Optional[dict] = None
     tasks: List[TaskPreview]
 
 
@@ -499,6 +503,7 @@ async def get_variant_details(
         kind=template.kind,
         year=template.year,
         source=template.source,
+        submission_config=template.submission_config,
         tasks=tasks,
     )
 
@@ -510,6 +515,13 @@ class VariantUpdate(BaseModel):
     )
     subject: Optional[str] = Field(
         None, description="Предмет варианта. Менять нельзя: PATCH с другим значением возвращает 422"
+    )
+    submission_config: Optional[dict] = Field(
+        None,
+        description=(
+            "Настройки дополнительных каналов сдачи по умолчанию. "
+            "null или {} очищают настройки; задания без своего конфига наследуют их."
+        ),
     )
 
 
@@ -540,8 +552,28 @@ async def update_variant(
             detail="Предмет варианта нельзя изменить",
         )
 
-    if payload.title is None and payload.is_public is None and payload.subject is None:
-        raise HTTPException(status_code=400, detail="Укажите название и/или доступ")
+    has_submission_update = "submission_config" in payload.model_fields_set
+    if (
+        payload.title is None
+        and payload.is_public is None
+        and payload.subject is None
+        and not has_submission_update
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Укажите название, доступ или настройки дополнительных каналов",
+        )
+
+    if has_submission_update:
+        errors = validate_submission_config(payload.submission_config)
+        if errors:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="; ".join(errors),
+            )
+        template.submission_config = clean_submission_config(
+            payload.submission_config
+        )
 
     if payload.title is not None:
         new_title = payload.title.strip()
@@ -570,6 +602,7 @@ async def update_variant(
         kind=template.kind,
         year=template.year,
         source=template.source,
+        submission_config=template.submission_config,
     )
 
 
@@ -839,7 +872,7 @@ async def update_task(
     if data.scoring_config is not None:
         task.scoring_config = data.scoring_config
     if "submission_config" in data.model_fields_set:
-        task.submission_config = normalize_submission_config(data.submission_config)
+        task.submission_config = clean_submission_config(data.submission_config)
     # Привязка/отвязка группы (stimulus): срабатывает и на явный null —
     # иначе нельзя убрать задание из группы. Отсутствие поля в запросе
     # привязку не трогает. Привязаться можно только к своей группе (ТЗ, раздел 8).

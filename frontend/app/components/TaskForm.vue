@@ -6,6 +6,7 @@ import type {
   StimulusResponse,
   SubjectProfile,
   SubmissionConfig,
+  SubmissionConfigInput,
   TaskFilePreview,
   TaskPreview
 } from '~/types/api'
@@ -299,7 +300,7 @@ function resetRubric() {
 }
 
 /** Заполняет настройки дополнительных каналов из сохранённого задания. */
-function fillSubmissionConfig(config: SubmissionConfig | null | undefined): void {
+function fillSubmissionConfig(config: SubmissionConfigInput | null | undefined): void {
   const comment = config?.comment
   const files = config?.files
   const code = config?.code
@@ -330,7 +331,8 @@ function buildSubmissionConfig(): SubmissionConfig | null {
       enabled: submissionFilesEnabled.value,
       required: false,
       max_count: submissionFilesMaxCount.value,
-      max_bytes: 0,
+      // Сервер разрешает файл до 20 МБ; 0 не проходит валидацию (minimum=1).
+      max_bytes: 20 * 1024 * 1024,
       allowed_types: [],
       allowed_extensions: []
     },
@@ -374,7 +376,7 @@ function fillFromTask(task: TaskPreview | KnowledgeTask) {
   scoringConfig.value = props.freeResponse
     ? (task.scoring_config ?? defaultScoringConfig(answerType.value, freeTaskMaxScore.value))
     : null
-  fillSubmissionConfig((task as TaskPreview & { submission_config?: SubmissionConfig | null }).submission_config ?? (task as KnowledgeTask).submission_config)
+  fillSubmissionConfig(task.submission_config)
   attachments.value = [...(task.files ?? [])]
   pendingAttachments.value = []
   resetRubric()
@@ -1539,7 +1541,7 @@ async function save() {
               Дополнительные поля ответа
             </p>
             <p class="mt-1 text-xs text-muted">
-              Ученик сможет приложить фото решения, файл или код, а также оставить комментарий. На первом этапе код проверяется преподавателем вручную.
+              Ученик сможет приложить фото решения, файл или код, а также оставить комментарий. На первом этапе код проверяется преподавателем вручную. Если оставить переключатель выключенным, задание наследует настройки варианта, а если они не заданы — дополнительные каналы отключены.
             </p>
           </div>
 

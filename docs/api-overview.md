@@ -154,7 +154,7 @@
 | POST | `/api/v1/tasks/import/{kim_number}` | teacher/admin (информатика) | Импортировать вариант КИМ с kompege.ru |
 | GET | `/api/v1/tasks/variants` | teacher/admin | Список вариантов (с учётом доступа) |
 | GET | `/api/v1/tasks/variants/{variant_id}` | Автор/публичный/admin | Детали варианта с заданиями |
-| PATCH | `/api/v1/tasks/variants/{variant_id}` | Автор/admin | Изменить название/публичность |
+| PATCH | `/api/v1/tasks/variants/{variant_id}` | Автор/admin | Изменить название/публичность/каналы сдачи по умолчанию |
 | DELETE | `/api/v1/tasks/variants/{variant_id}` | Автор/admin | Удалить вариант |
 | PATCH | `/api/v1/tasks/{task_id}` | Автор задания/admin | Изменить задание, ключ, тип ответа, scoring |
 | POST | `/api/v1/tasks/{task_id}/files` | Автор задания/admin | Прикрепить внешний/загруженный файл к заданию |

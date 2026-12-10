@@ -605,6 +605,10 @@ class TestTemplate(Base):
     source: Mapped[str] = mapped_column(
         String(16), default="kompege", server_default="kompege", nullable=False
     )
+    # Дополнительные каналы сдачи по умолчанию для заданий варианта
+    # (docs/student-submissions.md). Задание может переопределить секции
+    # ``comment`` / ``files`` / ``code``; снимок фиксируется на старте попытки.
+    submission_config: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
 
 
 # ----------------------------------------------------------------------

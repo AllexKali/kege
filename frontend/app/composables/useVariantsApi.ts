@@ -1,6 +1,7 @@
 import type {
   DeleteVariantResponse,
   ImportVariantResponse,
+  SubmissionConfigInput,
   TaskResponse,
   TaskUpdate,
   VariantDetailResponse,
@@ -57,6 +58,16 @@ export function useVariantsApi() {
       request<VariantResponse>(`/api/v1/tasks/variants/${id}`, {
         method: 'PATCH',
         body: { is_public: isPublic }
+      }),
+
+    /**
+     * Настройки дополнительных каналов сдачи по умолчанию.
+     * `null` очищает настройки — задания без своего конфига их не наследуют.
+     */
+    setSubmissionConfig: (id: number, config: SubmissionConfigInput | null) =>
+      request<VariantResponse>(`/api/v1/tasks/variants/${id}`, {
+        method: 'PATCH',
+        body: { submission_config: config }
       }),
 
     /** Удаление варианта. `force` позволяет стереть историю попыток (ответ 409 без него). */

@@ -10,6 +10,7 @@
 """
 from __future__ import annotations
 
+import copy
 import re
 from typing import Any, Optional
 
@@ -238,6 +239,63 @@ def normalize_submission_config(value: Any) -> Optional[dict]:
     }
 
 
+def clean_submission_config(value: Any) -> Optional[dict]:
+    """Проверяет конфиг и возвращает его в исходном (частичном) виде для БД.
+
+    В отличие от ``normalize_submission_config``, не подставляет умолчания:
+    храним только явно заданные ключи. Иначе ``files.enabled = false`` из
+    умолчаний перекрыл бы включённые файлы, унаследованные от варианта.
+    """
+    normalize_submission_config(value)  # проверка; результат здесь не нужен
+    if not value:
+        return None
+    return copy.deepcopy(value)
+
+
+def merge_submission_config(variant: Any, task: Any) -> Optional[dict]:
+    """Сливает конфиг варианта и задания до нормализации.
+
+    Задание переопределяет только явно указанные ключи, остальные секции и
+    поля наследуются от варианта. ``None`` у задания означает полное
+    наследование, ``None`` у варианта — только настройки задания.
+
+    Слияние делается до ``normalize_submission_config``: иначе умолчания
+    нормализации (например, ``files.enabled = false``) затёрли бы
+    унаследованные значения варианта.
+    """
+    base = variant if isinstance(variant, dict) else None
+    override = task if isinstance(task, dict) else None
+    if base is None and override is None:
+        return None
+    if base is None:
+        return dict(override)
+    if override is None:
+        return dict(base)
+
+    merged: dict = {}
+    # Явно заданная политика задания важнее; иначе наследуем политику варианта.
+    if override.get("review_policy") is not None:
+        merged["review_policy"] = override["review_policy"]
+    elif base.get("review_policy") is not None:
+        merged["review_policy"] = base["review_policy"]
+
+    for block in ("comment", "files", "code"):
+        base_block = base.get(block)
+        override_block = override.get(block)
+        if isinstance(base_block, dict) and isinstance(override_block, dict):
+            merged[block] = {**base_block, **override_block}
+        elif isinstance(override_block, dict):
+            merged[block] = dict(override_block)
+        elif isinstance(base_block, dict):
+            merged[block] = dict(base_block)
+    return merged
+
+
+def resolve_submission_config(variant: Any, task: Any) -> dict:
+    """Итоговый конфиг задания с учётом варианта и умолчаний."""
+    return effective_submission_config(merge_submission_config(variant, task))
+
+
 def validate_submission_config(value: Any) -> list[str]:
     """Возвращает список ошибок (пустой — конфиг корректен)."""
     try:
@@ -270,8 +328,18 @@ def is_manual_review(config: dict) -> bool:
     return config.get("review_policy") == "manual"
 
 
-def extends_manual_review(task, config: Optional[dict] = None) -> bool:
-    """Ручная проверка из-за Части 2/развёрнутого ответа или конфига сдачи."""
+def extends_manual_review(
+    task,
+    config: Optional[dict] = None,
+    variant_config: Optional[dict] = None,
+) -> bool:
+    """Ручная проверка из-за Части 2/развёрнутого ответа или конфига сдачи.
+
+    ``config`` — уже вычисленный эффективный конфиг (например, снимок
+    попытки). Если его нет, конфиг собирается из настроек варианта и задания.
+    """
     if task.part == 2 or task.answer_type == "extended":
         return True
-    return is_manual_review(config or effective_submission_config(task.submission_config))
+    if config is not None:
+        return is_manual_review(config)
+    return is_manual_review(resolve_submission_config(variant_config, task.submission_config))

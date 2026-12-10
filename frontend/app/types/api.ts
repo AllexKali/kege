@@ -209,6 +209,8 @@ export interface VariantResponse {
   year?: number | null
   /** Источник варианта: kompege / manual / json_import. */
   source?: string
+  /** Настройки дополнительных каналов сдачи по умолчанию для заданий. */
+  submission_config?: SubmissionConfigInput | null
 }
 
 /** Общее условие (stimulus) задания — текст источника, схема, таблица. */
@@ -228,6 +230,7 @@ export interface VariantCreate {
   kind?: 'exam' | 'topic'
   year?: number | null
   is_public?: boolean
+  submission_config?: SubmissionConfig | null
 }
 
 /**
@@ -266,6 +269,18 @@ export interface SubmissionConfig {
   comment: SubmissionCommentConfig
   files: SubmissionFilesConfig
   code: SubmissionCodeConfig
+}
+
+/**
+ * Частичный конфиг, как он хранится в БД: только явно заданные ключи.
+ * Остальное наследуется от варианта и умолчаний сервера, поэтому поля
+ * необязательны (docs/student-submissions.md).
+ */
+export interface SubmissionConfigInput {
+  review_policy?: SubmissionReviewPolicy
+  comment?: Partial<SubmissionCommentConfig>
+  files?: Partial<SubmissionFilesConfig>
+  code?: Partial<SubmissionCodeConfig>
 }
 
 /** Вложение ответа ученика (фото решения, PDF, скриншот). */
@@ -374,7 +389,7 @@ export interface TaskPreview {
   answer_type?: string
   answer_spec?: Record<string, unknown> | null
   scoring_config?: Record<string, unknown> | null
-  submission_config?: SubmissionConfig | null
+  submission_config?: SubmissionConfigInput | null
   stimulus_id?: string | null
   /** Автор задания: править может только он (или администратор). */
   author_id?: string | null
@@ -393,6 +408,7 @@ export interface VariantDetailResponse {
   kind?: 'exam' | 'topic'
   year?: number | null
   source?: string
+  submission_config?: SubmissionConfigInput | null
 }
 
 /** Краткое представление общего условия внутри задания базы знаний. */
@@ -432,7 +448,7 @@ export interface KnowledgeTask {
   is_hidden: boolean
   answer_spec: Record<string, unknown> | null
   scoring_config: Record<string, unknown> | null
-  submission_config: SubmissionConfig | null
+  submission_config: SubmissionConfigInput | null
   stimulus_id: string | null
   stimulus: StimulusRef | null
   author_id: string | null
@@ -469,6 +485,7 @@ export interface VariantFromTasksCreate {
   kind?: 'exam' | 'topic'
   year?: number | null
   is_public?: boolean
+  submission_config?: SubmissionConfig | null
   task_ids: string[]
 }
 
