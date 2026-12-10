@@ -1619,6 +1619,8 @@ async def get_attempt_details(
         if assignment is not None:
             if not assignment.show_answers:
                 reveal_answers = False
+            if not assignment.show_review:
+                reveal_review = False
             reveal_solutions = bool(
                 assignment.show_solution
                 and assignment.mode != "trainer"
