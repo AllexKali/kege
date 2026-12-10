@@ -41,6 +41,8 @@ const points = ref<number[]>([])
 const checked = ref<number[][]>([])
 const comment = ref('')
 const annotations = ref<ReviewAnnotation[]>([])
+const answerStatus = ref<'correct' | 'partial' | 'incorrect' | 'pending_review'>('incorrect')
+const answerPoints = ref(0)
 
 const pending = ref<{ field: string, start: number, end: number, quote: string } | null>(null)
 const pendingForm = reactive<{ criterion_id: string, points_delta: number, reason: string }>({
@@ -80,6 +82,8 @@ async function load() {
     checked.value = initialCheckedElements(data.rubric.criteria, data.review)
     comment.value = data.review?.comment ?? ''
     annotations.value = data.review?.annotations ?? []
+    answerStatus.value = data.answer.status ?? 'incorrect'
+    answerPoints.value = data.answer.points ?? 0
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить работу')
   } finally {
@@ -117,7 +121,9 @@ function buildPayload() {
   return {
     comment: comment.value || null,
     criterion_scores: criterionScoresPayload(criteria.value, points.value, checked.value),
-    annotations: annotations.value.map(annotationPayload)
+    annotations: annotations.value.map(annotationPayload),
+    answer_status: answerStatus.value === 'pending_review' ? null : answerStatus.value,
+    answer_points: answerStatus.value === 'partial' ? Number(answerPoints.value) || 0 : null
   }
 }
 
@@ -275,7 +281,6 @@ async function reopen() {
             icon="i-lucide-check-check"
             color="primary"
             :loading="saving"
-            :disabled="!criteria.length"
             @click="complete"
           />
         </template>
@@ -423,6 +428,37 @@ async function reopen() {
             :disabled="isDone"
             @update:checked="checked = $event"
           />
+        </UCard>
+
+        <UCard v-if="detail && (!criteria.length || detail.task.part === 1)">
+          <template #header>
+            <span class="font-medium text-highlighted">Итог ответа</span>
+          </template>
+          <div class="space-y-3">
+            <p class="text-xs text-muted">
+              Можно изменить автоматический результат после просмотра комментария,
+              кода или файлов ученика.
+            </p>
+            <USelect
+              v-model="answerStatus"
+              :items="[
+                { label: 'Правильно', value: 'correct' },
+                { label: 'Частично', value: 'partial' },
+                { label: 'Неправильно', value: 'incorrect' }
+              ]"
+              :disabled="isDone"
+            />
+            <UInput
+              v-if="answerStatus === 'partial'"
+              v-model.number="answerPoints"
+              type="number"
+              min="0"
+              :max="detail.answer.max_points ?? detail.task.max_score"
+              step="0.5"
+              label="Баллы"
+              :disabled="isDone"
+            />
+          </div>
         </UCard>
 
         <UCard v-if="!isDone">

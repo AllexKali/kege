@@ -6,6 +6,8 @@ const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const { items } = useDashboardNav()
+const notificationsApi = useNotificationsApi()
+const unreadNotifications = ref(0)
 
 const pageTitle = computed(() => (route.meta.title as string | undefined) || 'КЕГЭ')
 
@@ -35,6 +37,16 @@ function signOut() {
   toast.add({ title: 'Вы вышли из аккаунта', color: 'neutral' })
   router.push('/login')
 }
+
+async function loadNotificationCount() {
+  try {
+    unreadNotifications.value = (await notificationsApi.list(true)).unread
+  } catch {
+    // Уведомления не должны блокировать работу кабинета.
+  }
+}
+
+onMounted(loadNotificationCount)
 </script>
 
 <template>
@@ -103,6 +115,21 @@ function signOut() {
               color="primary"
               variant="subtle"
             />
+            <UButton
+              to="/dashboard/notifications"
+              icon="i-lucide-bell"
+              color="neutral"
+              variant="ghost"
+              aria-label="Уведомления"
+            >
+              <UBadge
+                v-if="unreadNotifications"
+                :label="String(unreadNotifications)"
+                color="error"
+                size="xs"
+                class="absolute -right-1 -top-1"
+              />
+            </UButton>
             <UColorModeButton />
           </template>
         </UDashboardNavbar>

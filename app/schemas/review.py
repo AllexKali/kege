@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -62,6 +62,10 @@ class ReviewSaveIn(BaseModel):
     comment: Optional[str] = Field(None, description="Общий комментарий преподавателя")
     criterion_scores: list[CriterionScoreIn] = Field(default_factory=list)
     annotations: list[AnnotationIn] = Field(default_factory=list)
+    # Для короткого ответа без рубрики преподаватель может изменить
+    # автоматический результат после просмотра комментария/файла/кода.
+    answer_status: Optional[Literal["correct", "partial", "incorrect"]] = None
+    answer_points: Optional[float] = Field(None, ge=0)
 
 
 class ReviewCompleteIn(BaseModel):
@@ -181,6 +185,9 @@ class ReviewAnswerInfo(BaseModel):
     code: Optional[str] = None
     code_language: Optional[str] = None
     attachments: list[AttachmentOut] = Field(default_factory=list)
+    status: str = "incorrect"
+    points: float = 0.0
+    max_points: float = 0.0
 
 
 class ReviewDetailResponse(BaseModel):

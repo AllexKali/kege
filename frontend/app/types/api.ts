@@ -931,6 +931,9 @@ export interface ReviewAnswerInfo {
   code?: string | null
   code_language?: string | null
   attachments?: AnswerAttachment[]
+  status?: 'correct' | 'partial' | 'incorrect' | 'pending_review'
+  points?: number
+  max_points?: number
 }
 
 /** Полное состояние экрана проверки (ТЗ, раздел 10.2). */
@@ -976,6 +979,24 @@ export interface ReviewSavePayload {
   comment?: string | null
   criterion_scores: ReviewCriterionScorePayload[]
   annotations: ReviewAnnotationPayload[]
+  answer_status?: 'correct' | 'partial' | 'incorrect' | null
+  answer_points?: number | null
+}
+
+export interface NotificationItem {
+  id: string
+  kind: string
+  title: string
+  body: string | null
+  entity_type: string | null
+  entity_id: string | null
+  read_at: string | null
+  created_at: string
+}
+
+export interface NotificationListResponse {
+  items: NotificationItem[]
+  unread: number
 }
 
 export interface AnalyticsTaskMeta {

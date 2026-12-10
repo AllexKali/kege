@@ -30,6 +30,7 @@ from app.api.stimuli import router as stimuli_router
 from app.api.media import router as media_router
 from app.api.rubrics import router as rubrics_router
 from app.api.reviews import router as reviews_router
+from app.api.notifications import router as notifications_router
 from app.api.score_scales import router as score_scales_router
 from app.api.calendar import router as calendar_router
 from app.services.file_service import close_remote_client, prune_remote_cache
@@ -195,6 +196,7 @@ def create_app(*, docs_enabled: bool | None = None) -> FastAPI:
     app.include_router(media_router)
     app.include_router(rubrics_router)
     app.include_router(reviews_router)
+    app.include_router(notifications_router)
     app.include_router(score_scales_router)
     app.include_router(calendar_router)
 

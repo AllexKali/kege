@@ -6,7 +6,7 @@
  * мышью — компонент отдаёт событие ``fragment`` с диапазоном в тексте подполя.
  * Фрагменты, по которым уже есть замечания, подсвечиваются.
  */
-import { computed } from 'vue'
+import { computed, onBeforeUnmount, watch } from 'vue'
 
 import type { ReviewAnnotation } from '~/types/api'
 import type { ReviewAnswerField } from '~/utils/review'
@@ -33,6 +33,9 @@ const emit = defineEmits<{
   fragment: [value: { field: string, start: number, end: number, quote: string }]
 }>()
 
+const { request, downloadFile } = useApi()
+const imageUrls = ref<Record<string, string>>({})
+
 /** Заголовки замечаний по ID — для подсказки при наведении. */
 const annotationTitles = computed<Record<string, string>>(() => {
   const map: Record<string, string> = {}
@@ -52,6 +55,87 @@ function titleFor(ids: string[]): string | undefined {
   }
   return ids.map(id => annotationTitles.value[id]).filter(Boolean).join('; ')
 }
+
+function codeSegments() {
+  return highlightSegments(
+    props.code ?? '',
+    annotationSpans(props.annotations, '__code__')
+  )
+}
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll('\'', '&#039;')
+}
+
+/** Небольшая подсветка без выполнения пользовательского кода в браузере. */
+function highlightCode(value: string): string {
+  let html = escapeHtml(value)
+  html = html.replace(
+    /(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g,
+    '<span class="text-amber-400">$&</span>'
+  )
+  html = html.replace(
+    /\b(def|class|return|if|else|elif|for|while|in|import|from|as|try|except|finally|with|async|await|function|const|let|var|new|true|false|null|None|True|False)\b/g,
+    '<span class="text-sky-400">$1</span>'
+  )
+  return html
+}
+
+function onCodeMouseUp(event: MouseEvent) {
+  if (props.disabled || !props.code) {
+    return
+  }
+  const container = event.currentTarget as HTMLElement | null
+  if (!container) {
+    return
+  }
+  const range = selectionRange(container)
+  if (range) {
+    emit('fragment', { field: '__code__', ...range })
+  }
+}
+
+function downloadAttachment(attachment: { url: string, filename: string }) {
+  void downloadFile(attachment.url, attachment.filename).catch(() => {
+    // Родительский экран не должен падать из-за одной недоступной картинки.
+  })
+}
+
+async function loadImageUrls() {
+  const next: Record<string, string> = {}
+  for (const attachment of props.attachments) {
+    if (!attachment.content_type.startsWith('image/')) {
+      continue
+    }
+    try {
+      const blob = await request<Blob>(attachment.url, { responseType: 'blob' })
+      next[attachment.id] = URL.createObjectURL(blob)
+    } catch {
+      // Для картинки останется кнопка скачивания с авторизацией.
+    }
+  }
+  for (const url of Object.values(imageUrls.value)) {
+    URL.revokeObjectURL(url)
+  }
+  imageUrls.value = next
+}
+
+watch(
+  () => props.attachments.map(item => `${item.id}:${item.url}`).join('|'),
+  () => { void loadImageUrls() },
+  { immediate: true }
+)
+
+onBeforeUnmount(() => {
+  for (const url of Object.values(imageUrls.value)) {
+    URL.revokeObjectURL(url)
+  }
+})
 
 /**
  * Считает диапазон выделения относительно текста контейнера подполя.
@@ -131,7 +215,10 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
       У этого задания нет структурированного ответа.
     </p>
 
-    <div v-if="comment" class="space-y-1">
+    <div
+      v-if="comment"
+      class="space-y-1"
+    >
       <p class="text-sm font-medium text-highlighted">
         Комментарий ученика
       </p>
@@ -140,7 +227,10 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
       </div>
     </div>
 
-    <div v-if="code" class="space-y-1">
+    <div
+      v-if="code"
+      class="space-y-1"
+    >
       <div class="flex items-center gap-2">
         <p class="text-sm font-medium text-highlighted">
           Код ученика
@@ -153,21 +243,36 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
           size="xs"
         />
       </div>
-      <pre class="overflow-auto rounded-lg border border-default bg-elevated/40 px-3 py-2 text-xs leading-relaxed text-toned"><code>{{ code }}</code></pre>
+      <pre
+        class="overflow-auto rounded-lg border border-default bg-elevated/40 px-3 py-2 text-xs leading-relaxed text-toned whitespace-pre-wrap select-text"
+        :class="disabled ? '' : 'cursor-text'"
+        @mouseup="onCodeMouseUp"
+      ><code><template
+        v-for="(segment, index) in codeSegments()"
+        :key="index"
+      ><span
+        :class="segment.ids.length
+          ? 'rounded bg-warning/25 decoration-warning/60 underline decoration-wavy underline-offset-2'
+          : ''"
+        :title="titleFor(segment.ids)"
+        v-html="highlightCode(segment.text)"
+      /></template></code></pre>
     </div>
 
-    <div v-if="attachments.length" class="space-y-2">
+    <div
+      v-if="attachments.length"
+      class="space-y-2"
+    >
       <p class="text-sm font-medium text-highlighted">
         Прикреплённые файлы
       </p>
       <div class="space-y-2">
-        <a
+        <button
           v-for="attachment in attachments"
           :key="attachment.id"
-          :href="attachment.url"
-          target="_blank"
-          rel="noopener noreferrer"
+          type="button"
           class="flex items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm text-primary hover:bg-elevated/60"
+          @click="downloadAttachment(attachment)"
         >
           <UIcon
             :name="attachment.content_type.startsWith('image/') ? 'i-lucide-image' : 'i-lucide-file'"
@@ -175,24 +280,23 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
           />
           <span class="truncate">{{ attachment.filename }}</span>
           <span class="shrink-0 text-xs text-muted">{{ Math.max(1, Math.round(attachment.size / 1024)) }} КБ</span>
-        </a>
+        </button>
       </div>
       <div class="grid gap-3 sm:grid-cols-2">
-        <a
+        <button
           v-for="attachment in attachments.filter(item => item.content_type.startsWith('image/'))"
           :key="`img-${attachment.id}`"
-          :href="attachment.url"
-          target="_blank"
-          rel="noopener noreferrer"
+          type="button"
           class="block overflow-hidden rounded-lg border border-default bg-elevated/20"
+          @click="downloadAttachment(attachment)"
         >
           <img
-            :src="attachment.url"
+            :src="imageUrls[attachment.id]"
             :alt="attachment.filename"
             class="max-h-80 w-full object-contain"
             loading="lazy"
           >
-        </a>
+        </button>
       </div>
     </div>
 

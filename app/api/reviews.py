@@ -44,6 +44,7 @@ from app.models.models import (
     TestAttempt,
     TestTemplate,
     TestTemplateTask,
+    Notification,
     User,
     group_students,
 )
@@ -325,9 +326,9 @@ async def review_queue(
         .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
         .outerjoin(Group, Group.id == Assignment.group_id)
         .join(User, User.id == TestAttempt.student_id)
-        .where(TestAttempt.finished_at.isnot(None))
-        # Часть 2/развёрнутый ответ, ручная проверка по конфигу сдачи, а также
-        # сдачи с файлами или кодом (для фильтров has_attachments/has_code).
+        # Учитель может проверять ответ сразу после промежуточного сохранения,
+        # не дожидаясь финальной сдачи попытки.
+        # Часть 2/развёрнутый ответ, а также сдачи с файлами или кодом.
         .where(
             or_(
                 Task.part == 2,
@@ -339,6 +340,7 @@ async def review_queue(
                     )
                 ),
                 StudentAnswer.code.isnot(None),
+                StudentAnswer.comment.isnot(None),
             )
         )
         .order_by(TestAttempt.finished_at.asc(), TestTemplateTask.order.asc())
@@ -417,7 +419,10 @@ async def review_queue(
     items: list[ReviewQueueItem] = []
     pending = 0
     for answer, attempt, task, assignment, username, group_name, order in rows:
-        is_pending = answer.status == STATUS_PENDING_REVIEW
+        review_status = review_map.get(answer.id, "none")
+        # Для Части 1 с вопросом/кодом/файлом автоматическая проверка уже
+        # выставила статус, но ручная реакция учителя ещё не завершена.
+        is_pending = review_status != _STATUS_DONE
         if is_pending:
             pending += 1
         if only_pending and not is_pending:
@@ -448,7 +453,7 @@ async def review_queue(
                 max_score=_task_max_points(task),
                 answered_at=answer.answered_at,
                 submitted_at=finished_at,
-                review_status=review_map.get(answer.id, "none"),
+                review_status=review_status,
                 has_attachments=attachment_counts.get(answer.id, 0) > 0,
                 has_code=bool((answer.code or "").strip()),
                 has_comment=bool((answer.comment or "").strip()),
@@ -546,6 +551,9 @@ async def get_review_screen(
             code=answer.code,
             code_language=answer.code_language,
             attachments=[_attachment_out(item) for item in attachments],
+            status=answer.status,
+            points=answer.points,
+            max_points=_task_max_points(task),
         ),
         rubric=_rubric_response(rubric, task),
         review=_review_out(review),
@@ -617,6 +625,14 @@ async def complete_review(
 
     review, _ = await _get_or_create_draft(session, answer, current_user)
     total = await _apply_review_state(session, review, data)
+    if data.answer_status is not None:
+        max_points = _task_max_points(task)
+        if data.answer_status == STATUS_CORRECT:
+            total = max_points
+        elif data.answer_status == STATUS_INCORRECT:
+            total = 0.0
+        elif data.answer_points is not None:
+            total = min(float(data.answer_points), max_points)
 
     review.total_score = total
     review.status = _STATUS_DONE
@@ -625,6 +641,16 @@ async def complete_review(
 
     _apply_review_result(answer, task, total)
     await _touch_attempt_score(session, attempt.id)
+    session.add(
+        Notification(
+            user_id=attempt.student_id,
+            kind="review_completed",
+            title=f"Проверен ответ на задание №{task.number}",
+            body=review.comment or f"Учитель выставил {total:g} из {_task_max_points(task):g} баллов.",
+            entity_type="answer",
+            entity_id=str(answer.id),
+        )
+    )
     await session.commit()
     review = await _review_for_answer(session, answer.id)
 
