@@ -268,18 +268,18 @@
 |------|-----|-------------|------------|
 | `id` | `UUID` | PK, `default=uuid.uuid4()` | Идентификатор медиа-ресурса |
 | `filename` | `String(255)` | `NOT NULL` | Исходное имя файла |
-| `content_type` | `String(100)` | `NOT NULL` | MIME-тип (例如 `image/png`, `application/pdf`) |
+| `content_type` | `String(100)` | `NOT NULL` | MIME-тип (например, `image/png`, `application/pdf`) |
 | `size` | `Integer` | `NOT NULL` | Размер в байтах |
-| `storage_path` | `String(500)` | `NOT NULL` | Имя файла на диске (UUID + расширение) |
+| `storage_path` | `String(500)` | `NOT NULL` | Для `local` — имя файла на диске (UUID + расширение), для `s3` — полный ключ объекта (`media/<uuid>.<ext>`) |
 | `subject` | `String(50)` | `NULL`, индекс | Предмет (опционально) |
 | `author_id` | `UUID` | `NULL` | Кто загрузил |
 | `variant_id` | `Integer` | `NULL` | К какому варианту привязан (если файл варианта) |
 | `answer_id` | `UUID` | `FK student_answers.id SET NULL`, `NULL`, индекс | Вложение ответа ученика (если `scope=answer`) |
 | `scope` | `String(16)` | `DEFAULT 'content'`, `NOT NULL` | Область файла: `content` (условие/вариант) или `answer` |
 | `checksum` | `String(64)` | `NULL` | SHA-256 содержимого |
-| `storage_backend` | `String(32)` | `DEFAULT 'local'`, `NOT NULL` | Бэкенд хранения (`local`, в будущем S3) |
+| `storage_backend` | `String(32)` | `DEFAULT 'local'`, `NOT NULL` | Бэкенд хранения: `local` (том `MEDIA_ROOT`) или `s3` (объектное хранилище) |
 
-**Бизнес-примечания:** физический файл лежит в `MEDIA_ROOT/storage_path`. Загрузка ограничена белым списком типов и расширений (`MEDIA_ALLOWED_TYPES`, `MEDIA_ALLOWED_EXTENSIONS`) и лимитом `MEDIA_MAX_BYTES`. Активные типы (SVG, HTML, XML) при скачивании отдаются как `attachment`, остальные — как `inline`. Для `scope=answer` доступ проверяется по владельцу ответа/доступу преподавателя к ученику и предмету (не по `variant_id`).
+**Бизнес-примечания:** физический файл лежит в `MEDIA_ROOT/storage_path` для `local` или в S3-бакете по ключу `storage_path` для `s3` (см. `docs/media-storage.md`). Загрузка ограничена белым списком типов и расширений (`MEDIA_ALLOWED_TYPES`, `MEDIA_ALLOWED_EXTENSIONS`) и лимитом `MEDIA_MAX_BYTES`. Активные типы (SVG, HTML, XML) при скачивании отдаются как `attachment`, остальные — как `inline`. Для `scope=answer` доступ проверяется по владельцу ответа/доступу преподавателя к ученику и предмету (не по `variant_id`).
 
 ---
 

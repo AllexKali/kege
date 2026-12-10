@@ -258,7 +258,7 @@ async def upload_answer_attachment(
             )
 
     try:
-        asset = store_media(
+        asset = await store_media(
             filename=file.filename or "answer.bin",
             content_type=content_type,
             data=data,
@@ -355,7 +355,7 @@ async def delete_answer_attachment(
 
     # Объект в хранилище удаляется отдельно от строки БД.
     if media is not None:
-        delete_media_file(media)
+        await delete_media_file(media)
 
     log_event(
         "answer_attachment_deleted",

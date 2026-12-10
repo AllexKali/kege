@@ -316,7 +316,7 @@ async def upload_task_attachment(
 
     data = await file.read()
     try:
-        asset = store_media(
+        asset = await store_media(
             filename=file.filename or "file",
             content_type=file.content_type or "application/octet-stream",
             data=data,
@@ -341,7 +341,7 @@ async def upload_task_attachment(
     except Exception:
         # Сначала убираем файл, пока объект asset ещё не «протух» после rollback.
         try:
-            delete_media_file(asset)
+            await delete_media_file(asset)
         finally:
             await session.rollback()
         raise
@@ -387,7 +387,7 @@ async def delete_task_attachment(
     if asset is not None:
         # Запись media_asset удалится каскадом вместе с TaskFile; с диска
         # файл убираем явно.
-        delete_media_file(asset)
+        await delete_media_file(asset)
     await session.commit()
 
     log_event(

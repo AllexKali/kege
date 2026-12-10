@@ -34,6 +34,16 @@ services:
       ACCESS_TOKEN_EXPIRE_MINUTES: 1440
       # Собственное хранилище медиа (Этап 2): том, переживающий пересборку.
       MEDIA_ROOT: /app/media
+      # local — том kege_media, s3 — объектное хранилище (Beget и аналоги).
+      MEDIA_STORAGE_BACKEND: ${MEDIA_STORAGE_BACKEND:-local}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_REGION: ${S3_REGION:-ru-1}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_PREFIX: ${S3_PREFIX:-media}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
+      S3_ADDRESSING_STYLE: ${S3_ADDRESSING_STYLE:-path}
       # Логировать SQL-запросы в dev (в проде выключено, чтобы не шуметь в Loki)
       SQL_ECHO: "true"
     ports:

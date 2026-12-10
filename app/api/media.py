@@ -106,7 +106,7 @@ async def upload_media(
 
     data = await file.read()
     try:
-        asset = store_media(
+        asset = await store_media(
             filename=file.filename or "file",
             content_type=file.content_type or "application/octet-stream",
             data=data,
@@ -214,7 +214,7 @@ async def download_media(
         raise HTTPException(status_code=404, detail="Файл не найден")
 
     try:
-        content = read_media(asset)
+        content = await read_media(asset)
     except FileNotFoundError:
         raise HTTPException(status_code=404, detail="Файл отсутствует в хранилище")
 
@@ -249,7 +249,7 @@ async def delete_media(
             detail="Файл сдачи удаляется через вложение ответа",
         )
 
-    delete_media_file(asset)
+    await delete_media_file(asset)
     await session.delete(asset)
     await session.commit()
     return Response(status_code=status.HTTP_204_NO_CONTENT)

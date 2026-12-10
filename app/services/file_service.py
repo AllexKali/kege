@@ -166,7 +166,7 @@ async def fetch_task_file_content(task_file: TaskFile) -> bytes:
     """
     if task_file.media_asset is not None:
         try:
-            return read_media(task_file.media_asset)
+            return await read_media(task_file.media_asset)
         except FileNotFoundError as exc:
             raise FileFetchError("Файл задания отсутствует в хранилище") from exc
     return await fetch_remote_file(task_file.relative_url)

@@ -14,3 +14,5 @@ passlib[bcrypt]>=1.7.4
 bcrypt>=4.0.0,<4.1
 python-jose[cryptography]>=3.3.0
 python-multipart>=0.0.6
+# S3-совместимое объектное хранилище медиа (Beget и аналоги).
+boto3>=1.36.0

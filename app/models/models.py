@@ -384,9 +384,10 @@ class Stimulus(Base):
 class MediaAsset(Base):
     """Загруженный медиафайл собственного хранилища (ТЗ, раздел 7).
 
-    Файл лежит в томе Docker (``settings.MEDIA_ROOT``); в БД — метаданные и
-    относительный путь. Раздача — через ``/api/v1/media/{id}`` с проверкой
-    доступа к варианту. ``variant_id`` задаёт контекст принадлежности.
+    Файл лежит на локальном томе (``settings.MEDIA_ROOT``) или в S3-совместимом
+    объектном хранилище; бэкенд и путь/ключ хранятся в этой же записи. В БД —
+    метаданные, раздача — через ``/api/v1/media/{id}`` с проверкой доступа.
+    ``variant_id`` задаёт контекст принадлежности.
     """
 
     __tablename__ = "media_assets"
@@ -419,7 +420,7 @@ class MediaAsset(Base):
     )
     # sha256 содержимого: дедупликация и проверка целостности.
     checksum: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
-    # local — текущий том Docker; s3 — будущее объектное хранилище.
+    # local — том Docker; s3 — объектное хранилище (Beget и аналоги).
     storage_backend: Mapped[str] = mapped_column(
         String(16), default="local", server_default="local", nullable=False
     )

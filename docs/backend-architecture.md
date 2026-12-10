@@ -64,9 +64,9 @@ Nginx (prod)  ──►  Uvicorn (N воркеров)
                       ├─► PostgreSQL 16
                       │      └─ Alembic-миграции при старте
                       │
-                      ├─► MEDIA_ROOT (том kege_media)
+                      ├─► MEDIA_ROOT (том kege_media) / S3-бакет
                       │      ├─ загруженные файлы
-                      │      └─ remote-cache (файлы kompege.ru, TTL 7 дней)
+                      │      └─ remote-cache (файлы kompege.ru, TTL 7 дней; всегда локально)
                       │
                       └─► kompege.ru (httpx, импорт КИМ и файлов)
 ```
@@ -122,7 +122,7 @@ app/
 ├── services/
 │   ├── kege_importer.py        # импорт КИМ с kompege.ru
 │   ├── file_service.py         # скачивание/кэш файлов, архив варианта
-│   ├── media_service.py        # локальное хранилище медиа
+│   ├── media_service.py        # хранилище медиа: local / S3
 │   ├── attempt_finalizer.py    # закрытие просроченных попыток
 │   └── numbering.py            # номера в базе знаний
 └── subjects/
@@ -210,6 +210,15 @@ nginx/                          # reverse proxy (prod)
 | `CORS_ORIGINS` | `localhost:3000/3001` | Разрешённые origin |
 | `DOCS_ENABLED` | `True` | Интерактивная документация |
 | `MEDIA_ROOT` | `media` | Каталог медиа |
+| `MEDIA_STORAGE_BACKEND` | `local` | `local` или `s3` |
+| `S3_ENDPOINT_URL` | — | URL S3-хранилища |
+| `S3_REGION` | `ru-1` | Регион подписи SigV4 |
+| `S3_BUCKET` | — | Имя бакета |
+| `S3_ACCESS_KEY` | — | Access key |
+| `S3_SECRET_KEY` | — | Secret key |
+| `S3_PREFIX` | `media` | Префикс ключей в бакете |
+| `S3_PUBLIC_BASE_URL` | — | Зарезервировано; публичные ссылки отключены |
+| `S3_ADDRESSING_STYLE` | `path` | `path` или `virtual` |
 | `MEDIA_MAX_BYTES` | `20971520` (20 МБ) | Лимит файла |
 | `MEDIA_ALLOWED_TYPES` | список MIME | Белый список типов |
 | `MEDIA_ALLOWED_EXTENSIONS` | список расширений | Белый список расширений |
@@ -759,12 +768,21 @@ User.created_by_id == current_user.id → True
   - не больше `MEDIA_MAX_BYTES`;
   - MIME в белом списке;
   - расширение в белом списке.
-- `store_media(...)`:
-  - имя на диске — UUID + расширение (защита от коллизий и path traversal);
+- `store_media(...)` (async):
+  - имя объекта — UUID + расширение (защита от коллизий и path traversal);
   - исходное имя — только в БД;
+  - бэкенд выбирается `MEDIA_STORAGE_BACKEND`: `local` — том `MEDIA_ROOT`,
+    `s3` — S3-совместимое хранилище (Beget);
+  - для S3 ключ объекта — `S3_PREFIX/<uuid>.<ext>`, в `storage_path` хранится
+    полный ключ, в `storage_backend` — `s3`;
   - возвращает `MediaAsset` (не добавляет в сессию).
-- `read_media(asset)` — читает файл.
-- `delete_media_file(asset)` — удаляет файл с диска.
+- `read_media(asset)` / `delete_media_file(asset)` (async) — читают и удаляют
+  файл тем бэкендом, которым он был сохранён (`asset.storage_backend`), поэтому
+  старые локальные файлы остаются доступными после переключения на S3.
+- Сетевые вызовы S3 выполняются через `anyio.to_thread` с кэшированным
+  boto3-клиентом; отсутствующий объект (`NoSuchKey`/404) превращается в
+  `FileNotFoundError`.
+- Подробности настройки — `docs/media-storage.md`.
 
 Активное содержимое (`image/svg+xml`) отдаётся как `attachment`, остальные — `inline`.
 

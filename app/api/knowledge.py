@@ -540,7 +540,7 @@ async def delete_knowledge_task(
     ).scalars().all()
     for task_file in task_files:
         if task_file.media_asset is not None:
-            delete_media_file(task_file.media_asset)
+            await delete_media_file(task_file.media_asset)
     await session.delete(task)
     await session.commit()
 

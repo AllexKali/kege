@@ -2,7 +2,7 @@
 
 Статус: **этап 1 реализован**. Документ описывает, как добавить в задания необязательные каналы сдачи: комментарий-вопрос ученика, файлы/картинки решения и код. Он не заменяет `docs/answer-types.md`: типы ответов остаются как есть, речь о **надстройке над ответом**.
 
-Актуально для `main` (тег `v0.13.0`, head миграций `e1f2a3b4c5d6`). Реализованы схема БД, конфиг задания, загрузка файлов, сохранение кода и отображение в проверке; объектное хранилище, запуск кода и запись процесса остаются следующими этапами.
+Актуально для `main` (тег `v0.13.0`, head миграций `e1f2a3b4c5d6`). Реализованы схема БД, конфиг задания, загрузка файлов (local и S3), сохранение кода и отображение в проверке; запуск кода и запись процесса остаются следующими этапами.
 
 Связанные документы: [`answer-types.md`](answer-types.md), [`data-model.md`](data-model.md), [`backend-architecture.md`](backend-architecture.md), [`api-overview.md`](api-overview.md), [`business-events.md`](business-events.md).
 
@@ -341,47 +341,51 @@ attachments: list[AttachmentOut]  # id, media_id, filename, content_type, size, 
 
 ## 9. Хранилище: local → S3
 
-Сейчас `app/services/media_service.py` жёстко пишет в `MEDIA_ROOT` через `Path.write_bytes`, а `media.py` читает файл целиком в память. Для потока студенческих фото этого мало.
+Интеграция S3-совместимого объектного хранилища выполнена в `app/services/media_service.py` (см. [`docs/media-storage.md`](media-storage.md)). Бэкенд выбирается переменной `MEDIA_STORAGE_BACKEND`:
 
-### 9.1. Абстракция
+- `local` — файлы в `MEDIA_ROOT` (том Docker);
+- `s3` — объектное хранилище (Beget, MinIO, Yandex/Selectel Object Storage и аналоги).
+
+`media_assets.storage_backend` хранит бэкенд каждого файла, поэтому старые локальные файлы читаются после переключения, а новые пишутся в S3. Автоматического переноса старых файлов нет.
+
+### 9.1. Реализованная абстракция
+
+Публичный интерфейс сервиса:
 
 ```python
-class MediaStorage(Protocol):
-    async def put(self, key: str, data: bytes, content_type: str) -> None: ...
-    async def get(self, key: str) -> bytes: ...
-    async def delete(self, key: str) -> None: ...
-    def url(self, key: str, expires: int = 300) -> str: ...
+async def store_media(...) -> MediaAsset: ...
+async def read_media(asset: MediaAsset) -> bytes: ...
+async def delete_media_file(asset: MediaAsset) -> None: ...
 ```
 
-- `LocalStorage` — текущее поведение, ключ = `storage_path`;
-- `S3Storage` — S3-совместимое хранилище: MinIO (self-hosted, хорошо для РФ) или Yandex/Selectel Object Storage.
+- диспетчеризация идёт по `asset.storage_backend` (не по текущим настройкам);
+- `local`: имя файла — `<uuid>.<ext>` в `MEDIA_ROOT`;
+- `s3`: ключ объекта — `S3_PREFIX/<uuid>.<ext>`, полный ключ хранится в `storage_path`;
+- сетевые вызовы boto3 выполняются через `anyio.to_thread`, клиент кэшируется на процесс.
 
-`media_assets.storage_backend` позволяет читать старые файлы из local, пока новые пишутся в S3.
-
-Ключи: `answers/{answer_id}/{uuid}{ext}`, `tasks/{task_id}/{uuid}{ext}`, `avatars/{user_id}/...`.
+Для скачивания по-прежнему используется `GET /api/v1/media/{id}` с проверкой прав. Presigned URL и публичные ссылки не используются.
 
 ### 9.2. Настройки
 
 ```text
-MEDIA_BACKEND=local|s3
-S3_ENDPOINT=https://...
+MEDIA_STORAGE_BACKEND=local|s3
+S3_ENDPOINT_URL=https://s3.ru1.storage.beget.cloud
 S3_BUCKET=kege-media
 S3_ACCESS_KEY=...
 S3_SECRET_KEY=...
-S3_REGION=...
-S3_USE_SSL=true
-MEDIA_DAILY_QUOTA_BYTES=...   # на ученика
-MEDIA_TOTAL_QUOTA_BYTES=...   # на ученика
+S3_REGION=ru-1
+S3_PREFIX=media
+S3_ADDRESSING_STYLE=path
 ```
 
-### 9.3. Обязательные меры
+### 9.3. Что ещё не сделано
 
 - потоковая загрузка (chunked), а не `await file.read()` целиком;
 - проверка сигнатуры файла (magic bytes) в дополнение к MIME и расширению;
 - вырезание EXIF и генерация превью для изображений;
 - квоты: на файл (`MEDIA_MAX_BYTES`), на задание (`files.max_count`), на ученика в сутки/всего;
 - периодическая очистка сирот (объект без `media_assets`/`answer_attachments`) — командой или на старте, фоновой очереди в проекте нет;
-- бэкап бакета: без него потерянные фото = потерянные работы;
+- бэкап бакета: настраивается средствами провайдера или `rclone` (локальный том при `s3` больше не пополняется);
 - антивирус (ClamAV) — по возможности, хотя бы для PDF/архивов.
 
 ---

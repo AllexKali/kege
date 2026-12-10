@@ -142,6 +142,17 @@ services:
       DOCS_ENABLED: ${DOCS_ENABLED:-false}
       # Собственное хранилище медиа (Этап 2): том, переживающий пересборку.
       MEDIA_ROOT: /app/media
+      # local — том kege_media, s3 — объектное хранилище (Beget и аналоги).
+      # При s3 новые файлы уходят в бакет и не занимают локальный диск.
+      MEDIA_STORAGE_BACKEND: ${MEDIA_STORAGE_BACKEND:-local}
+      S3_ENDPOINT_URL: ${S3_ENDPOINT_URL:-}
+      S3_REGION: ${S3_REGION:-ru-1}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_PREFIX: ${S3_PREFIX:-media}
+      S3_PUBLIC_BASE_URL: ${S3_PUBLIC_BASE_URL:-}
+      S3_ADDRESSING_STYLE: ${S3_ADDRESSING_STYLE:-path}
       # Число процессов uvicorn. На 2 vCPU достаточно 2; на 4 vCPU — 4.
       # Больше воркеров = больше соединений к PostgreSQL (по 5–15 на воркер).
       WEB_CONCURRENCY: ${WEB_CONCURRENCY:-2}

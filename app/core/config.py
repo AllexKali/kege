@@ -101,6 +101,39 @@ class Settings(BaseSettings):
     def media_allowed_extensions(self) -> set[str]:
         return {e.strip().lower() for e in self.MEDIA_ALLOWED_EXTENSIONS.split(",") if e.strip()}
 
+    # Куда складывать медиа: ``local`` — каталог MEDIA_ROOT (том Docker),
+    # ``s3`` — S3-совместимое объектное хранилище (например, Beget).
+    # На сервере с небольшим диском S3 снимает нагрузку с локального тома.
+    MEDIA_STORAGE_BACKEND: str = "local"
+
+    # Параметры S3 (нужны только при MEDIA_STORAGE_BACKEND=s3).
+    # URL берётся из раздела «Реквизиты доступа» панели Beget, например
+    # https://s3.ru1.storage.beget.cloud
+    S3_ENDPOINT_URL: str = ""
+    # Регион для подписи SigV4. У Beget ru1 — ru-1; если хранилище отвечает
+    # ошибкой подписи (SignatureDoesNotMatch), уточните регион в панели.
+    S3_REGION: str = "ru-1"
+    S3_BUCKET: str = ""
+    S3_ACCESS_KEY: str = ""
+    S3_SECRET_KEY: str = ""
+    # Префикс ключей внутри бакета: media/<uuid>.<ext>.
+    S3_PREFIX: str = "media"
+    # Не используется при закрытой раздаче через API; зарезервировано для
+    # будущего CDN/presigned URL и не должно включаться без отдельной проверки
+    # политики доступа бакета.
+    S3_PUBLIC_BASE_URL: str = ""
+    # path — имя бакета в пути URL (вариант Beget по умолчанию),
+    # virtual — имя бакета в hostname (virtual-hosted style).
+    S3_ADDRESSING_STYLE: str = "path"
+
+    @property
+    def media_storage_backend(self) -> str:
+        return (self.MEDIA_STORAGE_BACKEND or "local").strip().lower()
+
+    @property
+    def s3_storage_enabled(self) -> bool:
+        return self.media_storage_backend == "s3"
+
     # Кэш файлов, которые скачиваются с kompege.ru по запросу ученика.
     # Раньше каждый показ задания заново тянул файл с внешнего сайта: медленно и
     # зависимо от доступности kompege.ru. Теперь содержимое кладётся на диск

@@ -8,7 +8,7 @@
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
 - **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `e2a3b4c5d6f7`.
 - **Tests (`/tests`)**: 38 pytest files (plus `conftest.py`). Frontend tests live next to components/composables.
-- **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`, `student-submissions.md`. Read the index first.
+- **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`, `student-submissions.md`, `media-storage.md`. Read the index first.
 
 ## Verification & Workflow Commands
 
@@ -106,6 +106,7 @@
 - `import_kim_to_db()` checks `external_kim` before any network call; `force_refresh=True` rebuilds the variant. Tasks 19–21 (informatics) are grouped under a `Stimulus`.
 - External kompege files are cached in `MEDIA_ROOT/remote-cache` with a 7-day TTL; one shared `httpx.AsyncClient` per process.
 - Media uploads are validated by MIME whitelist, extension whitelist and 20 MB limit; disk names are UUID-based (path-traversal protection); active types are served as `attachment`.
+- `MEDIA_STORAGE_BACKEND` selects `local` (`MEDIA_ROOT` volume) or `s3` (S3-compatible storage, e.g. Beget). `store_media`/`read_media`/`delete_media_file` are async and dispatch by `MediaAsset.storage_backend`, so old local files stay readable after switching. S3 calls use a cached boto3 client via `anyio.to_thread`. Config: `docs/media-storage.md`.
 - Variant archives are built on demand; access is checked against the variant.
 
 ### Logging & business events
