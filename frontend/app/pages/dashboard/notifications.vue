@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import type { NotificationItem } from '~/types/api'
+import { richTextToText } from '~/utils/richText'
 
 definePageMeta({ title: 'Уведомления', roles: ['student', 'teacher', 'admin'] })
 
 const api = useNotificationsApi()
 const toast = useToast()
+const router = useRouter()
 const items = ref<NotificationItem[]>([])
 const unread = useState<number>('unread_notifications', () => 0)
 const loading = ref(false)
@@ -42,6 +44,13 @@ async function markAllRead() {
     unread.value = 0
   } catch (err) {
     toast.add({ title: apiErrorMessage(err, 'Не удалось отметить уведомления'), color: 'error' })
+  }
+}
+
+async function openNotification(item: NotificationItem) {
+  await markRead(item)
+  if (item.entity_type === 'attempt' && item.entity_id) {
+    await router.push(`/dashboard/results/${item.entity_id}`)
   }
 }
 
@@ -91,7 +100,8 @@ onMounted(load)
         v-for="item in items"
         :key="item.id"
         :class="item.read_at ? '' : 'border-primary/50 bg-primary/5'"
-        @click="markRead(item)"
+        class="cursor-pointer transition-colors hover:border-primary/50"
+        @click="openNotification(item)"
       >
         <div class="flex gap-3">
           <UIcon
@@ -106,7 +116,7 @@ onMounted(load)
               v-if="item.body"
               class="mt-1 whitespace-pre-wrap text-sm text-toned"
             >
-              {{ item.body }}
+              {{ richTextToText(item.body) }}
             </p>
             <p class="mt-2 text-xs text-muted">
               {{ formatDateTime(item.created_at) }}

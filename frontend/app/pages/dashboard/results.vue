@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
-import type { AttemptDetail, AttemptSummary } from '~/types/api'
+import type { AttemptSummary } from '~/types/api'
 import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Мои результаты', roles: ['student'] })
 
 const attemptsApi = useAttemptsApi()
-const toast = useToast()
 
 const attempts = ref<AttemptSummary[]>([])
 const loading = ref(false)
@@ -61,33 +60,8 @@ async function load() {
 
 onMounted(load)
 
-const reviewOpen = ref(false)
-const reviewLoading = ref(false)
-const review = ref<AttemptDetail | null>(null)
-const reviewTarget = ref<AttemptSummary | null>(null)
-const teacherFeedback = computed(() =>
-  review.value?.tasks
-    .filter(task => task.review && (task.review.comment || task.review.annotations.length))
-    .map(task => ({ task, review: task.review! })) ?? []
-)
-
 async function openReview(attempt: AttemptSummary) {
-  reviewTarget.value = attempt
-  review.value = null
-  reviewOpen.value = true
-  reviewLoading.value = true
-  try {
-    review.value = await attemptsApi.detail(attempt.attempt_id)
-  } catch (err) {
-    toast.add({
-      title: 'Не удалось загрузить разбор',
-      description: apiErrorMessage(err),
-      color: 'error'
-    })
-    reviewOpen.value = false
-  } finally {
-    reviewLoading.value = false
-  }
+  await navigateTo(`/dashboard/results/${attempt.attempt_id}`)
 }
 
 function variantLabel(attempt: AttemptSummary): string {
@@ -130,14 +104,6 @@ function openResubmit(attempt: AttemptSummary) {
 
 async function onResubmitted() {
   await load()
-  // Обновляем разбор, если он открыт поверх таблицы.
-  if (reviewOpen.value && reviewTarget.value) {
-    try {
-      review.value = await attemptsApi.detail(reviewTarget.value.attempt_id)
-    } catch {
-      // разбор не критичен
-    }
-  }
 }
 
 /** Можно ли ученику дописать Часть 2 по этой попытке. */
@@ -365,128 +331,6 @@ function canResubmit(attempt: AttemptSummary): boolean {
         </UTable>
       </UCard>
     </template>
-
-    <UModal
-      v-model:open="reviewOpen"
-      :title="reviewTarget ? `Разбор: ${variantLabel(reviewTarget)}` : 'Разбор попытки'"
-      :description="reviewTarget && reviewTarget.mode === 'trainer'
-        ? 'Режим тренажёра: ответы сохраняются по одному заданию.'
-        : 'Проверочная работа: итоговая проверка после сдачи.'"
-      :ui="{ content: 'max-w-3xl' }"
-    >
-      <template #body>
-        <div
-          v-if="reviewLoading"
-          class="flex items-center justify-center py-10"
-        >
-          <UIcon
-            name="i-lucide-loader-circle"
-            class="size-6 animate-spin text-muted"
-          />
-        </div>
-
-        <div
-          v-else-if="review"
-          class="space-y-4"
-        >
-          <div class="flex flex-wrap items-center gap-6">
-            <div>
-              <p class="text-2xl font-semibold text-highlighted">
-                {{ review.score ?? 0 }}<span class="text-muted text-lg">/{{ review.max_score ?? review.total_tasks }}</span>
-              </p>
-              <p class="text-xs text-muted">
-                баллов
-              </p>
-            </div>
-            <div>
-              <p class="text-2xl font-semibold text-success">
-                {{ review.correct_answers }}
-              </p>
-              <p class="text-xs text-muted">
-                верно
-              </p>
-            </div>
-            <div>
-              <p class="text-2xl font-semibold text-warning">
-                {{ review.partial_answers ?? 0 }}
-              </p>
-              <p class="text-xs text-muted">
-                частично
-              </p>
-            </div>
-            <div v-if="review.test_score != null">
-              <p class="text-2xl font-semibold text-primary">
-                {{ review.test_score }}
-              </p>
-              <p class="text-xs text-muted">
-                тестовый
-              </p>
-            </div>
-          </div>
-
-          <UCard
-            v-if="teacherFeedback.length"
-            class="border-primary/30 bg-primary/5"
-          >
-            <template #header>
-              <div class="flex items-center gap-2">
-                <UIcon
-                  name="i-lucide-message-square-text"
-                  class="size-5 text-primary"
-                />
-                <span class="font-medium text-highlighted">Обратная связь учителя</span>
-              </div>
-            </template>
-            <div class="space-y-4">
-              <div
-                v-for="item in teacherFeedback"
-                :key="item.task.task_id"
-                class="space-y-2 border-b border-default pb-3 last:border-0 last:pb-0"
-              >
-                <p class="text-sm font-medium text-highlighted">
-                  Задание №{{ item.task.number }}
-                </p>
-                <div
-                  v-if="item.review.comment"
-                  class="text-sm text-toned"
-                >
-                  <TaskHtml :html="item.review.comment" />
-                </div>
-                <ul
-                  v-if="item.review.annotations.length"
-                  class="space-y-1 text-sm text-toned"
-                >
-                  <li
-                    v-for="annotation in item.review.annotations"
-                    :key="annotation.id"
-                  >
-                    <span
-                      v-if="annotation.quote"
-                      class="italic"
-                    >«{{ annotation.quote }}» — </span>
-                    <span v-if="annotation.points_delta">
-                      Снято {{ annotation.points_delta }} балл(а): {{ annotation.reason }}
-                    </span>
-                    <span v-if="annotation.comment">
-                      {{ annotation.points_delta ? ' · ' : '' }}{{ annotation.comment }}
-                    </span>
-                  </li>
-                </ul>
-              </div>
-            </div>
-          </UCard>
-
-          <p
-            v-if="!review.answers_revealed"
-            class="text-sm text-muted"
-          >
-            Правильные ответы скрыл преподаватель. Видно, где задание решено верно, частично или неверно.
-          </p>
-
-          <AttemptReview :detail="review" />
-        </div>
-      </template>
-    </UModal>
 
     <ResubmitPart2Modal
       v-model:open="resubmitOpen"

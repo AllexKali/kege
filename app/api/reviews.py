@@ -16,6 +16,8 @@
 Ученик проверять не может (результаты видит через разбор попытки).
 """
 import uuid
+import html
+import re
 from datetime import datetime
 from typing import Optional
 
@@ -166,6 +168,15 @@ def _validate_annotation(item: AnnotationIn) -> None:
         )
     if item.start is not None and item.end is not None and item.end < item.start:
         raise HTTPException(status_code=422, detail="Конец фрагмента раньше начала")
+
+
+def _notification_body(value: Optional[str], fallback: str) -> str:
+    """Преобразует HTML-комментарий редактора в текст уведомления."""
+    if not value:
+        return fallback
+    text = html.unescape(re.sub(r"<[^>]*>", " ", value))
+    text = re.sub(r"\s+", " ", text).strip()
+    return text or fallback
 
 
 async def _apply_review_state(
@@ -656,9 +667,12 @@ async def complete_review(
             user_id=attempt.student_id,
             kind="review_completed",
             title=f"Проверен ответ на задание №{task.number}",
-            body=review.comment or f"Учитель выставил {total:g} из {_task_max_points(task):g} баллов.",
-            entity_type="answer",
-            entity_id=str(answer.id),
+            body=_notification_body(
+                review.comment,
+                f"Учитель выставил {total:g} из {_task_max_points(task):g} баллов.",
+            ),
+            entity_type="attempt",
+            entity_id=str(attempt.id),
         )
     )
     await session.commit()
