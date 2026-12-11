@@ -93,7 +93,8 @@ const groupItems = computed(() => [
 const modeItems = [
   { label: 'Все режимы', value: 'all' },
   { label: 'Тренажёр', value: 'trainer' },
-  { label: 'Проверочная', value: 'exam' }
+  { label: 'Проверочная', value: 'exam' },
+  { label: 'Станция КЕГЭ', value: 'simulation' }
 ]
 
 const teacherFiltered = computed(() => filtered.value.filter((item) => {
@@ -280,11 +281,33 @@ function variantLabel(assignment: AssignmentResponse): string {
 }
 
 function modeLabel(mode: AssignmentMode): string {
-  return mode === 'trainer' ? 'Тренажёр' : 'Проверочная'
+  if (mode === 'trainer') {
+    return 'Тренажёр'
+  }
+  if (mode === 'simulation') {
+    return 'Станция КЕГЭ'
+  }
+  return 'Проверочная'
 }
 
 function modeIcon(mode: AssignmentMode): string {
-  return mode === 'trainer' ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'
+  if (mode === 'trainer') {
+    return 'i-lucide-dumbbell'
+  }
+  if (mode === 'simulation') {
+    return 'i-lucide-monitor-check'
+  }
+  return 'i-lucide-clipboard-check'
+}
+
+function modeBadgeColor(mode: AssignmentMode): 'primary' | 'neutral' | 'info' {
+  if (mode === 'trainer') {
+    return 'primary'
+  }
+  if (mode === 'simulation') {
+    return 'info'
+  }
+  return 'neutral'
 }
 
 function targetLabel(assignment: AssignmentResponse): string {
@@ -303,6 +326,10 @@ function attemptsUsed(assignment: AssignmentResponse): number {
   return attempts.value.filter(item => item.assignment_id === assignment.id).length
 }
 
+function hasUnfinishedAttempt(assignment: AssignmentResponse): boolean {
+  return attempts.value.some(item => item.assignment_id === assignment.id && !item.is_finished)
+}
+
 interface AssignmentStatus {
   label: string
   color: 'success' | 'warning' | 'error' | 'neutral'
@@ -319,13 +346,27 @@ function statusOf(assignment: AssignmentResponse): AssignmentStatus {
   if (deadline && current > deadline) {
     return { label: 'Время истекло', color: 'error', canStart: false }
   }
-  if (assignment.max_attempts != null && attemptsUsed(assignment) >= assignment.max_attempts) {
+  const assignmentAttempts = attempts.value.filter(item => item.assignment_id === assignment.id)
+  // Незавершённую попытку всегда можно продолжить, даже если лимит формально
+  // исчерпан: backend возвращает её вместо создания новой (как в карточке).
+  const hasUnfinished = assignmentAttempts.some(item => !item.is_finished)
+  if (
+    !hasUnfinished
+    && assignment.max_attempts != null
+    && assignmentAttempts.length >= assignment.max_attempts
+  ) {
     return { label: 'Попытки исчерпаны', color: 'neutral', canStart: false }
   }
   return { label: 'Доступно', color: 'success', canStart: true }
 }
 
 function openAssignment(assignment: AssignmentResponse) {
+  // Имитация экзамена открывается в отдельном полноэкранном маршруте без
+  // дашборд-лэйаута: регистрация → инструкция → подтверждение → активация.
+  if (assignment.mode === 'simulation' && !auth.isTeacher.value && statusOf(assignment).canStart) {
+    router.push(`/exam/${assignment.id}`)
+    return
+  }
   router.push(`/dashboard/assignments/${assignment.id}`)
 }
 </script>
@@ -535,7 +576,7 @@ function openAssignment(assignment: AssignmentResponse) {
             <UBadge
               :label="modeLabel(row.original.mode)"
               :icon="modeIcon(row.original.mode)"
-              :color="row.original.mode === 'trainer' ? 'primary' : 'neutral'"
+              :color="modeBadgeColor(row.original.mode)"
               variant="subtle"
             />
           </template>
@@ -743,8 +784,10 @@ function openAssignment(assignment: AssignmentResponse) {
 
           <template #footer>
             <UButton
-              label="Начать прохождение"
-              icon="i-lucide-play"
+              :label="assignment.mode === 'simulation'
+                ? (hasUnfinishedAttempt(assignment) ? 'Продолжить экзамен' : 'Открыть станцию')
+                : 'Начать прохождение'"
+              :icon="assignment.mode === 'simulation' ? 'i-lucide-monitor-check' : 'i-lucide-play'"
               color="primary"
               block
               :disabled="!statusOf(assignment).canStart"

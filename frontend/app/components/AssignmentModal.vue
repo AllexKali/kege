@@ -387,11 +387,20 @@ async function save() {
               :variant="mode === 'exam' ? 'solid' : 'outline'"
               @click="mode = 'exam'"
             />
+            <UButton
+              label="Станция КЕГЭ"
+              icon="i-lucide-monitor-check"
+              :color="mode === 'simulation' ? 'primary' : 'neutral'"
+              :variant="mode === 'simulation' ? 'solid' : 'outline'"
+              @click="mode = 'simulation'"
+            />
           </div>
           <p class="mt-2 text-xs text-muted">
             {{ mode === 'trainer'
               ? 'Ученик проверяет каждое задание сразу (кнопка «Ответить») и видит результат.'
-              : 'Ученик вводит все ответы и узнаёт баллы после кнопки «Отправить ответы».' }}
+              : mode === 'simulation'
+                ? 'Полноэкранная станция КЕГЭ: регистрация, инструкция, подтверждение данных, код активации и экзамен с таймером.'
+                : 'Ученик вводит все ответы и узнаёт баллы после кнопки «Отправить ответы».' }}
           </p>
         </UFormField>
 

@@ -75,6 +75,25 @@ const expiredError = ref('')
 let expiredAttemptId: string | null = null
 
 const isTrainer = computed(() => (assignment.value?.mode ?? 'exam') === 'trainer')
+const isSimulation = computed(() => assignment.value?.mode === 'simulation')
+const modeLabel = computed(() => {
+  if (isTrainer.value) {
+    return 'Тренажёр'
+  }
+  if (isSimulation.value) {
+    return 'Станция КЕГЭ'
+  }
+  return 'Проверочная'
+})
+const modeIcon = computed(() => {
+  if (isTrainer.value) {
+    return 'i-lucide-dumbbell'
+  }
+  if (isSimulation.value) {
+    return 'i-lucide-monitor-check'
+  }
+  return 'i-lucide-clipboard-check'
+})
 const tasks = computed<AttemptTask[]>(() => attempt.value?.tasks ?? [])
 
 // Слайд 0 — информационный (соглашения), далее задания. Палитра и навигация
@@ -744,6 +763,11 @@ async function start() {
   if (!assignment.value) {
     return
   }
+  // Имитация экзамена проходит на отдельной полноэкранной станции.
+  if (isSimulation.value) {
+    await navigateTo(`/exam/${assignment.value.id}`)
+    return
+  }
   starting.value = true
   errorMessage.value = ''
   try {
@@ -1052,9 +1076,9 @@ async function finishExpiredModal() {
       </div>
       <UBadge
         v-if="assignment"
-        :label="isTrainer ? 'Тренажёр' : 'Проверочная'"
-        :icon="isTrainer ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
-        :color="isTrainer ? 'primary' : 'neutral'"
+        :label="modeLabel"
+        :icon="modeIcon"
+        :color="isTrainer ? 'primary' : (isSimulation ? 'info' : 'neutral')"
         variant="subtle"
       />
     </div>
@@ -1085,8 +1109,8 @@ async function finishExpiredModal() {
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div class="flex flex-wrap items-center gap-2">
               <UBadge
-                :label="isTrainer ? 'Тренажёр' : 'Проверочная'"
-                :icon="isTrainer ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
+                :label="modeLabel"
+                :icon="modeIcon"
                 color="primary"
                 variant="subtle"
               />
@@ -1707,8 +1731,8 @@ async function finishExpiredModal() {
               variant="subtle"
             />
             <UBadge
-              :label="isTrainer ? 'Тренажёр' : 'Проверочная'"
-              :icon="isTrainer ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
+              :label="modeLabel"
+              :icon="modeIcon"
               color="primary"
               variant="subtle"
             />
@@ -1816,14 +1840,20 @@ async function finishExpiredModal() {
                   ? status.label
                   : (unfinishedAttempt
                     ? 'У вас есть незавершённая попытка: сохранённые ответы восстановятся, лимит не потратится.'
-                    : (isTrainer
-                      ? 'Задания открываются по одному. После кнопки «Ответить» вы сразу увидите результат.'
-                      : 'Введите ответы на все задания, а затем нажмите «Отправить ответы».')) }}
+                    : (isSimulation
+                      ? 'Откроется полноэкранная станция КЕГЭ: регистрация, инструкция, подтверждение данных и код активации.'
+                      : (isTrainer
+                        ? 'Задания открываются по одному. После кнопки «Ответить» вы сразу увидите результат.'
+                        : 'Введите ответы на все задания, а затем нажмите «Отправить ответы».'))) }}
               </p>
             </div>
             <UButton
-              :label="unfinishedAttempt ? 'Продолжить' : 'Начать прохождение'"
-              :icon="unfinishedAttempt ? 'i-lucide-rotate-ccw' : 'i-lucide-play'"
+              :label="isSimulation
+                ? (unfinishedAttempt ? 'Продолжить экзамен' : 'Открыть станцию экзамена')
+                : (unfinishedAttempt ? 'Продолжить' : 'Начать прохождение')"
+              :icon="isSimulation
+                ? 'i-lucide-monitor-check'
+                : (unfinishedAttempt ? 'i-lucide-rotate-ccw' : 'i-lucide-play')"
               color="primary"
               size="lg"
               :loading="starting"

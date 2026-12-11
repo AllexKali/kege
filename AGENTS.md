@@ -7,7 +7,7 @@
 - **Monitoring (`/monitoring`)**: Grafana Alloy → Loki → Grafana. JSON logs are collected by Alloy.
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
 - **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `b6c7d8e9f0a1`.
-- **Tests (`/tests`)**: 38 pytest files (plus `conftest.py`). Frontend tests live next to components/composables.
+- **Tests (`/tests`)**: 45 pytest files (plus `conftest.py`). Frontend tests live in `frontend/tests/` (`*.spec.ts`).
 - **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`, `student-submissions.md`, `media-storage.md`. Read the index first.
 
 ## Verification & Workflow Commands
@@ -87,6 +87,7 @@
 - Time rules: `start_time < soft_deadline < deadline`; `soft_deadline` is advisory, `deadline` is hard.
 - `POST /api/v1/attempts/start` checks target membership, `start_time`, auto-finalizes expired attempts, checks `deadline`, enforces `max_attempts`, resumes an unfinished attempt instead of creating a duplicate, and uses an advisory xact lock (`kege:attempt-start`) against concurrent starts.
 - In `trainer` mode, answers from the previous attempt are copied as `incorrect` so the student can rework them; per-task `check` is allowed only in `trainer`.
+- `simulation` is the “Станция КЕГЭ” mode: `POST /start` and grading behave exactly like `exam` (no trainer copying, no `/check`). Assignment responses expose `external_kim` for the station header. The station lives at `frontend/app/pages/exam/[assignmentId].vue` (no layout; registration → instruction → confirmation → activation code `1597` → exam shell → results).
 - `POST /submit` is idempotent: if `finished_at` is set, the stored result is returned. Empty answers are deleted.
 - `PUT /answers` saves a draft; for a finished attempt it works only with `allow_resubmit_part2` and only for Part 2 (old review is deleted, answer returns to `на_проверке`).
 - `finalize_expired_attempts()` sets `finished_at = deadline` (not now) and is used by the monitor, start, attempt details and analytics.

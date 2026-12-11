@@ -378,6 +378,24 @@ async def _homework_items_for_occurrence(
     ]
 
 
+def _assignment_event_type(mode: str | None) -> str:
+    """Подпись назначения в календаре по режиму прохождения."""
+    if mode == "trainer":
+        return "Тренажёр"
+    if mode == "simulation":
+        return "Станция КЕГЭ"
+    return "Проверочная"
+
+
+def _assignment_event_color(mode: str | None) -> str:
+    """Цвет назначения в календаре по режиму прохождения."""
+    if mode == "trainer":
+        return "teal"
+    if mode == "simulation":
+        return "rose"
+    return "violet"
+
+
 def _event_json(
     event: CalendarEvent,
     group_name: str | None = None,
@@ -596,8 +614,8 @@ async def list_calendar(
             "student_id": str(assignment.student_id) if assignment.student_id else None,
             "student_name": assignment_student_names.get(assignment.student_id), "meeting_url": None,
             "comment": None,
-            "event_type": "Проверочная" if assignment.mode == "exam" else "Тренажёр",
-            "color": "violet" if assignment.mode == "exam" else "teal",
+            "event_type": _assignment_event_type(assignment.mode),
+            "color": _assignment_event_color(assignment.mode),
             "recurrence_interval": None, "recurrence_unit": None,
             "recurrence_until": None, "recurrence_count": None,
             "soft_deadline": assignment.soft_deadline, "deadline": assignment.deadline,

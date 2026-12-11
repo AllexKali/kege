@@ -45,7 +45,7 @@ from app.models.models import (
 router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
 
 _VALID_SCOPES = ("subject", "group", "student")
-_VALID_MODES = ("exam", "trainer")
+_VALID_MODES = ("exam", "trainer", "simulation")
 
 
 @router.get("/task-mastery")
@@ -56,7 +56,7 @@ async def get_task_mastery_analytics(
     student_id: Optional[uuid.UUID] = Query(None, description="Ученик для scope=student"),
     date_from: Optional[date] = Query(None, description="Начало периода по answered_at"),
     date_to: Optional[date] = Query(None, description="Конец периода включительно"),
-    modes: str = Query("exam,trainer", description="Режимы: exam, trainer"),
+    modes: str = Query("exam,trainer,simulation", description="Режимы: exam, trainer, simulation"),
     include_drafts: bool = Query(True, description="Учитывать незавершённые попытки"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),

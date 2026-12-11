@@ -640,6 +640,8 @@ export interface AssignmentResponse {
   id: number
   test_template_id: number
   variant_title: string | null
+  /** Номер КИМ (из внешнего источника) — для шапки станции КЕГЭ. */
+  external_kim?: number | null
   group_id: number | null
   group_name: string | null
   student_id: string | null
@@ -666,8 +668,12 @@ export interface AssignmentResponse {
   subject?: string | null
 }
 
-/** Режим прохождения: тренажёр (проверка по заданиям) или проверочная (ответы в конце). */
-export type AssignmentMode = 'trainer' | 'exam'
+/**
+ * Режим прохождения: тренажёр (проверка по заданиям), проверочная (ответы
+ * в конце) или имитация экзамена на станции КЕГЭ (полноэкранный сценарий
+ * с регистрацией, инструкцией и активацией).
+ */
+export type AssignmentMode = 'trainer' | 'exam' | 'simulation'
 
 export interface AssignmentCreate {
   test_template_id: number
@@ -914,7 +920,7 @@ export interface AttemptSummary {
   assignment_id: number | null
   test_template_id: number
   variant_title: string | null
-  mode: 'trainer' | 'exam' | null
+  mode: AssignmentMode | null
   /** Порядковый номер попытки по назначению. */
   attempt_number?: number
   is_finished: boolean
@@ -1091,7 +1097,7 @@ export interface AssignmentAnalytics {
   assignment_id: number
   test_template_id: number
   variant_title: string | null
-  mode: 'trainer' | 'exam'
+  mode: AssignmentMode
   group_id: number | null
   group_name?: string | null
   deadline: string | null
@@ -1109,7 +1115,7 @@ export interface VariantAnalytics {
   /** Выбранная группа или null, если показаны все группы. */
   group_id: number | null
   /** Режим, если он одинаков у всех назначений, иначе null. */
-  mode: 'trainer' | 'exam' | null
+  mode: AssignmentMode | null
   max_score: number
   subject: string
   tasks: AnalyticsTaskMeta[]

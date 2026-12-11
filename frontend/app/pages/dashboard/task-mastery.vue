@@ -42,7 +42,7 @@ const groupId = ref<number | undefined>(undefined)
 const studentId = ref<string | undefined>(undefined)
 const dateFrom = ref('')
 const dateTo = ref('')
-const modes = ref<'both' | 'exam' | 'trainer'>('both')
+const modes = ref<'both' | 'exam' | 'trainer' | 'simulation'>('both')
 const includeDrafts = ref(true)
 const sortBy = ref<'delta' | 'mastery' | 'number'>('delta')
 const hiddenNumbers = ref<number[]>([])
@@ -445,6 +445,9 @@ watch(
             </option>
             <option value="trainer">
               Тренажёр
+            </option>
+            <option value="simulation">
+              Станция КЕГЭ
             </option>
           </select>
         </UFormField>

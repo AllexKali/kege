@@ -707,7 +707,7 @@ function statusTitle(order: number, submission: AnalyticsSubmission): string {
   const score = points != null && maxPoints != null ? ` · ${points}/${maxPoints} б.` : ''
   const answerPart = savedAnswer
     ? `Ответ ученика: ${savedAnswer}`
-    : (!submission.is_finished && submission.mode === 'exam'
+    : (!submission.is_finished && submission.mode !== 'trainer'
         ? 'Ответ ещё не сохранён'
         : 'Ответ ученика: —')
   const correctPart = correctAnswer ? `Правильный ответ: ${correctAnswer}` : ''
@@ -1511,9 +1511,9 @@ onMounted(() => {
               />
               <UBadge
                 v-if="analytics.mode"
-                :label="analytics.mode === 'trainer' ? 'Тренажёр' : 'Проверочная'"
-                :icon="analytics.mode === 'trainer' ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
-                :color="analytics.mode === 'trainer' ? 'primary' : 'neutral'"
+                :label="analytics.mode === 'trainer' ? 'Тренажёр' : (analytics.mode === 'simulation' ? 'Станция КЕГЭ' : 'Проверочная')"
+                :icon="analytics.mode === 'trainer' ? 'i-lucide-dumbbell' : (analytics.mode === 'simulation' ? 'i-lucide-monitor-check' : 'i-lucide-clipboard-check')"
+                :color="analytics.mode === 'trainer' ? 'primary' : (analytics.mode === 'simulation' ? 'info' : 'neutral')"
                 variant="subtle"
               />
               <span class="text-sm text-muted">
@@ -1677,14 +1677,14 @@ onMounted(() => {
                         :aria-label="statusTitle(task.order, submission)"
                       />
                       <span
-                        v-if="!submission.is_finished && submission.mode === 'exam' && submission.answers?.[String(task.order)]"
+                        v-if="!submission.is_finished && submission.mode !== 'trainer' && submission.answers?.[String(task.order)]"
                         class="max-w-24 truncate text-[10px] text-muted"
                         :title="submission.answers[String(task.order)]"
                       >
                         {{ submission.answers[String(task.order)] }}
                       </span>
                       <span
-                        v-if="!submission.is_finished && submission.mode === 'exam' && submission.statuses[String(task.order)]"
+                        v-if="!submission.is_finished && submission.mode !== 'trainer' && submission.statuses[String(task.order)]"
                         class="text-[10px] font-medium"
                         :class="statusTextColor(submission.statuses[String(task.order)])"
                       >

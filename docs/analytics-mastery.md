@@ -72,7 +72,7 @@ GET /api/v1/analytics/task-mastery
   ?subject=informatics&scope=subject|group|student
   &group_id=12&student_id=<uuid>
   &date_from=2026-09-01&date_to=2026-11-19
-  &modes=exam,trainer&include_drafts=true
+  &modes=exam,trainer,simulation&include_drafts=true
 ```
 
 Ответ содержит `numbers[]` (по одному номеру), `totals` и `filters`. Для группы/предмета в каждой строке есть `weak_students` — до пяти учеников с наиболее низким `delta` по этому номеру.

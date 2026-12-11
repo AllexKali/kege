@@ -73,7 +73,33 @@ function modeLabel(mode: string | null | undefined): string {
   if (!mode) {
     return ''
   }
-  return mode === 'trainer' ? 'Тренажёр' : 'Проверочная'
+  if (mode === 'trainer') {
+    return 'Тренажёр'
+  }
+  if (mode === 'simulation') {
+    return 'Станция КЕГЭ'
+  }
+  return 'Проверочная'
+}
+
+function modeIcon(mode: string | null | undefined): string {
+  if (mode === 'trainer') {
+    return 'i-lucide-dumbbell'
+  }
+  if (mode === 'simulation') {
+    return 'i-lucide-monitor-check'
+  }
+  return 'i-lucide-clipboard-check'
+}
+
+function modeColor(mode: string | null | undefined): 'primary' | 'neutral' | 'info' {
+  if (mode === 'trainer') {
+    return 'primary'
+  }
+  if (mode === 'simulation') {
+    return 'info'
+  }
+  return 'neutral'
 }
 
 function scoreLabel(attempt: AttemptSummary): string {
@@ -243,8 +269,8 @@ function canResubmit(attempt: AttemptSummary): boolean {
             <UBadge
               v-if="row.original.mode"
               :label="modeLabel(row.original.mode)"
-              :icon="row.original.mode === 'trainer' ? 'i-lucide-dumbbell' : 'i-lucide-clipboard-check'"
-              :color="row.original.mode === 'trainer' ? 'primary' : 'neutral'"
+              :icon="modeIcon(row.original.mode)"
+              :color="modeColor(row.original.mode)"
               variant="subtle"
             />
             <span

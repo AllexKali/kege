@@ -49,9 +49,13 @@ class AssignmentCreate(BaseModel):
     allow_resubmit_part2: bool = Field(
         False, description="Разрешить менять ответы Части 2 после сдачи (ТЗ, 11)"
     )
-    mode: Literal["trainer", "exam"] = Field(
+    mode: Literal["trainer", "exam", "simulation"] = Field(
         "exam",
-        description="Режим прохождения: trainer — проверка после каждого задания, exam — сдача ответов в конце",
+        description=(
+            "Режим прохождения: trainer — проверка после каждого задания, "
+            "exam — сдача ответов в конце, simulation — станция КЕГЭ "
+            "(регистрация, инструкция, активация и полноэкранное прохождение)"
+        ),
     )
     show_intro: bool = Field(
         True,
@@ -85,7 +89,9 @@ class AssignmentUpdate(BaseModel):
     )
     show_review: Optional[bool] = Field(None, description="Показывать ли результаты проверки Части 2")
     allow_resubmit_part2: Optional[bool] = Field(None, description="Разрешить менять ответы Части 2")
-    mode: Optional[Literal["trainer", "exam"]] = Field(None, description="Режим прохождения")
+    mode: Optional[Literal["trainer", "exam", "simulation"]] = Field(
+        None, description="Режим прохождения"
+    )
     show_intro: Optional[bool] = Field(None, description="Показывать ли вводный слайд")
 
 
@@ -108,7 +114,9 @@ class AssignmentBulkCreate(BaseModel):
     )
     show_review: bool = Field(True, description="Показывать ли результаты ручной проверки Части 2")
     allow_resubmit_part2: bool = Field(False, description="Разрешить менять ответы Части 2 после сдачи")
-    mode: Literal["trainer", "exam"] = Field("exam", description="Режим прохождения")
+    mode: Literal["trainer", "exam", "simulation"] = Field(
+        "exam", description="Режим прохождения"
+    )
     show_intro: bool = Field(True, description="Показывать ли вводный слайд")
 
     @model_validator(mode="after")
@@ -131,6 +139,8 @@ class AssignmentResponse(BaseModel):
     id: int
     test_template_id: int
     variant_title: Optional[str] = None
+    # Номер КИМ (из внешнего источника). Используется станцией КЕГЭ в шапке.
+    external_kim: Optional[int] = None
     group_id: Optional[int]
     group_name: Optional[str] = None
     student_id: Optional[uuid.UUID]
@@ -172,14 +182,21 @@ async def _serialize_assignments(
 
     title_map: Dict[int, str] = {}
     subject_map: Dict[int, str] = {}
+    kim_map: Dict[int, Optional[int]] = {}
     template_rows = await session.execute(
-        select(TestTemplate.id, TestTemplate.title, TestTemplate.subject).where(
+        select(
+            TestTemplate.id,
+            TestTemplate.title,
+            TestTemplate.subject,
+            TestTemplate.external_kim,
+        ).where(
             TestTemplate.id.in_(template_ids)
         )
     )
-    for tid, title, subject in template_rows.all():
+    for tid, title, subject, external_kim in template_rows.all():
         title_map[tid] = title
         subject_map[tid] = subject
+        kim_map[tid] = external_kim
 
     group_map: Dict[int, str] = {}
     if group_ids:
@@ -202,6 +219,7 @@ async def _serialize_assignments(
             id=a.id,
             test_template_id=a.test_template_id,
             variant_title=title_map.get(a.test_template_id),
+            external_kim=kim_map.get(a.test_template_id),
             group_id=a.group_id,
             group_name=group_map.get(a.group_id) if a.group_id is not None else None,
             student_id=a.student_id,

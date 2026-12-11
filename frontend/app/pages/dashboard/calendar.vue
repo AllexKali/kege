@@ -97,6 +97,7 @@ const defaultEventTypes: { label: string, value: string, color: CalendarColor }[
   { label: 'Проверочная', value: 'Проверочная', color: 'violet' },
   { label: 'Домашнее задание', value: 'Домашнее задание', color: 'orange' },
   { label: 'Тренажёр', value: 'Тренажёр', color: 'teal' },
+  { label: 'Станция КЕГЭ', value: 'Станция КЕГЭ', color: 'rose' },
   { label: 'Другое', value: 'Другое', color: 'rose' }
 ]
 const eventTypeOptions = computed(() => {
