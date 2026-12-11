@@ -13,7 +13,11 @@ const errorMessage = ref('')
 
 const teacherFeedback = computed(() =>
   detail.value?.tasks
-    .filter(task => task.review && (task.review.comment || task.review.annotations.length))
+    .filter(task =>
+      task.review
+      || Boolean(task.comment?.trim())
+      || Boolean(task.code?.trim())
+    )
     .map(task => ({ task, review: task.review! })) ?? []
 )
 
@@ -131,17 +135,40 @@ onMounted(load)
               Задание №{{ item.task.number }}
             </p>
             <div
-              v-if="item.review.comment"
+              v-if="item.review?.comment"
               class="text-sm text-toned"
             >
-              <TaskHtml :html="item.review.comment" />
+              <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+                Комментарий учителя
+              </p>
+              <TaskHtml :html="item.review?.comment ?? ''" />
+            </div>
+            <div
+              v-if="item.task.comment"
+              class="text-sm text-toned"
+            >
+              <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+                Комментарий к ответу
+              </p>
+              <p class="whitespace-pre-line">
+                {{ item.task.comment }}
+              </p>
+            </div>
+            <div
+              v-if="item.task.code"
+              class="text-sm text-toned"
+            >
+              <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+                Код решения<span v-if="item.task.code_language"> · {{ item.task.code_language }}</span>
+              </p>
+              <pre class="overflow-auto rounded-lg border border-default bg-elevated p-3 text-xs"><code>{{ item.task.code }}</code></pre>
             </div>
             <ul
-              v-if="item.review.annotations.length"
+              v-if="item.review?.annotations.length"
               class="space-y-1 text-sm text-toned"
             >
               <li
-                v-for="annotation in item.review.annotations"
+                v-for="annotation in item.review?.annotations ?? []"
                 :key="annotation.id"
               >
                 <span
@@ -154,6 +181,25 @@ onMounted(load)
                 <span v-if="annotation.comment">
                   {{ annotation.points_delta ? ' · ' : '' }}{{ annotation.comment }}
                 </span>
+              </li>
+            </ul>
+            <ul
+              v-if="item.review?.criterion_scores.length"
+              class="space-y-1 text-sm text-toned"
+            >
+              <li
+                v-for="score in item.review?.criterion_scores ?? []"
+                :key="score.id"
+                class="flex items-center justify-between gap-2"
+              >
+                <span>
+                  <span
+                    v-if="score.criterion_code"
+                    class="mr-1 font-mono text-xs text-muted"
+                  >{{ score.criterion_code }}</span>
+                  {{ score.criterion_title || 'Критерий' }}
+                </span>
+                <span class="shrink-0 font-mono">{{ score.points }} / {{ score.max_points }}</span>
               </li>
             </ul>
           </div>
