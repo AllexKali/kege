@@ -400,10 +400,14 @@ async def test_attempt_history_lists_only_own(client, student_headers, teacher_h
     assert teachers.json() == []
 
 
-async def test_attempt_detail_hidden_until_finished(client, student_headers, enrolled_assignment):
+async def test_attempt_detail_available_before_finish(client, student_headers, enrolled_assignment):
     started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
     resp = await client.get(f"/api/v1/attempts/{started['attempt_id']}", headers=student_headers)
-    assert resp.status_code == 403
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["is_finished"] is False
+    assert body["answers_revealed"] is False
+    assert all(task["key"] is None for task in body["tasks"])
 
 
 async def test_attempt_detail_after_submit(client, student_headers, enrolled_assignment):

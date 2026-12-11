@@ -360,7 +360,13 @@ async def test_detail_hides_unfinished_attempt_from_student_but_shows_to_teacher
     assert upload.status_code == 201, upload.text
 
     resp = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
-    assert resp.status_code == 403, resp.text
+    assert resp.status_code == 200, resp.text
+    student_task = next(item for item in resp.json()["tasks"] if item["task_id"] == task_id)
+    assert student_task["comment"] == "черновик"
+    assert student_task["code"] == "print(42)"
+    assert len(student_task["attachments"]) == 1
+    assert student_task["key"] is None
+    assert student_task["reference_answer"] is None
 
     resp = await client.get(f"/api/v1/attempts/{attempt_id}", headers=teacher_headers)
     assert resp.status_code == 200, resp.text
