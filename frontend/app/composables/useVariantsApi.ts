@@ -1,8 +1,5 @@
 import type {
   DeleteVariantResponse,
-  FipiImportRequest,
-  FipiImportResponse,
-  FipiOptionsResponse,
   ImportVariantResponse,
   SubmissionConfigInput,
   TaskResponse,
@@ -77,21 +74,6 @@ export function useVariantsApi() {
     publish: (id: number) =>
       request<VariantResponse>(`/api/v1/tasks/variants/${id}/publish`, {
         method: 'POST'
-      }),
-
-    /** Предметы и типы заданий, доступные для импорта с ege.fipi.ru. */
-    fipiOptions: () => request<FipiOptionsResponse>('/api/v1/tasks/fipi/options'),
-
-    /**
-     * Импорт подборки напрямую из открытого банка ФИПИ.
-     * Сервер сам скачивает задания, поэтому запрос может занять несколько секунд.
-     */
-    importFipi: (body: FipiImportRequest) =>
-      request<FipiImportResponse>('/api/v1/tasks/fipi/import', {
-        method: 'POST',
-        body,
-        // Скачивание из сети не идемпотентно на уровне транспорта: без повтора.
-        retryPolicy: false
       }),
 
     /** Удаление варианта. `force` позволяет стереть историю попыток (ответ 409 без него). */

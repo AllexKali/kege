@@ -529,7 +529,7 @@ export interface FipiOptionsResponse {
   qkinds: FipiQkindOption[]
 }
 
-/** Импорт подборки напрямую с ege.fipi.ru — сервер скачивает задания сам. */
+/** Импорт подборки напрямую с ege.fipi.ru в базу знаний — сервер скачивает задания сам. */
 export interface FipiImportRequest {
   subject: string
   /** Коды КЭС через запятую; пусто — все темы. */
@@ -537,22 +537,14 @@ export interface FipiImportRequest {
   /** Тип задания ФИПИ (ILI_*); пусто — все типы. */
   qkind?: string
   limit?: number
-  title?: string
-  kind?: 'exam' | 'topic'
 }
 
 export interface FipiImportResponse {
-  test_template_id: number
-  title: string
   subject: string
-  kind: string
   imported: number
   reused: number
-  already_in_variant: number
   skipped: number
-  tasks_total: number
   drafts: number
-  is_published: boolean
   /** Сколько заданий реально скачано из банка в этом запросе. */
   fetched: number
   /** Сколько заданий всего по фильтру на ege.fipi.ru. */

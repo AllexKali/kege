@@ -1,4 +1,7 @@
 import type {
+  FipiImportRequest,
+  FipiImportResponse,
+  FipiOptionsResponse,
   KnowledgeBulkAddResponse,
   KnowledgeTask,
   KnowledgeTaskCreate,
@@ -57,6 +60,21 @@ export function useKnowledgeApi() {
       request<KnowledgeBulkAddResponse>(
         `/api/v1/knowledge/variants/${variantId}/tasks/bulk`,
         { method: 'POST', body: { task_ids: taskIds } }
-      )
+      ),
+
+    /** Предметы и типы заданий, доступные для импорта с ege.fipi.ru. */
+    fipiOptions: () => request<FipiOptionsResponse>('/api/v1/knowledge/fipi/options'),
+
+    /**
+     * Импорт подборки напрямую из открытого банка ФИПИ в базу знаний.
+     * Сервер сам скачивает задания, поэтому запрос может занять несколько секунд.
+     */
+    importFipi: (body: FipiImportRequest) =>
+      request<FipiImportResponse>('/api/v1/knowledge/fipi/import', {
+        method: 'POST',
+        body,
+        // Скачивание из сети не идемпотентно на уровне транспорта: без повтора.
+        retryPolicy: false
+      })
   }
 }

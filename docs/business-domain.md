@@ -832,6 +832,7 @@
 | `kim_imported`, `kim_import_failed` | Импорт КИМ |
 | `variant_created`, `variant_duplicated`, `variant_imported_json`, `variant_import_failed` | Варианты |
 | `variant_created_from_kb`, `variant_tasks_added_from_kb` | Сборка из базы знаний |
+| `fipi_variant_imported`, `fipi_knowledge_imported` | Импорт заданий ФИПИ (в вариант и в базу знаний) |
 | `task_created`, `task_duplicated`, `task_attachment_uploaded`, `task_attachment_deleted` | Задания |
 | `knowledge_task_created`, `knowledge_task_updated`, `knowledge_task_deleted` | База знаний |
 | `media_uploaded`, `media_rejected` | Медиа |

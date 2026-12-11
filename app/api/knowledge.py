@@ -10,6 +10,7 @@
 без автора и администратор. Общее условие (``Stimulus``) группирует связанные
 задания (например, информатика 19–21, история 9–12).
 """
+import asyncio
 import logging
 import uuid
 from datetime import datetime
@@ -54,7 +55,14 @@ from app.models.models import (
     TestTemplateTask,
     User,
 )
-from app.services.fipi_importer import task_is_ready
+from app.services.fipi_importer import import_fipi_tasks, task_is_ready
+from app.services.fipi_source import (
+    fetch_tasks as fetch_fipi_tasks,
+    fipi_subject_name,
+    qkind_codes as fipi_qkind_codes,
+    qkind_options as fipi_qkind_options,
+    supported_subjects as fipi_supported_subjects,
+)
 from app.services.media_service import delete_media_file
 from app.services.numbering import next_task_kb_number
 from app.services.submission_config import (
@@ -159,6 +167,47 @@ class TaskIdsRequest(BaseModel):
 class BulkAddResponse(BaseModel):
     added: int
     tasks_count: int
+
+
+class FipiSubjectOption(BaseModel):
+    """Предмет ФИПИ, поддерживаемый импортом платформы."""
+
+    subject: str = Field(..., description="Код предмета платформы")
+    fipi: str = Field(..., description="Название предмета в банке ФИПИ")
+    label: str = Field(..., description="Отображаемое название")
+
+
+class FipiQkindOption(BaseModel):
+    value: str
+    label: str
+
+
+class FipiOptionsResponse(BaseModel):
+    subjects: List[FipiSubjectOption]
+    qkinds: List[FipiQkindOption]
+
+
+class FipiBankImportRequest(BaseModel):
+    """Импорт подборки напрямую с ege.fipi.ru в базу знаний.
+
+    Сервер сам скачивает задания по фильтру, поэтому ответ может занимать
+    несколько секунд. Ответов ФИПИ не публикует — задания остаются черновиками.
+    """
+
+    subject: str = Field(..., description="Код предмета: social_studies, history, informatics")
+    theme: str = Field("", max_length=255, description="Коды КЭС через запятую (пусто — все темы)")
+    qkind: str = Field("", max_length=64, description="Тип задания ФИПИ (ILI_*), пусто — все")
+    limit: int = Field(20, ge=1, le=200, description="Сколько заданий скачать (максимум 200)")
+
+
+class FipiBankImportResponse(BaseModel):
+    subject: str
+    imported: int
+    reused: int
+    skipped: int
+    drafts: int
+    fetched: int
+    total_in_bank: Optional[int] = None
 
 
 # ----------------------------------------------------------- вспомогательное
@@ -733,3 +782,121 @@ async def add_tasks_to_variant(
         tasks_count=added,
     )
     return BulkAddResponse(added=added, tasks_count=total)
+
+
+# ------------------------------------------------------------ импорт ФИПИ
+
+
+@router.get("/fipi/options", response_model=FipiOptionsResponse)
+async def fipi_options(
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Предметы и типы заданий, доступные для импорта из открытого банка ФИПИ.
+
+    Возвращаются только предметы со встроенным профилем и доступом у текущего
+    пользователя. Темы (КЭС) вводятся как коды — банк не отдаёт их списком в
+    стабильном виде.
+    """
+    allowed = await teacher_subject_codes(session, current_user)
+    subjects = [
+        subject
+        for subject in fipi_supported_subjects()
+        if subject["subject"] in allowed
+    ]
+    return FipiOptionsResponse(
+        subjects=[FipiSubjectOption(**subject) for subject in subjects],
+        qkinds=[FipiQkindOption(**item) for item in fipi_qkind_options()],
+    )
+
+
+@router.post(
+    "/fipi/import",
+    response_model=FipiBankImportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_fipi_to_knowledge(
+    payload: FipiBankImportRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Скачивает подборку с ege.fipi.ru и добавляет задания в базу знаний.
+
+    Вариант не создаётся: учитель сам выбирает импортированные задания и
+    собирает из них вариант. Дедупликация по GUID ФИПИ и черновики — те же,
+    что у JSON-импорта ``/api/v1/tasks/variants/import-fipi``.
+    """
+    if not await has_subject(session, current_user, payload.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+    _require_profile(payload.subject)
+
+    if fipi_subject_name(payload.subject) is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Этот предмет нельзя импортировать из ФИПИ: нет встроенного профиля",
+        )
+    if payload.qkind and payload.qkind not in fipi_qkind_codes():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Неизвестный тип задания ФИПИ: «{payload.qkind}»",
+        )
+
+    try:
+        # Парсер синхронный (urllib + time.sleep) — уводим его из event loop.
+        fetched = await asyncio.to_thread(
+            fetch_fipi_tasks,
+            subject=payload.subject,
+            theme=payload.theme,
+            qkind=payload.qkind,
+            limit=payload.limit,
+        )
+    except Exception as exc:  # сеть/SSL/таймаут — отдаём понятную ошибку
+        logging.getLogger(__name__).warning(
+            "Не удалось скачать задания ФИПИ (subject=%s, theme=%s, qkind=%s): %s",
+            payload.subject,
+            payload.theme,
+            payload.qkind,
+            exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "Не удалось получить задания с ege.fipi.ru. "
+                "Проверьте соединение сервера с банком ФИПИ и повторите попытку."
+            ),
+        ) from exc
+
+    if not fetched.tasks:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="По выбранным предмету, теме и типу задания на ege.fipi.ru ничего не найдено",
+        )
+
+    result = await import_fipi_tasks(
+        session,
+        subject=payload.subject,
+        tasks=fetched.tasks,
+        author_id=current_user.id,
+    )
+
+    log_event(
+        "fipi_knowledge_imported",
+        "задания ФИПИ импортированы в базу знаний",
+        username=current_user.username,
+        subject=result.subject,
+        theme=payload.theme,
+        qkind=payload.qkind,
+        fetched=len(fetched.tasks),
+        imported=result.imported,
+        reused=result.reused,
+        drafts=result.drafts,
+    )
+    return FipiBankImportResponse(
+        subject=result.subject,
+        imported=result.imported,
+        reused=result.reused,
+        skipped=result.skipped,
+        drafts=result.drafts,
+        fetched=len(fetched.tasks),
+        total_in_bank=fetched.total_in_bank,
+    )

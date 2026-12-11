@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
-import type { FipiImportResponse, Subject, VariantResponse, VariantScope } from '~/types/api'
+import type { Subject, VariantResponse, VariantScope } from '~/types/api'
 import { sortableHeader } from '~/utils/table'
 
 definePageMeta({ title: 'Варианты (КИМ)', roles: ['teacher', 'admin'] })
@@ -23,7 +23,6 @@ const subjectFilter = ref<string>('all')
 
 const importOpen = ref(false)
 const jsonImportOpen = ref(false)
-const fipiImportOpen = ref(false)
 const createOpen = ref(false)
 const confirmOpen = ref(false)
 const forceMode = ref(false)
@@ -147,11 +146,6 @@ watch(subjectFilter, load)
 
 function onImported() {
   load()
-}
-
-/** После импорта из ФИПИ открываем вариант: нужно заполнить ключи и опубликовать. */
-function onFipiImported(res: FipiImportResponse) {
-  router.push(`/dashboard/variants/${res.test_template_id}`)
 }
 
 function openVariant(variant: VariantResponse) {
@@ -357,7 +351,7 @@ function formatDate(value?: string | null): string {
           Варианты (КИМ)
         </h1>
         <p class="text-sm text-muted">
-          Импортируйте варианты с kompege.ru, задания из банка ФИПИ, создавайте варианты в конструкторе и назначайте группам и ученикам.
+          Импортируйте варианты с kompege.ru, создавайте варианты в конструкторе и назначайте группам и ученикам. Задания из банка ФИПИ добавляются в базу знаний.
         </p>
       </div>
 
@@ -367,13 +361,6 @@ function formatDate(value?: string | null): string {
           icon="i-lucide-plus"
           color="primary"
           @click="createOpen = true"
-        />
-        <UButton
-          label="Импорт из ФИПИ"
-          icon="i-lucide-landmark"
-          color="neutral"
-          variant="outline"
-          @click="fipiImportOpen = true"
         />
         <UButton
           label="Импорт из JSON"
@@ -575,11 +562,6 @@ function formatDate(value?: string | null): string {
     <VariantImportModal
       v-model:open="importOpen"
       @imported="onImported"
-    />
-
-    <VariantFipiImportModal
-      v-model:open="fipiImportOpen"
-      @imported="onFipiImported"
     />
 
     <VariantJsonImportModal

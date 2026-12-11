@@ -1,4 +1,4 @@
-"""API-импорт заданий ФИПИ напрямую из банка (без CLI/дампа JSON)."""
+"""API-импорт заданий ФИПИ напрямую из банка в базу знаний (без CLI/дампа JSON)."""
 import pytest
 
 from app.services.fipi_source import FipiFetchResult
@@ -21,58 +21,109 @@ async def test_fipi_options_are_filtered_by_teacher_subjects(
     client, admin_headers, teacher_headers
 ):
     """Администратор видит все поддерживаемые предметы, учитель — свои."""
-    admin = await client.get("/api/v1/tasks/fipi/options", headers=admin_headers)
+    admin = await client.get("/api/v1/knowledge/fipi/options", headers=admin_headers)
     assert admin.status_code == 200, admin.text
     admin_codes = {item["subject"] for item in admin.json()["subjects"]}
     assert admin_codes == {"social_studies", "history", "informatics"}
     assert admin.json()["qkinds"]
 
-    teacher = await client.get("/api/v1/tasks/fipi/options", headers=teacher_headers)
+    teacher = await client.get("/api/v1/knowledge/fipi/options", headers=teacher_headers)
     assert teacher.status_code == 200, teacher.text
     # По умолчанию учителю выдана только информатика.
     assert [item["subject"] for item in teacher.json()["subjects"]] == ["informatics"]
 
 
 @pytest.mark.asyncio
-async def test_fipi_bank_import_downloads_and_creates_draft(
+async def test_fipi_bank_import_adds_tasks_to_knowledge_base(
     client, admin_headers, monkeypatch
 ):
-    """Эндпоинт сам скачивает задания и возвращает счётчики импорта."""
+    """Эндпоинт скачивает задания и добавляет их в базу знаний без варианта."""
     monkeypatch.setattr(
-        "app.api.constructor.fetch_fipi_tasks",
+        "app.api.knowledge.fetch_fipi_tasks",
         _fake_fetch(tasks=FIPI_TASKS, total=1678),
     )
 
     resp = await client.post(
-        "/api/v1/tasks/fipi/import",
+        "/api/v1/knowledge/fipi/import",
         json={"subject": "social_studies", "theme": "3.8", "limit": 2},
         headers=admin_headers,
     )
     assert resp.status_code == 201, resp.text
     body = resp.json()
+    assert body["subject"] == "social_studies"
     assert body["fetched"] == 2
     assert body["total_in_bank"] == 1678
     assert body["imported"] == 2
+    assert body["reused"] == 0
+    assert body["skipped"] == 0
     assert body["drafts"] == 1
-    assert body["is_published"] is False
-    assert body["title"] == "ФИПИ · Обществознание · 3.8"
 
-    detail = await client.get(
-        f"/api/v1/tasks/variants/{body['test_template_id']}", headers=admin_headers
+    # Вариант не создаётся: задания лежат в базе знаний.
+    variants = await client.get("/api/v1/tasks/variants", headers=admin_headers)
+    assert variants.status_code == 200, variants.text
+    assert variants.json() == []
+
+    tasks = await client.get(
+        "/api/v1/knowledge/tasks",
+        params={"subject": "social_studies"},
+        headers=admin_headers,
     )
-    assert detail.status_code == 200, detail.text
-    assert len(detail.json()["tasks"]) == 2
+    assert tasks.status_code == 200, tasks.text
+    by_guid = {task["external_guid"]: task for task in tasks.json()}
+    assert set(by_guid) == {
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    }
+    assert all(task["key"] == "" for task in by_guid.values())
+    # Развёрнутый ответ не требует ключа, задание с выбором — черновик.
+    assert by_guid["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]["is_published"] is False
+    assert by_guid["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]["is_published"] is True
+
+
+@pytest.mark.asyncio
+async def test_fipi_bank_import_is_idempotent(client, admin_headers, monkeypatch):
+    """Повторный импорт переиспользует задания и не создаёт дублей."""
+    monkeypatch.setattr(
+        "app.api.knowledge.fetch_fipi_tasks",
+        _fake_fetch(tasks=FIPI_TASKS, total=1678),
+    )
+
+    first = await client.post(
+        "/api/v1/knowledge/fipi/import",
+        json={"subject": "social_studies", "theme": "3.8", "limit": 2},
+        headers=admin_headers,
+    )
+    assert first.status_code == 201, first.text
+    assert first.json()["imported"] == 2
+
+    second = await client.post(
+        "/api/v1/knowledge/fipi/import",
+        json={"subject": "social_studies", "theme": "3.8", "limit": 2},
+        headers=admin_headers,
+    )
+    assert second.status_code == 201, second.text
+    body = second.json()
+    assert body["imported"] == 0
+    assert body["reused"] == 2
+    assert body["drafts"] == 1
+
+    tasks = await client.get(
+        "/api/v1/knowledge/tasks",
+        params={"subject": "social_studies"},
+        headers=admin_headers,
+    )
+    assert len(tasks.json()) == 2
 
 
 @pytest.mark.asyncio
 async def test_fipi_bank_import_reports_network_error(client, admin_headers, monkeypatch):
     """Недоступность ege.fipi.ru превращается в понятный 502."""
     monkeypatch.setattr(
-        "app.api.constructor.fetch_fipi_tasks",
+        "app.api.knowledge.fetch_fipi_tasks",
         _fake_fetch(error=RuntimeError("timeout")),
     )
     resp = await client.post(
-        "/api/v1/tasks/fipi/import",
+        "/api/v1/knowledge/fipi/import",
         json={"subject": "social_studies", "limit": 5},
         headers=admin_headers,
     )
@@ -82,13 +133,13 @@ async def test_fipi_bank_import_reports_network_error(client, admin_headers, mon
 
 @pytest.mark.asyncio
 async def test_fipi_bank_import_empty_selection(client, admin_headers, monkeypatch):
-    """Пустая выдача банка — 404, вариант не создаётся."""
+    """Пустая выдача банка — 404, задания не создаются."""
     monkeypatch.setattr(
-        "app.api.constructor.fetch_fipi_tasks",
+        "app.api.knowledge.fetch_fipi_tasks",
         _fake_fetch(tasks=[], total=0),
     )
     resp = await client.post(
-        "/api/v1/tasks/fipi/import",
+        "/api/v1/knowledge/fipi/import",
         json={"subject": "social_studies", "theme": "9.9", "limit": 5},
         headers=admin_headers,
     )
@@ -99,7 +150,7 @@ async def test_fipi_bank_import_empty_selection(client, admin_headers, monkeypat
 async def test_fipi_bank_import_requires_subject_access(client, teacher_headers):
     """Учитель без доступа к предмету не может тянуть его из банка."""
     resp = await client.post(
-        "/api/v1/tasks/fipi/import",
+        "/api/v1/knowledge/fipi/import",
         json={"subject": "social_studies", "limit": 5},
         headers=teacher_headers,
     )
@@ -110,7 +161,7 @@ async def test_fipi_bank_import_requires_subject_access(client, teacher_headers)
 async def test_fipi_bank_import_rejects_unknown_qkind(client, admin_headers):
     """Неизвестный тип задания отсекается до сетевого запроса."""
     resp = await client.post(
-        "/api/v1/tasks/fipi/import",
+        "/api/v1/knowledge/fipi/import",
         json={"subject": "social_studies", "qkind": "ILI_UNKNOWN", "limit": 5},
         headers=admin_headers,
     )

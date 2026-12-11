@@ -168,6 +168,7 @@
 - `kb_number` уникален в рамках предмета.
 - Задание с ответами учеников нельзя удалить из базы знаний (`409`).
 - Из базы знаний можно собрать вариант или добавить задания в существующий вариант.
+- Импорт ФИПИ (`/knowledge/fipi/import`) пополняет базу знаний и не создаёт вариант; задания без ответов приходят черновиками.
 
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
@@ -178,6 +179,8 @@
 | DELETE | `/api/v1/knowledge/tasks/{task_id}` | Автор задания/admin | Удалить задание, если нет ответов учеников |
 | POST | `/api/v1/knowledge/variants/from-tasks` | teacher/admin | Создать вариант из выбранных заданий |
 | POST | `/api/v1/knowledge/variants/{variant_id}/tasks/bulk` | Автор варианта/admin | Добавить задания из базы в вариант |
+| GET | `/api/v1/knowledge/fipi/options` | teacher/admin | Предметы и типы заданий, доступные для импорта с ege.fipi.ru |
+| POST | `/api/v1/knowledge/fipi/import` | teacher/admin | Скачать подборку с ege.fipi.ru в базу знаний (UI «Импорт из ФИПИ») |
 
 ### 5.3. Конструктор вариантов
 
@@ -193,9 +196,7 @@
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
 | POST | `/api/v1/tasks/variants` | teacher/admin | Создать пустой вариант |
-| GET | `/api/v1/tasks/fipi/options` | teacher/admin | Предметы и типы заданий, доступные для импорта с ege.fipi.ru |
-| POST | `/api/v1/tasks/fipi/import` | teacher/admin | Скачать подборку с ege.fipi.ru (UI «Импорт из ФИПИ») |
-| POST | `/api/v1/tasks/variants/import-fipi` | teacher/admin | Импортировать подборку заданий ФИПИ (дедупликация по GUID) |
+| POST | `/api/v1/tasks/variants/import-fipi` | teacher/admin | Импортировать подборку заданий ФИПИ в вариант (дедупликация по GUID) |
 | POST | `/api/v1/tasks/variants/{variant_id}/tasks` | Автор/admin | Добавить задание в вариант |
 | DELETE | `/api/v1/tasks/variants/{variant_id}/tasks/{task_id}` | Автор/admin | Убрать задание из варианта |
 | POST | `/api/v1/tasks/variants/{variant_id}/reorder` | Автор/admin | Изменить порядок заданий |

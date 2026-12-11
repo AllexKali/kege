@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { KnowledgeTask, Subject, SubjectProfile, VariantResponse } from '~/types/api'
+import type { FipiImportResponse, KnowledgeTask, Subject, SubjectProfile, VariantResponse } from '~/types/api'
 
 /**
  * База знаний заданий (ТЗ, раздел 8): задания по предмету без привязки к варианту.
@@ -50,6 +50,9 @@ const variantOptions = ref<VariantResponse[]>([])
 const targetVariantId = ref<number | undefined>(undefined)
 const loadingVariants = ref(false)
 const addingTasks = ref(false)
+
+// --- импорт из банка ФИПИ
+const fipiImportOpen = ref(false)
 
 // --- редактирование группы (stimulus) — на отдельной странице
 
@@ -176,6 +179,16 @@ async function onSubjectChanged() {
   examFilter.value = 'all'
   search.value = ''
   await loadProfile()
+  await loadTasks()
+}
+
+/** После импорта показываем задания того предмета, в который они попали. */
+async function onFipiImported(res: FipiImportResponse) {
+  if (res.subject && res.subject !== subjectFilter.value) {
+    subjectFilter.value = res.subject
+    await onSubjectChanged()
+    return
+  }
   await loadTasks()
 }
 
@@ -373,21 +386,30 @@ function openGroupEdit(stimulusId: string) {
           Задания хранятся по предметам: создавайте их без варианта, а затем собирайте варианты.
         </p>
       </div>
-      <UButton
-        label="Новое задание"
-        icon="i-lucide-plus"
-        color="primary"
-        :disabled="!subjectFilter"
-        @click="openCreate"
-      />
-      <UButton
-        label="Без шаблона предмета"
-        icon="i-lucide-file-plus-2"
-        color="neutral"
-        variant="outline"
-        :disabled="!subjectFilter"
-        @click="openFreeCreate"
-      />
+      <div class="flex flex-wrap items-center gap-2">
+        <UButton
+          label="Новое задание"
+          icon="i-lucide-plus"
+          color="primary"
+          :disabled="!subjectFilter"
+          @click="openCreate"
+        />
+        <UButton
+          label="Импорт из ФИПИ"
+          icon="i-lucide-landmark"
+          color="neutral"
+          variant="outline"
+          @click="fipiImportOpen = true"
+        />
+        <UButton
+          label="Без шаблона предмета"
+          icon="i-lucide-file-plus-2"
+          color="neutral"
+          variant="outline"
+          :disabled="!subjectFilter"
+          @click="openFreeCreate"
+        />
+      </div>
     </div>
 
     <UAlert
@@ -471,22 +493,29 @@ function openGroupEdit(stimulusId: string) {
         <p class="mt-1 text-sm text-muted">
           Создайте первое задание — оно появится здесь и его можно будет добавить в вариант.
         </p>
-        <UButton
-          class="mt-4"
-          label="Новое задание"
-          icon="i-lucide-plus"
-          color="primary"
-          @click="openCreate"
-        />
-        <UButton
-          label="Без шаблона предмета"
-          icon="i-lucide-file-plus-2"
-          color="neutral"
-          variant="outline"
-          class="w-full justify-center"
-          :disabled="!subjectFilter"
-          @click="openFreeCreate"
-        />
+        <div class="mt-4 flex flex-col items-center justify-center gap-2 sm:flex-row">
+          <UButton
+            label="Новое задание"
+            icon="i-lucide-plus"
+            color="primary"
+            @click="openCreate"
+          />
+          <UButton
+            label="Импорт из ФИПИ"
+            icon="i-lucide-landmark"
+            color="neutral"
+            variant="outline"
+            @click="fipiImportOpen = true"
+          />
+          <UButton
+            label="Без шаблона предмета"
+            icon="i-lucide-file-plus-2"
+            color="neutral"
+            variant="outline"
+            :disabled="!subjectFilter"
+            @click="openFreeCreate"
+          />
+        </div>
       </div>
 
       <div
@@ -838,5 +867,12 @@ function openGroupEdit(stimulusId: string) {
         </div>
       </template>
     </UModal>
+
+    <!-- Импорт заданий из банка ФИПИ в базу знаний -->
+    <KnowledgeFipiImportModal
+      v-model:open="fipiImportOpen"
+      :default-subject="subjectFilter"
+      @imported="onFipiImported"
+    />
   </div>
 </template>

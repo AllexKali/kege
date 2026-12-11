@@ -2,14 +2,16 @@
 import type { FipiImportResponse, FipiOptionsResponse } from '~/types/api'
 
 /**
- * Импорт подборки заданий напрямую из открытого банка ФИПИ.
- * Сервер сам скачивает страницы ege.fipi.ru по предмету/теме/типу задания.
+ * Импорт подборки заданий напрямую из открытого банка ФИПИ в базу знаний.
+ * Сервер сам скачивает страницы ege.fipi.ru по предмету/теме/типу задания,
+ * вариант не создаётся — учитель сам собирает его из импортированных заданий.
  */
 const open = defineModel<boolean>('open', { default: false })
+const props = withDefaults(defineProps<{ defaultSubject?: string }>(), { defaultSubject: '' })
 
 const emit = defineEmits<{ imported: [FipiImportResponse] }>()
 
-const api = useVariantsApi()
+const api = useKnowledgeApi()
 const toast = useToast()
 
 const options = ref<FipiOptionsResponse | null>(null)
@@ -21,7 +23,6 @@ const subject = ref('')
 const theme = ref('')
 const qkind = ref('')
 const limit = ref(20)
-const title = ref('')
 
 const subjectItems = computed(() =>
   (options.value?.subjects ?? []).map(item => ({ label: item.label, value: item.subject }))
@@ -32,13 +33,22 @@ const qkindItems = computed(() => [
 ])
 const limitItems = [10, 20, 50, 100, 200].map(value => ({ label: String(value), value }))
 
+const subjectLabel = computed(
+  () => options.value?.subjects.find(item => item.subject === subject.value)?.label ?? subject.value
+)
+
 async function loadOptions() {
   loadingOptions.value = true
   errorMessage.value = ''
   try {
     options.value = await api.fipiOptions()
-    if (!subject.value || !options.value.subjects.some(item => item.subject === subject.value)) {
-      subject.value = options.value.subjects[0]?.subject ?? ''
+    const available = options.value.subjects
+    // Со страницы базы знаний передаётся текущий предмет — выбираем его, если он поддерживается.
+    const preferred = props.defaultSubject && available.some(item => item.subject === props.defaultSubject)
+      ? props.defaultSubject
+      : available[0]?.subject ?? ''
+    if (!subject.value || !available.some(item => item.subject === subject.value)) {
+      subject.value = preferred
     }
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить список предметов ФИПИ')
@@ -55,7 +65,6 @@ watch(open, (value) => {
   theme.value = ''
   qkind.value = ''
   limit.value = 20
-  title.value = ''
   loadOptions()
 })
 
@@ -71,14 +80,12 @@ async function submit() {
       subject: subject.value,
       theme: theme.value.trim(),
       qkind: qkind.value,
-      limit: Number(limit.value),
-      title: title.value.trim() || undefined,
-      kind: 'topic'
+      limit: Number(limit.value)
     })
     const total = res.total_in_bank ? ` из ${res.total_in_bank}` : ''
     toast.add({
-      title: 'Задания ФИПИ импортированы',
-      description: `«${res.title}» — скачано ${res.fetched}${total}, новых: ${res.imported}, черновиков: ${res.drafts}. Заполните ответы и опубликуйте вариант.`,
+      title: 'Задания ФИПИ добавлены в базу знаний',
+      description: `«${subjectLabel.value}» — скачано ${res.fetched}${total}, новых: ${res.imported}, уже было: ${res.reused}. Черновиков: ${res.drafts}. Заполните ответы и добавьте задания в вариант.`,
       color: 'success'
     })
     emit('imported', res)
@@ -98,7 +105,7 @@ async function submit() {
   <UModal
     v-model:open="open"
     title="Импорт из банка ФИПИ"
-    description="Сервер скачает задания с ege.fipi.ru по выбранному предмету, теме и типу. Ответов в банке нет — задания придут черновиками."
+    description="Сервер скачает задания с ege.fipi.ru по выбранному предмету, теме и типу и добавит их в базу знаний. Вариант не создаётся — его вы соберёте сами."
     :close="!submitting"
     :dismissible="!submitting"
   >
@@ -112,7 +119,7 @@ async function submit() {
           variant="subtle"
           icon="i-lucide-info"
           title="Банк ФИПИ не публикует ответы"
-          description="Задания с автопроверкой импортируются как черновики. Заполните ключи на странице варианта и опубликуйте его, иначе назначить вариант нельзя. Номер задания КИМ берётся из подсказки ФИПИ, если он там есть."
+          description="Задания с автопроверкой импортируются как черновики. Заполните ключи в базе знаний, а затем добавьте задания в вариант. Номер задания КИМ берётся из подсказки ФИПИ, если он там есть."
         />
 
         <UAlert
@@ -189,22 +196,6 @@ async function submit() {
           />
         </UFormField>
 
-        <UFormField
-          label="Название варианта"
-          name="title"
-          hint="Необязательно"
-          description="Оставьте пустым — подставим «ФИПИ · предмет · тема»."
-        >
-          <UInput
-            v-model="title"
-            type="text"
-            maxlength="255"
-            placeholder="Например, ФИПИ · Обществознание · 3.8"
-            :disabled="submitting"
-            class="w-full"
-          />
-        </UFormField>
-
         <p
           v-if="submitting"
           class="flex items-center gap-2 text-sm text-muted"
@@ -228,7 +219,7 @@ async function submit() {
           @click="open = false"
         />
         <UButton
-          label="Скачать и импортировать"
+          label="Скачать и добавить в базу"
           icon="i-lucide-download"
           color="primary"
           :loading="submitting"

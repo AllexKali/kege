@@ -62,7 +62,7 @@ _SPACES_RE = re.compile(r"[ \t]+")
 
 @dataclass
 class FipiImportResult:
-    """Итог импорта выбранных заданий."""
+    """Итог импорта выбранных заданий в вариант."""
 
     test_template_id: int
     title: str
@@ -75,6 +75,17 @@ class FipiImportResult:
     tasks_total: int = 0
     drafts: int = 0
     is_published: bool = False
+
+
+@dataclass
+class FipiKnowledgeImportResult:
+    """Итог импорта заданий ФИПИ в базу знаний (без варианта)."""
+
+    subject: str
+    imported: int = 0
+    reused: int = 0
+    skipped: int = 0
+    drafts: int = 0
 
 
 def task_is_ready(answer_type: str, key: Optional[str]) -> bool:
@@ -308,6 +319,122 @@ async def _find_or_create_stimulus(
     return entity
 
 
+async def _import_tasks(
+    session: AsyncSession,
+    *,
+    subject: str,
+    tasks: Iterable[dict[str, Any]],
+    author_id: Optional[uuid.UUID],
+    exam_numbers: dict[str, int],
+) -> tuple[list[Task], int, int, int]:
+    """Создаёт или переиспользует задания ФИПИ в базе знаний.
+
+    Возвращает список заданий (новых и уже существующих), а также счётчики
+    созданных, переиспользованных и пропущенных (без GUID) заданий. Коммит
+    остаётся на вызывающей стороне: импорт в вариант должен быть атомарным
+    вместе с созданием/дополнением варианта.
+    """
+    next_kb_number = await next_task_kb_number(session, subject)
+    stimulus_cache: dict[str, Stimulus] = {}
+    result_tasks: list[Task] = []
+    imported = reused = skipped = 0
+
+    for item in tasks:
+        guid = str(item.get("guid") or "").strip().lower()
+        if not guid:
+            skipped += 1
+            continue
+
+        task = (
+            await session.execute(
+                select(Task).where(Task.subject == subject, Task.external_guid == guid)
+            )
+        ).scalar_one_or_none()
+
+        if task is None:
+            answer_type, answer_spec, text = _task_payload(item)
+            kim_position = item.get("kim_position")
+            try:
+                kim_position = int(kim_position) if kim_position is not None else None
+            except (TypeError, ValueError):
+                kim_position = None
+            exam_number = exam_numbers.get(guid) or kim_position
+            stimulus = await _find_or_create_stimulus(
+                session,
+                subject=subject,
+                stimulus=item.get("stimulus") or {},
+                author_id=author_id,
+                cache=stimulus_cache,
+            )
+            task = Task(
+                external_guid=guid,
+                external_task_id=None,
+                number=exam_number or 0,
+                exam_number=exam_number,
+                kb_number=next_kb_number,
+                text=text,
+                key="",
+                comment=_task_comment(item),
+                solve_text=None,
+                subject=subject,
+                part=2 if answer_type == "extended" else 1,
+                max_score=1.0,
+                answer_type=answer_type,
+                answer_spec=answer_spec,
+                scoring_config=None,
+                stimulus_id=stimulus.id if stimulus else None,
+                author_id=author_id,
+                is_published=task_is_ready(answer_type, ""),
+            )
+            next_kb_number += 1
+            session.add(task)
+            await session.flush()
+            imported += 1
+        else:
+            reused += 1
+
+        result_tasks.append(task)
+
+    return result_tasks, imported, reused, skipped
+
+
+async def import_fipi_tasks(
+    session: AsyncSession,
+    *,
+    subject: str,
+    tasks: Iterable[dict[str, Any]],
+    author_id: Optional[uuid.UUID] = None,
+    exam_numbers: Optional[dict[str, int]] = None,
+) -> FipiKnowledgeImportResult:
+    """Импортирует подборку ФИПИ в базу знаний, не создавая вариант.
+
+    Учитель сам решает, какие задания добавить в вариант: импорт только
+    пополняет общий пул заданий предмета. Дубликаты определяются по
+    ``external_guid`` (GUID задания ФИПИ) и переиспользуются без перезаписи.
+    """
+    if get_profile(subject) is None:
+        raise ValueError(f"Неизвестный предмет: «{subject}»")
+
+    imported_tasks, imported, reused, skipped = await _import_tasks(
+        session,
+        subject=subject,
+        tasks=tasks,
+        author_id=author_id,
+        exam_numbers=exam_numbers or {},
+    )
+    drafts = sum(
+        1 for task in imported_tasks if not task_is_ready(task.answer_type, task.key)
+    )
+    await session.commit()
+    return FipiKnowledgeImportResult(
+        subject=subject,
+        imported=imported,
+        reused=reused,
+        skipped=skipped,
+        drafts=drafts,
+    )
+
+
 async def import_fipi_selection(
     session: AsyncSession,
     *,
@@ -398,63 +525,18 @@ async def import_fipi_selection(
             )
         ).scalar_one()
     )
-    next_kb_number = await next_task_kb_number(session, subject)
-    stimulus_cache: dict[str, Stimulus] = {}
+    imported_tasks, imported, reused, skipped = await _import_tasks(
+        session,
+        subject=subject,
+        tasks=tasks,
+        author_id=author_id,
+        exam_numbers=exam_numbers,
+    )
+    result.imported = imported
+    result.reused = reused
+    result.skipped = skipped
 
-    for item in tasks:
-        guid = str(item.get("guid") or "").strip().lower()
-        if not guid:
-            result.skipped += 1
-            continue
-
-        task = (
-            await session.execute(
-                select(Task).where(Task.subject == subject, Task.external_guid == guid)
-            )
-        ).scalar_one_or_none()
-
-        if task is None:
-            answer_type, answer_spec, text = _task_payload(item)
-            kim_position = item.get("kim_position")
-            try:
-                kim_position = int(kim_position) if kim_position is not None else None
-            except (TypeError, ValueError):
-                kim_position = None
-            exam_number = exam_numbers.get(guid) or kim_position
-            stimulus = await _find_or_create_stimulus(
-                session,
-                subject=subject,
-                stimulus=item.get("stimulus") or {},
-                author_id=author_id,
-                cache=stimulus_cache,
-            )
-            task = Task(
-                external_guid=guid,
-                external_task_id=None,
-                number=exam_number or 0,
-                exam_number=exam_number,
-                kb_number=next_kb_number,
-                text=text,
-                key="",
-                comment=_task_comment(item),
-                solve_text=None,
-                subject=subject,
-                part=2 if answer_type == "extended" else 1,
-                max_score=1.0,
-                answer_type=answer_type,
-                answer_spec=answer_spec,
-                scoring_config=None,
-                stimulus_id=stimulus.id if stimulus else None,
-                author_id=author_id,
-                is_published=task_is_ready(answer_type, ""),
-            )
-            next_kb_number += 1
-            session.add(task)
-            await session.flush()
-            result.imported += 1
-        else:
-            result.reused += 1
-
+    for task in imported_tasks:
         if task.id in existing_links:
             result.already_in_variant += 1
             continue
