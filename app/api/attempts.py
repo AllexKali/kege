@@ -305,12 +305,11 @@ async def _submit_result_payload(
 
 
 def _is_manual_review(task: Task, config: Optional[dict] = None) -> bool:
-    """Ответ проверяется учителем вручную.
+    """Ответ проверяется учителем вручную (только Часть 2).
 
-    Это либо Часть 2/развёрнутый ответ, либо ``review_policy = manual`` в
-    конфиге сдачи задания. В тренажёре отдельный endpoint ``/check`` может
-    принудительно выполнить автоматическую проверку Части 1, не меняя
-    семантику ручной проверки для проверочной/экзамена.
+    Часть 1 всегда проверяется автоматически, даже если в конфиге сдачи
+    включён ``review_policy = manual``: файлы, код и комментарий в ней — лишь
+    каналы обратной связи и не блокируют итоговый балл.
     """
     return extends_manual_review(task, config)
 
@@ -426,7 +425,7 @@ async def _attempts_with_part2_answers(session: AsyncSession, attempt_ids: List[
             .join(Task, Task.id == StudentAnswer.task_id)
             .where(
                 StudentAnswer.attempt_id.in_(attempt_ids),
-                (Task.part == 2) | (Task.answer_type == "extended"),
+                Task.part == 2,
             )
             .distinct()
         )
@@ -592,14 +591,16 @@ def _apply_answer(
 ) -> tuple[str, float]:
     """Проверяет ответ и записывает результат в строку StudentAnswer.
 
-    Развёрнутые ответы (Часть 2) автоматически не оцениваются — им ставится
-    статус ``на_проверке`` (ТЗ, раздел 6.2). Остальные проверяются по
-    конфигурации задания, а без неё — легаси-логикой информатики.
+    Развёрнутые ответы Части 2 автоматически не оцениваются — им ставится
+    статус ``на_проверке`` (ТЗ, раздел 6.2). Часть 1 проверяется всегда
+    автоматически, даже при ``review_policy = manual`` в конфиге сдачи:
+    дополнительные каналы не должны задерживать итоговый балл. Остальные
+    задания проверяются по конфигурации задания, а без неё — легаси-логикой
+    информатики.
 
     ``user_answer`` — текстовое представление ответа (обрезается до длины
     колонки), ``payload`` — структурированный ответ Части 2 (подполя, план).
-    ``comment``/``code`` — необязательные каналы сдачи; ручная проверка
-    включается и по ``review_policy`` конфига.
+    ``comment``/``code`` — необязательные каналы сдачи.
     """
     answer.user_answer = (user_answer or "")[:255]
     if payload is not None:
@@ -1327,11 +1328,6 @@ async def check_task_answer(
         raise HTTPException(status_code=404, detail="Задание не относится к этому варианту")
 
     config = (await _submission_configs(session, attempt.id, {task.id: task}))[task.id]
-    # В тренажёре ученик должен сразу видеть correct/incorrect для Части 1,
-    # даже если к ответу прикреплены дополнительные каналы для последующего
-    # комментария учителя.
-    if task.part == 1 and task.answer_type != "extended":
-        config = {**config, "review_policy": "auto"}
     comment, code, code_language = _clean_extras(
         config, data.comment, data.code, data.code_language
     )

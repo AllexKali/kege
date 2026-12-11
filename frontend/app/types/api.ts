@@ -935,7 +935,7 @@ export interface AttemptSummary {
   finished_at: string | null
 }
 
-/** Строка очереди проверки Части 2 (ТЗ, раздел 10.1). */
+/** Строка очереди проверки: Часть 2 и ответы Части 1 для комментария (ТЗ, раздел 10.1). */
 export interface ReviewQueueItem {
   answer_id: string
   attempt_id: string

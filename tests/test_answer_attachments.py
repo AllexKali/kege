@@ -50,6 +50,15 @@ async def _enable_submission(task_id):
         await session.commit()
 
 
+async def _make_part2(task_id):
+    """Переводит задание в Часть 2: ручная проверка обязательна."""
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(Task).where(Task.id == uuid.UUID(str(task_id))).values(part=2)
+        )
+        await session.commit()
+
+
 async def _first_task_id(test_template_id):
     async with AsyncSessionLocal() as session:
         row = await session.execute(
@@ -230,6 +239,7 @@ async def test_upload_after_submit_with_resubmit_marks_на_проверке(
 
     task_id = str(await _first_task_id(seeded_variant["test_template_id"]))
     await _enable_submission(task_id)
+    await _make_part2(task_id)
 
     started = await _start(client, student_headers, assignment_id)
     attempt_id = started["attempt_id"]
@@ -319,6 +329,75 @@ async def test_review_queue_flags_for_code_and_attachments(
     assert not any(entry["attempt_id"] == attempt_id for entry in no_attachments["items"])
 
 
+async def test_part1_manual_policy_does_not_wait_and_review_cannot_change_score(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """Часть 1 не ждёт учителя, а проверка меняет только комментарий."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)  # review_policy = manual
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "42",
+                    "comment": "Вопрос по условию",
+                    "code": "print(42)",
+                    "code_language": "python",
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+    assert submit.json()["score"] == 1.0
+
+    detail = (await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)).json()
+    task = next(item for item in detail["tasks"] if item["task_id"] == task_id)
+    assert task["status"] == "correct"
+    assert task["points"] == 1.0
+    assert detail["review_status"] is None
+
+    queue = (
+        await client.get("/api/v1/reviews/queue", headers=teacher_headers)
+    ).json()
+    item = next(entry for entry in queue["items"] if entry["attempt_id"] == attempt_id)
+    assert item["part"] == 1
+    # Часть 1 не считается ожидающей проверки.
+    assert queue["pending"] == 0
+
+    # Даже «неправильно» в экране проверки не меняет автобалл.
+    complete = await client.post(
+        f"/api/v1/reviews/{item['answer_id']}/complete",
+        json={"comment": "Разберите условие", "answer_status": "incorrect"},
+        headers=teacher_headers,
+    )
+    assert complete.status_code == 200, complete.text
+    assert complete.json()["total_score"] == 1.0
+
+    after = (await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)).json()
+    task = next(entry for entry in after["tasks"] if entry["task_id"] == task_id)
+    assert task["status"] == "correct"
+    assert task["points"] == 1.0
+    assert after["score"] == 1.0
+    assert task["review"]["status"] == "done"
+
+    # Снятие баллов в Части 1 запрещено — только комментарий.
+    annotation = await client.post(
+        f"/api/v1/reviews/{item['answer_id']}/annotations",
+        json={"points_delta": 1, "reason": "ошибка", "comment": "нет"},
+        headers=teacher_headers,
+    )
+    assert annotation.status_code == 422, annotation.text
+
+
 async def test_detail_hides_unfinished_attempt_from_student_but_shows_to_teacher(
     client, teacher_headers, student_headers, enrolled_assignment, tmp_path, monkeypatch
 ):
@@ -374,7 +453,8 @@ async def test_detail_hides_unfinished_attempt_from_student_but_shows_to_teacher
     assert task["comment"] == "черновик"
     assert task["code"] == "print(42)"
     assert len(task["attachments"]) == 1
-    assert task["status"] == "на_проверке"
+    # Часть 1 проверяется автоматически: «42» — верный ответ.
+    assert task["status"] == "correct"
 
 
 async def test_delete_attachment_removes_file(
@@ -502,7 +582,9 @@ async def test_attachment_only_answer_survives_submit(
     task = next(item for item in resp.json()["tasks"] if item["task_id"] == task_id)
     assert task["user_answer"] == ""
     assert len(task["attachments"]) == 1
-    assert task["status"] == "на_проверке"
+    # Часть 1 проверяется автоматически, даже если ответ пустой: файл не
+    # блокирует итог и не переводит задание в ожидание учителя.
+    assert task["status"] == "incorrect"
 
 
 async def test_other_student_cannot_access_attachment(

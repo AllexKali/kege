@@ -44,7 +44,7 @@ export function useReviewsApi() {
   }
 
   return {
-    /** Очередь сдач с непроверенной Частью 2. */
+    /** Очередь проверки: Часть 2 и ответы Части 1 для комментария. */
     queue: (params: ReviewQueueParams = {}) =>
       request<ReviewQueueResponse>(`/api/v1/reviews/queue${queueQuery(params)}`),
 

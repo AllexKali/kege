@@ -77,7 +77,7 @@
 - Normal tasks = 1 primary point. Tasks 26 & 27 = 2 primary points; partial credit (1) if one of two values is correct.
 - `normalize()` lowercases, collapses whitespace/tabs/newlines and literal `\n`, trims.
 - Strategy registry via `@register_strategy(name)`: `exact`, `positional`, `set`, `per_value`. `scoring_config.strategy` overrides the legacy informatics path.
-- Statuses: `correct`, `partial`, `incorrect`, `на_проверке`. Extended answers always go to `на_проверке`.
+- Statuses: `correct`, `partial`, `incorrect`, `на_проверке`. Part 2 is always manual; Part 1 is always auto-graded, even when `submission_config.review_policy = manual` (files/code/comments are advisory only and never block the score).
 - `task_max_points_for()` and `task_max_points()` are used by grading, analytics and task editing.
 - Validation of `answer_type` / `answer_spec` / `scoring_config` / `key` lives in `app/schemas/answer_spec.py` (`validate_task_config`).
 

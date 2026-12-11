@@ -6,7 +6,9 @@ import { sortableHeader } from '~/utils/table'
 /**
  * Очередь проверки Части 2 (ТЗ, раздел 10.1).
  *
- * Показывает развёрнутые ответы, ожидающие ручной проверки. Фильтры: предмет,
+ * Показывает развёрнутые ответы, ожидающие ручной проверки. Ответы Части 1
+ * проверяются автоматически и появляются здесь только при наличии файлов, кода
+ * или комментария — для необязательного комментария учителя. Фильтры: предмет,
  * группа и признак «только непроверенные».
  */
 definePageMeta({ title: 'К проверке', roles: ['teacher', 'admin'] })
@@ -79,12 +81,20 @@ interface StatusMeta {
   icon: string
 }
 
-function statusMeta(status: ReviewQueueItem['review_status']): StatusMeta {
+function statusMeta(
+  status: ReviewQueueItem['review_status'],
+  part: number
+): StatusMeta {
   if (status === 'done') {
     return { label: 'Проверено', color: 'success', icon: 'i-lucide-check' }
   }
   if (status === 'draft') {
     return { label: 'Черновик', color: 'neutral', icon: 'i-lucide-pencil' }
+  }
+  // Часть 1 уже оценена автопроверкой: строка ждёт лишь необязательного
+  // комментария учителя, а не ручной проверки.
+  if (part === 1) {
+    return { label: 'Автопроверка', color: 'success', icon: 'i-lucide-bot' }
   }
   return { label: 'Не проверено', color: 'warning', icon: 'i-lucide-clock' }
 }
@@ -148,7 +158,8 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           К проверке
         </h1>
         <p class="text-sm text-muted">
-          Развёрнутые ответы Части 2, ожидающие ручной проверки.
+          Ответы Части 2, ожидающие ручной проверки. Часть 1 проверяется
+          автоматически — здесь её можно только прокомментировать.
         </p>
       </div>
       <UInput
@@ -343,9 +354,9 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
 
           <template #status-cell="{ row }">
             <UBadge
-              :label="statusMeta(row.original.review_status).label"
-              :color="statusMeta(row.original.review_status).color"
-              :icon="statusMeta(row.original.review_status).icon"
+              :label="statusMeta(row.original.review_status, row.original.part).label"
+              :color="statusMeta(row.original.review_status, row.original.part).color"
+              :icon="statusMeta(row.original.review_status, row.original.part).icon"
               variant="subtle"
             />
           </template>
@@ -353,7 +364,9 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           <template #actions-cell="{ row }">
             <div class="flex justify-end">
               <UButton
-                :label="row.original.review_status === 'done' ? 'Открыть' : 'Проверить'"
+                :label="row.original.review_status === 'done'
+                  ? 'Открыть'
+                  : (row.original.part === 1 ? 'Прокомментировать' : 'Проверить')"
                 icon="i-lucide-clipboard-check"
                 color="primary"
                 variant="ghost"

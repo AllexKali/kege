@@ -4,10 +4,10 @@ from datetime import datetime, timedelta
 from types import SimpleNamespace
 import uuid
 
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
-from app.models.models import StudentAnswer, TestTemplateTask as TemplateTask
+from app.models.models import StudentAnswer, Task, TestTemplateTask as TemplateTask
 from app.services.submission_config import (
     extends_manual_review,
     merge_submission_config,
@@ -85,12 +85,17 @@ def test_review_policy_is_computed_from_inherited_channels():
     assert resolved["review_policy"] == "auto"
 
 
-def test_extends_manual_review_uses_variant_config():
-    task = SimpleNamespace(part=1, answer_type="text", submission_config=None)
-    assert extends_manual_review(task) is False
-    assert extends_manual_review(task, variant_config=_variant_config()) is True
-    # Явно переданный итоговый конфиг важнее живых настроек варианта.
-    assert extends_manual_review(task, {"review_policy": "auto"}) is False
+def test_extends_manual_review_is_determined_by_part():
+    part1 = SimpleNamespace(part=1, answer_type="text", submission_config=None)
+    # Часть 1 всегда проверяется автоматически: политика сдачи не блокирует балл.
+    assert extends_manual_review(part1) is False
+    assert extends_manual_review(part1, variant_config=_variant_config()) is False
+    assert extends_manual_review(part1, {"review_policy": "manual"}) is False
+
+    part2 = SimpleNamespace(part=2, answer_type="extended", submission_config=None)
+    assert extends_manual_review(part2) is True
+    # Часть 2 не может стать автоматической через конфиг сдачи.
+    assert extends_manual_review(part2, {"review_policy": "auto"}) is True
 
 
 # ---------------------------------------------------------------- API-сценарии
@@ -165,10 +170,10 @@ async def test_variant_config_is_inherited_and_snapshotted(
     assert task["submission_config"]["review_policy"] == "manual"
 
 
-async def test_expired_attempt_uses_snapshot_for_manual_review(
+async def test_expired_attempt_part1_is_auto_graded_despite_manual_policy(
     client, admin_headers, teacher_headers, student_headers, enrolled_assignment
 ):
-    """Финализатор читает снимок, а не только текущий конфиг задания."""
+    """Часть 1 проверяется автоматически, даже если в конфиге включена ручная проверка."""
     from app.services.attempt_finalizer import finalize_expired_attempts
 
     template_id = enrolled_assignment["test_template_id"]
@@ -210,16 +215,16 @@ async def test_expired_attempt_uses_snapshot_for_manual_review(
                 )
             )
         ).scalar_one()
-        assert answer.status == "на_проверке"
-        assert answer.points == 0.0
+        # Ключ первого задания — «42»: балл выставлен сразу, ожидания нет.
+        assert answer.status == "correct"
+        assert answer.points == 1.0
 
 
-async def test_manual_review_falls_back_to_variant_config_without_snapshot(
-    client, admin_headers, teacher_headers, student_headers, enrolled_assignment
+async def test_expired_attempt_part2_requires_review_even_with_auto_config(
+    client, teacher_headers, student_headers, enrolled_assignment
 ):
-    """Если снимка нет (старая попытка), финализатор учитывает конфиг варианта."""
+    """Часть 2 всегда уходит на ручную проверку, независимо от конфига сдачи."""
     from app.services.attempt_finalizer import finalize_expired_attempts
-    from app.models.models import AttemptTaskConfig
 
     template_id = enrolled_assignment["test_template_id"]
     assignment_id = enrolled_assignment["assignment_id"]
@@ -234,16 +239,13 @@ async def test_manual_review_falls_back_to_variant_config_without_snapshot(
     )
     assert saved.status_code == 200, saved.text
 
-    # Снимок старта не содержит ручной проверки; после старта включаем её на
-    # уровне варианта и удаляем снимок — финализатор обязан прочитать вариант.
-    await _set_variant_config(client, admin_headers, template_id, _variant_config())
+    # Снимок попытки собран с автоматической проверкой; часть задания меняем
+    # после старта — финализатор обязан руководствоваться частью задания.
     async with AsyncSessionLocal() as session:
-        await session.execute(
-            delete(AttemptTaskConfig).where(
-                AttemptTaskConfig.attempt_id == attempt_id,
-                AttemptTaskConfig.task_id == task_id,
-            )
-        )
+        task = (
+            await session.execute(select(Task).where(Task.id == task_id))
+        ).scalar_one()
+        task.part = 2
         await session.commit()
 
     deadline = datetime.utcnow() - timedelta(minutes=1)
@@ -267,4 +269,5 @@ async def test_manual_review_falls_back_to_variant_config_without_snapshot(
             )
         ).scalar_one()
         assert answer.status == "на_проверке"
+        assert answer.points == 0.0
 

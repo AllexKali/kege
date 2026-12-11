@@ -1603,9 +1603,7 @@ async function save() {
 
             <UFormField
               label="Проверка ответа"
-              :description="submissionFilesEnabled || submissionCodeEnabled
-                ? 'Файлы и код по умолчанию уходят преподавателю на ручную проверку.'
-                : 'Комментарий не влияет на автоматическую проверку.'"
+              description="Часть 1 проверяется автоматически, Часть 2 — всегда вручную. Файлы, код и комментарий в Части 1 не влияют на балл."
             >
               <USelect
                 v-model="submissionReviewPolicy"

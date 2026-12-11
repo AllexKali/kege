@@ -85,6 +85,27 @@ async def _load_answer(session: AsyncSession, answer_id: uuid.UUID) -> StudentAn
     return answer
 
 
+async def _load_answer_task(session: AsyncSession, answer: StudentAnswer) -> Task:
+    task = (
+        await session.execute(select(Task).where(Task.id == answer.task_id))
+    ).scalar_one_or_none()
+    if task is None:
+        raise HTTPException(status_code=404, detail="Задание не найдено")
+    return task
+
+
+def _reject_part1_deduction(task: Task, item: AnnotationIn) -> None:
+    """В Части 1 балл ставит автопроверка; учитель может только комментировать."""
+    if task.part == 1 and item.points_delta > 0:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "В задании Части 1 балл выставляется автоматически: "
+                "можно оставить комментарий без снятия баллов"
+            ),
+        )
+
+
 async def _assert_reviewer(session: AsyncSession, user: User, answer: StudentAnswer) -> None:
     """Проверяет право преподавателя проверять этот ответ (ТЗ, раздел 14)."""
     if not _is_staff(user):
@@ -349,11 +370,11 @@ async def review_queue(
         .join(User, User.id == TestAttempt.student_id)
         # Учитель может проверять ответ сразу после промежуточного сохранения,
         # не дожидаясь финальной сдачи попытки.
-        # Часть 2/развёрнутый ответ, а также сдачи с файлами или кодом.
+        # Часть 2 (ручная проверка) и ответы Части 1 с файлами, кодом или
+        # комментарием — второе нужно только для обратной связи учителя.
         .where(
             or_(
                 Task.part == 2,
-                Task.answer_type == "extended",
                 StudentAnswer.status == STATUS_AWAITING_REVIEW,
                 exists(
                     select(AnswerAttachment.id).where(
@@ -439,14 +460,18 @@ async def review_queue(
 
     items: list[ReviewQueueItem] = []
     pending = 0
+    reviewed = 0
     for answer, attempt, task, assignment, username, group_name, order in rows:
         review_status = review_map.get(answer.id, "none")
-        # Для Части 1 с вопросом/кодом/файлом автоматическая проверка уже
-        # выставила статус, но ручная реакция учителя ещё не завершена.
-        is_pending = review_status != _STATUS_DONE
-        if is_pending:
+        is_done = review_status == _STATUS_DONE
+        if is_done:
+            reviewed += 1
+        # Ожидают проверки только ответы Части 2. Часть 1 проверена
+        # автоматически; её сдача с файлами/кодом/комментарием лишь ждёт
+        # необязательной реакции учителя и не считается «на проверке».
+        if task.part == 2 and not is_done:
             pending += 1
-        if only_pending and not is_pending:
+        if only_pending and is_done:
             continue
 
         finished_at = attempt.finished_at
@@ -483,7 +508,7 @@ async def review_queue(
         )
 
     total = len(rows)
-    return ReviewQueueResponse(total=total, pending=pending, reviewed=total - pending, items=items)
+    return ReviewQueueResponse(total=total, pending=pending, reviewed=reviewed, items=items)
 
 
 # ------------------------------------------------------------- экран проверки ---
@@ -611,9 +636,17 @@ async def save_review_draft(
     """Сохранить черновик проверки: баллы по критериям и журнал замечаний целиком."""
     answer = await _load_answer(session, answer_id)
     await _assert_reviewer(session, current_user, answer)
+    task = await _load_answer_task(session, answer)
+    for item in data.annotations or []:
+        _reject_part1_deduction(task, item)
 
     review, created = await _get_or_create_draft(session, answer, current_user)
-    review.total_score = await _apply_review_state(session, review, data)
+    total = await _apply_review_state(session, review, data)
+    # В Части 1 балл уже выставлен автопроверкой: проверка учителя — только
+    # комментарий и не меняет итог даже в черновике.
+    review.total_score = (
+        float(answer.points or 0.0) if task.part == 1 else total
+    )
     await session.commit()
     review = await _review_for_answer(session, answer.id)
 
@@ -642,35 +675,45 @@ async def complete_review(
     attempt = (
         await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
     ).scalar_one()
-    task = (await session.execute(select(Task).where(Task.id == answer.task_id))).scalar_one()
+    task = await _load_answer_task(session, answer)
+    for item in data.annotations or []:
+        _reject_part1_deduction(task, item)
 
     review, _ = await _get_or_create_draft(session, answer, current_user)
     total = await _apply_review_state(session, review, data)
-    if data.answer_status is not None:
-        max_points = _task_max_points(task)
-        if data.answer_status == STATUS_CORRECT:
-            total = max_points
-        elif data.answer_status == STATUS_INCORRECT:
-            total = 0.0
-        elif data.answer_points is not None:
-            total = min(float(data.answer_points), max_points)
+    if task.part == 2:
+        if data.answer_status is not None:
+            max_points = _task_max_points(task)
+            if data.answer_status == STATUS_CORRECT:
+                total = max_points
+            elif data.answer_status == STATUS_INCORRECT:
+                total = 0.0
+            elif data.answer_points is not None:
+                total = min(float(data.answer_points), max_points)
+        _apply_review_result(answer, task, total)
+        await _touch_attempt_score(session, attempt.id)
+    else:
+        # Часть 1: балл выставляет автопроверка, завершение проверки лишь
+        # фиксирует комментарий учителя и не меняет статус/баллы ответа.
+        total = float(answer.points or 0.0)
 
     review.total_score = total
     review.status = _STATUS_DONE
     review.completed_at = datetime.utcnow()
     review.reviewer_id = current_user.id
 
-    _apply_review_result(answer, task, total)
-    await _touch_attempt_score(session, attempt.id)
+    if task.part == 2:
+        title = f"Проверен ответ на задание №{task.number}"
+        fallback = f"Учитель выставил {total:g} из {_task_max_points(task):g} баллов."
+    else:
+        title = f"Комментарий к ответу на задание №{task.number}"
+        fallback = "Учитель оставил комментарий к вашему ответу."
     session.add(
         Notification(
             user_id=attempt.student_id,
             kind="review_completed",
-            title=f"Проверен ответ на задание №{task.number}",
-            body=_notification_body(
-                review.comment,
-                f"Учитель выставил {total:g} из {_task_max_points(task):g} баллов.",
-            ),
+            title=title,
+            body=_notification_body(review.comment, fallback),
             entity_type="attempt",
             entity_id=str(attempt.id),
         )
@@ -711,17 +754,20 @@ async def reopen_review(
     attempt = (
         await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
     ).scalar_one()
+    task = await _load_answer_task(session, answer)
 
     review.status = _STATUS_DRAFT
     review.completed_at = None
     review.reopen_count += 1
     review.last_reopened_at = datetime.utcnow()
 
-    # Ответ снова ждёт ручной проверки — баллы снимаются до повторного завершения.
-    answer.status = STATUS_AWAITING_REVIEW
-    answer.is_correct = False
-    answer.points = 0.0
-    await _touch_attempt_score(session, attempt.id)
+    if task.part == 2:
+        # Ответ снова ждёт ручной проверки — баллы снимаются до повторного
+        # завершения. У Части 1 балл автоматический и не снимается.
+        answer.status = STATUS_AWAITING_REVIEW
+        answer.is_correct = False
+        answer.points = 0.0
+        await _touch_attempt_score(session, attempt.id)
     await session.commit()
     review = await _review_for_answer(session, answer.id)
 
@@ -784,6 +830,8 @@ async def add_annotation(
     """Добавить комментарий и/или снятие баллов к выделенному фрагменту."""
     answer = await _load_answer(session, answer_id)
     await _assert_reviewer(session, current_user, answer)
+    task = await _load_answer_task(session, answer)
+    _reject_part1_deduction(task, data)
 
     review = await _draft_review_for_annotation(session, answer, current_user)
     _validate_annotation(data)
@@ -815,6 +863,8 @@ async def update_annotation(
     """Изменить комментарий и/или снятие баллов до завершения проверки."""
     answer = await _load_answer(session, answer_id)
     await _assert_reviewer(session, current_user, answer)
+    task = await _load_answer_task(session, answer)
+    _reject_part1_deduction(task, data)
 
     review = await _review_for_answer(session, answer.id)
     if review is None:

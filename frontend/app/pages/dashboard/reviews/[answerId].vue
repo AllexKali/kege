@@ -18,11 +18,13 @@ import {
 import { fileDownloadUrl, isImageFile } from '~/utils/files'
 
 /**
- * Экран проверки Части 2 (ТЗ, разделы 10.2–10.4).
+ * Экран проверки ответа (ТЗ, разделы 10.2–10.4).
  *
  * Слева — задание и ответ ученика (выделяемый текст), справа — рубрика с
- * баллами, причины снятия баллов и журнал замечаний. Действия: сохранить
- * черновик, завершить проверку, открыть завершённую проверку заново.
+ * баллами, причины снятия баллов и журнал замечаний. Для Части 2 баллы
+ * выставляет учитель; для Части 1 действует автопроверка, поэтому доступны
+ * только комментарии к фрагментам. Действия: сохранить черновик, завершить
+ * проверку, открыть завершённую проверку заново.
  */
 definePageMeta({ title: 'Проверка ответа', roles: ['teacher', 'admin'] })
 
@@ -68,6 +70,25 @@ const maxTotal = computed(() =>
   criteria.value.reduce((sum, criterion) => sum + (Number(criterion.max_points) || 0), 0)
 )
 const total = computed(() => sumScores(points.value.map(value => ({ points: value }))))
+
+/** Часть 1 проверяется автопроверкой: учитель может только комментировать. */
+const isPart1 = computed(() => detail.value?.task.part === 1)
+const autoPoints = computed(() => Number(detail.value?.answer.points ?? 0))
+const autoMaxPoints = computed(() =>
+  Number(detail.value?.answer.max_points ?? detail.value?.task.max_score ?? 0)
+)
+const autoStatusMeta = computed(() => {
+  switch (detail.value?.answer.status) {
+    case 'correct':
+      return { label: 'Правильно', color: 'success' as const }
+    case 'partial':
+      return { label: 'Частично', color: 'warning' as const }
+    case 'на_проверке':
+      return { label: 'На проверке', color: 'neutral' as const }
+    default:
+      return { label: 'Неправильно', color: 'error' as const }
+  }
+})
 
 const criterionItems = computed(() =>
   criteria.value.map(criterion => ({
@@ -125,6 +146,18 @@ function annotationPayload(annotation: ReviewAnnotation): ReviewAnnotationPayloa
 }
 
 function buildPayload() {
+  // Часть 1 проверяется автоматически: учитель только комментирует, поэтому
+  // статус и баллы не передаём — иначе можно перезаписать результат
+  // автопроверки.
+  if (isPart1.value) {
+    return {
+      comment: comment.value || null,
+      criterion_scores: [],
+      annotations: annotations.value.map(annotationPayload),
+      answer_status: null,
+      answer_points: null
+    }
+  }
   return {
     comment: comment.value || null,
     criterion_scores: criterionScoresPayload(criteria.value, points.value, checked.value),
@@ -149,11 +182,13 @@ function cancelPending() {
   pending.value = null
 }
 
-async function addAnnotation(action: 'comment' | 'deduction' | 'both') {
+async function addAnnotation(requested: 'comment' | 'deduction' | 'both') {
   const fragment = pending.value
   if (!fragment) {
     return
   }
+  // В Части 1 допустим только комментарий без снятия баллов.
+  const action: 'comment' | 'deduction' | 'both' = isPart1.value ? 'comment' : requested
   const pointsDelta = action === 'comment' ? 0 : Number(pendingForm.points_delta) || 0
   if ((action === 'deduction' || action === 'both')
     && (!pendingForm.criterion_id || pointsDelta <= 0 || !pendingForm.reason.trim())) {
@@ -215,7 +250,10 @@ async function complete() {
   try {
     const result = await reviewsApi.complete(answerId.value, buildPayload())
     applyReview(result)
-    toast.add({ title: 'Проверка завершена', color: 'success' })
+    toast.add({
+      title: isPart1.value ? 'Комментарий сохранён' : 'Проверка завершена',
+      color: 'success'
+    })
   } catch (err) {
     toast.add({ title: apiErrorMessage(err, 'Не удалось завершить проверку'), color: 'error' })
   } finally {
@@ -249,7 +287,7 @@ async function reopen() {
         />
         <div>
           <h1 class="text-xl font-semibold text-highlighted">
-            Проверка Части 2
+            {{ isPart1 ? 'Комментарий к ответу Части 1' : 'Проверка Части 2' }}
           </h1>
           <p
             v-if="detail"
@@ -268,7 +306,7 @@ async function reopen() {
       >
         <UBadge
           v-if="isDone"
-          label="Проверено"
+          :label="isPart1 ? 'Просмотрено' : 'Проверено'"
           color="success"
           icon="i-lucide-check"
           variant="subtle"
@@ -301,7 +339,7 @@ async function reopen() {
             @click="saveDraft"
           />
           <UButton
-            label="Завершить проверку"
+            :label="isPart1 ? 'Завершить просмотр' : 'Завершить проверку'"
             icon="i-lucide-check-check"
             color="primary"
             :loading="saving"
@@ -311,6 +349,15 @@ async function reopen() {
         </template>
       </div>
     </div>
+
+    <UAlert
+      v-if="isPart1"
+      color="info"
+      variant="subtle"
+      icon="i-lucide-bot"
+      title="Задание Части 1 проверяется автоматически"
+      description="Балл и статус выставлены автопроверкой и не меняются. Вы можете оставить комментарий к ответу ученика."
+    />
 
     <UAlert
       v-if="errorMessage"
@@ -400,7 +447,11 @@ async function reopen() {
           <template #header>
             <div class="flex items-center justify-between">
               <span class="font-medium text-highlighted">Ответ ученика</span>
-              <span class="text-xs text-muted">Выделите фрагмент, чтобы снять балл</span>
+              <span class="text-xs text-muted">
+                {{ isPart1
+                  ? 'Выделите фрагмент, чтобы оставить комментарий'
+                  : 'Выделите фрагмент, чтобы снять балл' }}
+              </span>
             </div>
           </template>
 
@@ -441,7 +492,7 @@ async function reopen() {
 
       <!-- Рубрика, замечания, комментарий -->
       <div class="space-y-4">
-        <UCard>
+        <UCard v-if="!isPart1">
           <template #header>
             <span class="font-medium text-highlighted">Баллы по критериям</span>
           </template>
@@ -455,14 +506,37 @@ async function reopen() {
           />
         </UCard>
 
-        <UCard v-if="detail && (!criteria.length || detail.task.part === 1)">
+        <UCard v-if="isPart1">
+          <template #header>
+            <span class="font-medium text-highlighted">Результат автопроверки</span>
+          </template>
+          <div class="space-y-3 text-sm">
+            <div class="flex items-center justify-between">
+              <span class="text-muted">Статус</span>
+              <UBadge
+                :label="autoStatusMeta.label"
+                :color="autoStatusMeta.color"
+                variant="subtle"
+              />
+            </div>
+            <div class="flex items-center justify-between">
+              <span class="text-muted">Баллы</span>
+              <span class="font-semibold text-highlighted">{{ autoPoints }} / {{ autoMaxPoints }}</span>
+            </div>
+            <p class="text-xs text-muted">
+              Балл выставляет автопроверка. Проверка учителя его не меняет — можно
+              только оставить комментарий.
+            </p>
+          </div>
+        </UCard>
+
+        <UCard v-if="detail && !isPart1 && !criteria.length">
           <template #header>
             <span class="font-medium text-highlighted">Итог ответа</span>
           </template>
           <div class="space-y-3">
             <p class="text-xs text-muted">
-              Можно изменить автоматический результат после просмотра комментария,
-              кода или файлов ученика.
+              Рубрика не задана — выставьте итог вручную.
             </p>
             <USelect
               v-model="answerStatus"
@@ -495,7 +569,9 @@ async function reopen() {
             v-if="!pending"
             class="text-sm text-muted"
           >
-            Выделите фрагмент ответа слева — выберите действие с выделением.
+            {{ isPart1
+              ? 'Выделите фрагмент ответа слева, чтобы оставить комментарий.'
+              : 'Выделите фрагмент ответа слева — выберите действие с выделением.' }}
           </div>
 
           <div
@@ -505,29 +581,31 @@ async function reopen() {
             <p class="rounded-md bg-warning/15 px-2 py-1 text-sm italic text-toned">
               «{{ pending.quote }}»
             </p>
-            <UFormField label="Критерий">
-              <USelect
-                v-model="pendingForm.criterion_id"
-                :items="criterionItems"
-                class="w-full"
-              />
-            </UFormField>
-            <UFormField label="Типовая причина">
-              <USelect
-                v-model="pendingForm.reason"
-                :items="reasonItems"
-                class="w-full"
-              />
-            </UFormField>
-            <UFormField label="Снять баллов">
-              <UInputNumber
-                v-model="pendingForm.points_delta"
-                :min="0"
-                :max="maxTotal"
-                :step="0.5"
-                class="w-32"
-              />
-            </UFormField>
+            <template v-if="!isPart1">
+              <UFormField label="Критерий">
+                <USelect
+                  v-model="pendingForm.criterion_id"
+                  :items="criterionItems"
+                  class="w-full"
+                />
+              </UFormField>
+              <UFormField label="Типовая причина">
+                <USelect
+                  v-model="pendingForm.reason"
+                  :items="reasonItems"
+                  class="w-full"
+                />
+              </UFormField>
+              <UFormField label="Снять баллов">
+                <UInputNumber
+                  v-model="pendingForm.points_delta"
+                  :min="0"
+                  :max="maxTotal"
+                  :step="0.5"
+                  class="w-32"
+                />
+              </UFormField>
+            </template>
             <UFormField label="Комментарий к выделению">
               <UTextarea
                 v-model="pendingForm.comment"
@@ -544,23 +622,25 @@ async function reopen() {
                 @click="cancelPending"
               />
               <UButton
-                label="Только комментарий"
+                :label="isPart1 ? 'Сохранить' : 'Только комментарий'"
                 color="primary"
                 class="w-full"
                 @click="addAnnotation('comment')"
               />
-              <UButton
-                label="Снять баллы"
-                color="warning"
-                class="w-full"
-                @click="addAnnotation('deduction')"
-              />
-              <UButton
-                label="Снять и прокомментировать"
-                color="primary"
-                class="w-full sm:col-span-2"
-                @click="addAnnotation('both')"
-              />
+              <template v-if="!isPart1">
+                <UButton
+                  label="Снять баллы"
+                  color="warning"
+                  class="w-full"
+                  @click="addAnnotation('deduction')"
+                />
+                <UButton
+                  label="Снять и прокомментировать"
+                  color="primary"
+                  class="w-full sm:col-span-2"
+                  @click="addAnnotation('both')"
+                />
+              </template>
             </div>
           </div>
         </UCard>
@@ -568,7 +648,9 @@ async function reopen() {
         <UCard>
           <template #header>
             <div class="flex items-center justify-between">
-              <span class="font-medium text-highlighted">Комментарии и снятие баллов</span>
+              <span class="font-medium text-highlighted">
+                {{ isPart1 ? 'Комментарии' : 'Комментарии и снятие баллов' }}
+              </span>
               <UBadge
                 :label="String(annotations.length)"
                 color="neutral"
@@ -581,7 +663,7 @@ async function reopen() {
             v-if="!annotations.length"
             class="text-sm text-muted"
           >
-            Комментариев и снятий баллов пока нет.
+            {{ isPart1 ? 'Комментариев пока нет.' : 'Комментариев и снятий баллов пока нет.' }}
           </div>
 
           <ul
@@ -622,7 +704,7 @@ async function reopen() {
                 />
               </div>
               <UFormField
-                v-if="!isDone"
+                v-if="!isDone && !isPart1"
                 label="Причина"
                 class="mt-2"
               >
@@ -663,7 +745,7 @@ async function reopen() {
         </UCard>
 
         <div
-          v-if="!isDone"
+          v-if="!isDone && !isPart1"
           class="flex items-center justify-between rounded-lg bg-elevated/60 px-4 py-3"
         >
           <span class="text-sm text-muted">Итог</span>

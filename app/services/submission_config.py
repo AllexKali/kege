@@ -333,13 +333,18 @@ def extends_manual_review(
     config: Optional[dict] = None,
     variant_config: Optional[dict] = None,
 ) -> bool:
-    """Ручная проверка из-за Части 2/развёрнутого ответа или конфига сдачи.
+    """Уходит ли ответ на ручную проверку.
 
-    ``config`` — уже вычисленный эффективный конфиг (например, снимок
-    попытки). Если его нет, конфиг собирается из настроек варианта и задания.
+    Часть 1 экзамена всегда проверяется автоматически: файлы, код и
+    комментарий — дополнительные каналы для обратной связи учителя, но они не
+    блокируют балл и не переводят ответ в ``на_проверке``. Поэтому
+    ``review_policy`` (включая ``manual``) действует только как «показать
+    учителю» и не влияет на ожидание проверки.
+
+    Часть 2 (и развёрнутый ответ вне Части 1) всегда проверяется вручную,
+    независимо от ``review_policy``. ``config``/``variant_config`` остаются в
+    сигнатуре для совместимости с существующими вызовами и снимками попытки.
     """
-    if task.part == 2 or task.answer_type == "extended":
-        return True
-    if config is not None:
-        return is_manual_review(config)
-    return is_manual_review(resolve_submission_config(variant_config, task.submission_config))
+    if task.part == 1:
+        return False
+    return task.part == 2 or task.answer_type == "extended"
