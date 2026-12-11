@@ -4,7 +4,7 @@ import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
-from sqlalchemy import delete, func, or_
+from sqlalchemy import delete, func, or_, update
 from sqlalchemy.orm import selectinload
 from pydantic import BaseModel, Field
 
@@ -12,6 +12,7 @@ from app.core.business_log import log_event
 from app.core.database import get_db
 from app.api.deps import require_role
 from app.api.access import (
+    can_edit_task,
     can_manage_stimulus,
     can_manage_task,
     has_subject,
@@ -34,6 +35,7 @@ from app.models.models import (
     TestTemplateTask,
     User,
 )
+from app.services.fipi_importer import task_is_ready
 from app.services.kege_importer import import_kim_to_db, KEGEImportError
 from app.services.media_service import (
     MediaValidationError,
@@ -71,6 +73,8 @@ class VariantResponse(BaseModel):
     source: str = "kompege"
     # Настройки дополнительных каналов сдачи по умолчанию для заданий варианта.
     submission_config: Optional[dict] = None
+    # Опубликован ли вариант (черновик назначать нельзя).
+    is_published: bool = False
 
     class Config:
         from_attributes = True
@@ -270,6 +274,7 @@ async def list_variants(
                 year=t.year,
                 source=t.source,
                 submission_config=t.submission_config,
+                is_published=t.is_published,
             )
         )
     return result
@@ -410,6 +415,9 @@ class TaskPreview(BaseModel):
     comment: Optional[str] = None
     solve_text: Optional[str] = None
     is_hidden: bool = False
+    # Черновик (не заполнен ответ) нельзя включить в опубликованный вариант.
+    is_published: bool = False
+    external_guid: Optional[str] = None
     part: int = 1
     max_score: Optional[float] = None
     answer_type: str = "text"
@@ -435,6 +443,8 @@ class VariantDetailResponse(BaseModel):
     year: Optional[int] = None
     source: str = "kompege"
     submission_config: Optional[dict] = None
+    # Опубликован ли вариант (черновик назначать нельзя).
+    is_published: bool = False
     tasks: List[TaskPreview]
 
 
@@ -476,6 +486,8 @@ async def get_variant_details(
             comment=task.comment,
             solve_text=task.solve_text,
             is_hidden=task.is_hidden,
+            is_published=task.is_published,
+            external_guid=task.external_guid,
             part=task.part,
             max_score=task.max_score,
             answer_type=task.answer_type,
@@ -504,6 +516,7 @@ async def get_variant_details(
         year=template.year,
         source=template.source,
         submission_config=template.submission_config,
+        is_published=template.is_published,
         tasks=tasks,
     )
 
@@ -603,6 +616,7 @@ async def update_variant(
         year=template.year,
         source=template.source,
         submission_config=template.submission_config,
+        is_published=template.is_published,
     )
 
 
@@ -676,11 +690,15 @@ class TaskUpdate(BaseModel):
         None, description="Дополнительные каналы сдачи: файлы, код, комментарий (JSON)"
     )
     stimulus_id: Optional[uuid.UUID] = Field(None, description="Общее условие (Stimulus)")
+    is_published: Optional[bool] = Field(
+        None, description="Опубликовать задание (нужен заполненный ответ для автопроверки)"
+    )
 
 
 class TaskResponse(BaseModel):
     id: uuid.UUID
     external_task_id: Optional[int] = None
+    external_guid: Optional[str] = None
     number: int
     # Порядковый номер задания в базе знаний («№17»).
     kb_number: Optional[int] = None
@@ -689,6 +707,7 @@ class TaskResponse(BaseModel):
     comment: Optional[str] = None
     solve_text: Optional[str] = None
     is_hidden: bool = False
+    is_published: bool = False
     subject: str = "informatics"
     exam_number: Optional[int] = None
     part: int = 1
@@ -801,7 +820,7 @@ async def update_task(
     if not task:
         raise HTTPException(status_code=404, detail="Задача не найдена")
 
-    if not await can_manage_task(session, current_user, task):
+    if not await can_edit_task(session, current_user, task):
         raise HTTPException(status_code=403, detail="Нет доступа к заданию")
 
     structural = any(
@@ -880,6 +899,30 @@ async def update_task(
         if data.stimulus_id:
             await _ensure_stimulus_owned(session, current_user, data.stimulus_id)
         task.stimulus_id = data.stimulus_id
+
+    # Публикация задания: автопроверяемое задание нельзя опубликовать без
+    # заполненного ключа. Заполнение ключа автоматически снимает с задания
+    # статус черновика; очистка ключа возвращает его обратно и снимает с
+    # публикации варианты, в которые задание входит.
+    was_published = task.is_published
+    if data.is_published is not None:
+        if data.is_published and not task_is_ready(task.answer_type, task.key):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Нельзя опубликовать задание: сначала заполните правильный ответ",
+            )
+        task.is_published = data.is_published
+    elif data.key is not None or data.answer_type is not None:
+        task.is_published = task_is_ready(task.answer_type, task.key)
+    if was_published and not task.is_published:
+        template_ids = select(TestTemplateTask.test_template_id).where(
+            TestTemplateTask.task_id == task.id
+        )
+        await session.execute(
+            update(TestTemplate)
+            .where(TestTemplate.id.in_(template_ids))
+            .values(is_published=False)
+        )
 
     await session.commit()
     await session.refresh(task)

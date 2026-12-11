@@ -171,6 +171,14 @@ function openRename(variant: VariantResponse) {
 }
 
 function openAssign(variant: VariantResponse) {
+  if (!variant.is_published) {
+    toast.add({
+      title: 'Вариант в черновике',
+      description: 'Заполните ответы на задания и опубликуйте вариант перед назначением.',
+      color: 'warning'
+    })
+    return
+  }
   assignVariantId.value = variant.id
   assignOpen.value = true
 }
@@ -476,6 +484,15 @@ function formatDate(value?: string | null): string {
           >
             {{ row.original.title }}
           </button>
+          <UBadge
+            v-if="!row.original.is_published"
+            label="Черновик"
+            color="warning"
+            variant="subtle"
+            size="sm"
+            icon="i-lucide-file-pen-line"
+            class="ml-2"
+          />
         </template>
 
         <template #subject-cell="{ row }">
@@ -517,6 +534,7 @@ function formatDate(value?: string | null): string {
               color="primary"
               variant="ghost"
               size="sm"
+              :disabled="!row.original.is_published"
               @click="openAssign(row.original)"
             />
             <UButton

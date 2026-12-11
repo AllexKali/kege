@@ -84,7 +84,7 @@ async function loadMeta() {
       groupsApi.list(),
       usersApi.credentials()
     ])
-    variants.value = variantList
+    variants.value = variantList.filter(variant => variant.is_published !== false)
     groups.value = groupList
     students.value = credentials.items
   } catch (err) {

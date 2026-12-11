@@ -70,6 +70,12 @@ export function useVariantsApi() {
         body: { submission_config: config }
       }),
 
+    /** Опубликовать вариант после заполнения ответов (черновик назначать нельзя). */
+    publish: (id: number) =>
+      request<VariantResponse>(`/api/v1/tasks/variants/${id}/publish`, {
+        method: 'POST'
+      }),
+
     /** Удаление варианта. `force` позволяет стереть историю попыток (ответ 409 без него). */
     remove: (id: number, force = false) =>
       request<DeleteVariantResponse>(`/api/v1/tasks/variants/${id}`, {

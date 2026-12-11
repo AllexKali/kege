@@ -17,10 +17,11 @@ from typing import Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import (
+    can_edit_task,
     can_manage_stimulus,
     can_manage_task,
     has_subject,
@@ -53,6 +54,7 @@ from app.models.models import (
     TestTemplateTask,
     User,
 )
+from app.services.fipi_importer import task_is_ready
 from app.services.media_service import delete_media_file
 from app.services.numbering import next_task_kb_number
 from app.services.submission_config import (
@@ -120,6 +122,9 @@ class KnowledgeTaskResponse(BaseModel):
     comment: Optional[str] = None
     solve_text: Optional[str] = None
     is_hidden: bool = False
+    # Опубликовано ли задание: импортированные задания без ответов — черновики.
+    is_published: bool = False
+    external_guid: Optional[str] = None
     answer_spec: Optional[dict] = None
     scoring_config: Optional[dict] = None
     submission_config: Optional[dict] = None
@@ -220,6 +225,8 @@ async def _build_responses(
                 comment=task.comment,
                 solve_text=task.solve_text,
                 is_hidden=task.is_hidden,
+                is_published=task.is_published,
+                external_guid=task.external_guid,
                 answer_spec=task.answer_spec,
                 scoring_config=task.scoring_config,
                 submission_config=task.submission_config,
@@ -386,6 +393,7 @@ async def create_knowledge_task(
         stimulus_id=payload.stimulus_id,
         subject=payload.subject,
         author_id=current_user.id,
+        is_published=task_is_ready(payload.answer_type, key),
     )
     session.add(task)
     await session.commit()
@@ -435,7 +443,7 @@ async def update_knowledge_task(
     поля привязку не трогает.
     """
     task = await _load_task(session, task_id)
-    if not await can_manage_task(session, current_user, task):
+    if not await can_edit_task(session, current_user, task):
         raise HTTPException(status_code=403, detail="Нет доступа к заданию")
 
     structural = any(
@@ -488,6 +496,26 @@ async def update_knowledge_task(
         if data.stimulus_id:
             await _ensure_stimulus_owned(session, current_user, data.stimulus_id)
         task.stimulus_id = data.stimulus_id
+
+    was_published = task.is_published
+    if data.is_published is not None:
+        if data.is_published and not task_is_ready(task.answer_type, task.key):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Нельзя опубликовать задание: сначала заполните правильный ответ",
+            )
+        task.is_published = data.is_published
+    elif data.key is not None or data.answer_type is not None:
+        task.is_published = task_is_ready(task.answer_type, task.key)
+    if was_published and not task.is_published:
+        template_ids = select(TestTemplateTask.test_template_id).where(
+            TestTemplateTask.task_id == task.id
+        )
+        await session.execute(
+            update(TestTemplate)
+            .where(TestTemplate.id.in_(template_ids))
+            .values(is_published=False)
+        )
 
     await session.commit()
     await session.refresh(task)
@@ -581,6 +609,8 @@ async def _attach_tasks(
                 subject=template.subject,
             )
         )
+        if not task.is_published:
+            template.is_published = False
         order += 1
         added += 1
     return added
@@ -635,6 +665,9 @@ async def create_variant_from_tasks(
         year=payload.year,
         source="manual",
         submission_config=clean_submission_config(payload.submission_config),
+        # Пустой вариант совместим с прежним поведением; задания-черновики
+        # переводят его в черновик в _attach_tasks.
+        is_published=True,
     )
     session.add(template)
     await session.flush()

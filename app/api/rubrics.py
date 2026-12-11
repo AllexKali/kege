@@ -4,7 +4,8 @@
 ``PUT /api/v1/tasks/{task_id}/rubric`` — создать/обновить её целиком.
 
 Рубрика доступна только для заданий с развёрнутым ответом (``extended``);
-доступ проверяется ``can_manage_task`` (автор варианта и его предмет).
+доступ проверяется ``can_edit_task`` (автор варианта и его предмет; задания
+ФИПИ дополнительно доступны учителю предмета, чтобы завести рубрику).
 Сумма баллов критериев должна совпадать с ``max_score`` задания.
 """
 import logging
@@ -17,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
-from app.api.access import can_manage_task
+from app.api.access import can_edit_task
 from app.api.deps import require_role
 from app.core.business_log import log_event
 from app.core.database import get_db
@@ -105,7 +106,7 @@ async def get_rubric(
     """Рубрика задания (пустая структура, если ещё не заведена)."""
     task = await _load_task(session, task_id)
     _ensure_extended(task)
-    if not await can_manage_task(session, current_user, task):
+    if not await can_edit_task(session, current_user, task):
         raise HTTPException(status_code=403, detail="Нет доступа к заданию")
 
     rubric = await _load_rubric(session, task_id)
@@ -122,7 +123,7 @@ async def save_rubric(
     """Создать или заменить рубрику задания (критерии сохраняются целиком)."""
     task = await _load_task(session, task_id)
     _ensure_extended(task)
-    if not await can_manage_task(session, current_user, task):
+    if not await can_edit_task(session, current_user, task):
         raise HTTPException(status_code=403, detail="Нет доступа к заданию")
 
     errors = validate_rubric(data, task.max_score)

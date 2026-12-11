@@ -32,6 +32,7 @@ const expanded = ref<Record<string, boolean>>({})
 const search = ref('')
 const visibilitySaving = ref(false)
 const downloadingFiles = ref(false)
+const publishing = ref(false)
 
 // Конструктор: удаление, перестановка, экспорт, предпросмотр.
 const knowledgePickerOpen = ref(false)
@@ -67,10 +68,23 @@ const canManage = computed(
     && (isAdmin.value || (!!user.value && variant.value.author_id === user.value.id))
 )
 
-/** Править задание может только его автор или администратор (ТЗ, раздел 8). */
+/** Правит задание автор, администратор или любой учитель предмета для заданий ФИПИ. */
 function canManageTask(task: TaskPreview): boolean {
-  return isAdmin.value || (task.author_id != null && task.author_id === user.value?.id)
+  if (isAdmin.value) {
+    return true
+  }
+  if (task.author_id != null && task.author_id === user.value?.id) {
+    return true
+  }
+  // Задания открытого банка ФИПИ — общий курируемый пул предмета: ключи может
+  // заполнить любой учитель с доступом (проверяет backend).
+  return Boolean(task.external_guid)
 }
+
+/** Сколько заданий ещё без ответа (черновики). */
+const draftCount = computed(
+  () => (variant.value?.tasks ?? []).filter(task => !task.is_published).length
+)
 
 async function load() {
   if (!Number.isFinite(variantId)) {
@@ -372,6 +386,36 @@ async function saveSubmissionConfig(): Promise<void> {
   }
 }
 
+/** Публикует вариант: все задания должны быть с ответами. */
+async function publishVariant() {
+  const current = variant.value
+  if (!current) {
+    return
+  }
+  publishing.value = true
+  try {
+    await api.publish(current.id)
+    variant.value = {
+      ...current,
+      is_published: true,
+      tasks: current.tasks.map(task => ({ ...task, is_published: true }))
+    }
+    toast.add({
+      title: 'Вариант опубликован',
+      description: 'Теперь его можно назначать ученикам.',
+      color: 'success'
+    })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось опубликовать вариант',
+      description: apiErrorMessage(err, 'Заполните ответы у всех заданий'),
+      color: 'error'
+    })
+  } finally {
+    publishing.value = false
+  }
+}
+
 /** Имя ZIP-архива по названию варианта (без запрещённых в ФС символов). */
 function archiveFilename(): string {
   const safe = (variant.value?.title ?? `variant-${variantId}`)
@@ -527,6 +571,13 @@ async function duplicateTask(task: TaskPreview) {
             variant="subtle"
             :icon="variant.is_public ? 'i-lucide-globe' : 'i-lucide-lock'"
           />
+          <UBadge
+            v-if="!variant.is_published"
+            label="Черновик"
+            color="warning"
+            variant="subtle"
+            icon="i-lucide-file-pen-line"
+          />
           <span
             v-if="variant.author_username"
             class="text-sm text-muted"
@@ -544,6 +595,17 @@ async function duplicateTask(task: TaskPreview) {
             size="sm"
             :loading="downloadingFiles"
             @click="downloadAllFiles"
+          />
+          <UButton
+            v-if="canManage && !variant.is_published"
+            label="Опубликовать вариант"
+            icon="i-lucide-send"
+            color="warning"
+            variant="subtle"
+            size="sm"
+            :loading="publishing"
+            :disabled="draftCount > 0"
+            @click="publishVariant"
           />
           <UButton
             v-if="canManage"
@@ -754,6 +816,14 @@ async function duplicateTask(task: TaskPreview) {
               variant="subtle"
               size="sm"
               icon="i-lucide-eye-off"
+            />
+            <UBadge
+              v-if="!task.is_published"
+              label="черновик"
+              color="warning"
+              variant="subtle"
+              size="sm"
+              icon="i-lucide-file-pen-line"
             />
             <span class="font-mono text-sm text-highlighted shrink-0 max-w-40 truncate">{{ keyPreview(task.key) }}</span>
             <UIcon

@@ -253,6 +253,7 @@ async def import_kim_to_db(
             subject="informatics",
             kind="exam",
             source="kompege",
+            is_published=True,
         )
         session.add(new_template)
         await session.flush()  # Получаем сгенерированный new_template.id до коммита
@@ -287,6 +288,7 @@ async def import_kim_to_db(
                 key=str(task_data.get("key") or ""),
                 comment=task_data.get("comment"),
                 solve_text=task_data.get("solution"),
+                is_published=True,
                 **_informatics_task_fields(task_number, task_data.get("key")),
             )
             next_kb_number += 1
@@ -303,6 +305,8 @@ async def import_kim_to_db(
             # Предметные поля держим в актуальном состоянии (легаси-логика информатики).
             for field, value in _informatics_task_fields(task_number, task.key).items():
                 setattr(task, field, value)
+            # Импорт kompege приходит с ответами — задание опубликовано.
+            task.is_published = True
 
         # Группа общего условия: taskId + номера 19/20/21
         if task_number in STIMULUS_GROUP_NUMBERS:
@@ -399,6 +403,9 @@ async def import_kim_to_db(
 
         for member in members:
             member.stimulus_id = stimulus.id
+
+    # Все задания импортированы с ответами (kompege) — вариант опубликован.
+    new_template.is_published = True
 
     # Сохраняем все транзакции в Postgres
     await session.commit()

@@ -147,7 +147,7 @@ def can_manage_stimulus(user: User, stimulus) -> bool:
 async def can_manage_task(
     session: AsyncSession, current_user: User, task: Task
 ) -> bool:
-    """Может ли ``current_user`` редактировать задание ``task``.
+    """Может ли ``current_user`` удалять задание и менять его вложения.
 
     База знаний общая по предмету (ТЗ, раздел 8): учитель с доступом к предмету
     правит только свои собственные задания (``author_id`` равен его id).
@@ -161,3 +161,22 @@ async def can_manage_task(
     if task.author_id is None or task.author_id != current_user.id:
         return False
     return await has_subject(session, current_user, task.subject)
+
+
+async def can_edit_task(
+    session: AsyncSession, current_user: User, task: Task
+) -> bool:
+    """Может ли ``current_user`` менять содержимое задания (текст, ключ, рубрику).
+
+    Дополнительно к :func:`can_manage_task` задания открытого банка ФИПИ
+    (``external_guid``) — общий курируемый пул предмета: любой учитель с
+    доступом к предмету может заполнить ответ и поправить условие, иначе
+    импортированные администратором черновики было бы некому оживить.
+    Удаление задания и вложения по-прежнему требует авторства
+    (:func:`can_manage_task`).
+    """
+    if await can_manage_task(session, current_user, task):
+        return True
+    return bool(task.external_guid) and await has_subject(
+        session, current_user, task.subject
+    )

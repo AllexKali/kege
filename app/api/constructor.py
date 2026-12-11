@@ -31,6 +31,7 @@ from app.models.models import (
     User,
 )
 from app.schemas.answer_spec import validate_task_config
+from app.services.fipi_importer import import_fipi_selection, task_is_ready
 from app.services.submission_config import clean_submission_config, validate_submission_config
 from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
 from app.subjects import get_profile
@@ -118,6 +119,38 @@ class ImportVariantJsonResponse(BaseModel):
     subject: str
     tasks_count: int
     stimuli_count: int
+
+
+class FipiImportRequest(BaseModel):
+    """Импорт подборки заданий открытого банка ФИПИ.
+
+    ``tasks`` — задания в формате ``scripts/fipi_bank_parser.py`` (GUID,
+    разметка условия, варианты ответа). Ответов ФИПИ не отдаёт, поэтому
+    задания создаются черновиками до заполнения ключей учителем.
+    """
+
+    subject: str = Field(..., description="Код предмета: social_studies, history, informatics")
+    title: Optional[str] = Field(None, max_length=255, description="Название варианта-подборки")
+    kind: str = Field("topic", pattern="^(exam|topic)$")
+    theme: str = Field("", max_length=255, description="Тема (КЭС) для автоназвания")
+    exam_numbers: dict[str, int] = Field(
+        default_factory=dict, description="Номер задания КИМ по GUID ФИПИ (если известен)"
+    )
+    tasks: List[dict] = Field(..., min_length=1, description="Задания из парсера ФИПИ")
+
+
+class FipiImportResponse(BaseModel):
+    test_template_id: int
+    title: str
+    subject: str
+    kind: str
+    imported: int
+    reused: int
+    already_in_variant: int
+    skipped: int
+    tasks_total: int
+    drafts: int
+    is_published: bool
 
 
 class DuplicateVariantRequest(BaseModel):
@@ -239,6 +272,7 @@ async def _variant_response(session: AsyncSession, template: TestTemplate) -> Va
         year=template.year,
         source=template.source,
         submission_config=template.submission_config,
+        is_published=template.is_published,
     )
 
 
@@ -270,6 +304,9 @@ async def create_variant(
         year=payload.year,
         source="manual",
         submission_config=clean_submission_config(payload.submission_config),
+        # Пустой ручной вариант остаётся совместимым с прежним поведением;
+        # добавление задания без ответа переводит вариант в черновик.
+        is_published=True,
     )
     session.add(template)
     await session.commit()
@@ -282,6 +319,114 @@ async def create_variant(
         template_id=template.id,
         subject=template.subject,
         kind=template.kind,
+    )
+    return await _variant_response(session, template)
+
+
+# ------------------------------------------------------------ импорт ФИПИ
+
+@router.post(
+    "/variants/import-fipi",
+    response_model=FipiImportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_fipi_variant(
+    payload: FipiImportRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Импортирует подборку заданий ФИПИ по предмету, теме и количеству.
+
+    Уже существующие задания (по GUID ФИПИ) переиспользуются из базы знаний,
+    повторно не создаются. Задания без ответов остаются черновиками, а вариант
+    нельзя назначить, пока учитель не заполнит ключи и не опубликует его.
+    """
+    if not await has_subject(session, current_user, payload.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+    _require_profile(payload.subject)
+
+    result = await import_fipi_selection(
+        session,
+        subject=payload.subject,
+        tasks=payload.tasks,
+        title=payload.title,
+        kind=payload.kind,
+        author_id=current_user.id,
+        exam_numbers=payload.exam_numbers,
+        theme=payload.theme,
+    )
+
+    log_event(
+        "fipi_variant_imported",
+        "импортирована подборка заданий ФИПИ",
+        username=current_user.username,
+        template_id=result.test_template_id,
+        subject=result.subject,
+        imported=result.imported,
+        reused=result.reused,
+        drafts=result.drafts,
+    )
+    return FipiImportResponse(**result.__dict__)
+
+
+@router.post("/variants/{variant_id}/publish", response_model=VariantResponse)
+async def publish_variant(
+    variant_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Публикует вариант: все задания должны иметь ответы.
+
+    Черновики (импорт ФИПИ без ключей) публиковать нельзя — сначала учитель
+    заполняет правильные ответы. После публикации вариант можно назначать.
+    """
+    template = await _load_variant(session, variant_id)
+    await _require_manage(session, current_user, template)
+
+    tasks = (
+        (
+            await session.execute(
+                select(Task)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .where(TestTemplateTask.test_template_id == variant_id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    if not tasks:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="В варианте нет заданий — публиковать нечего",
+        )
+
+    drafts = [task for task in tasks if not task_is_ready(task.answer_type, task.key)]
+    if drafts:
+        numbers = ", ".join(
+            str(task.exam_number or task.number or "—") for task in drafts[:20]
+        )
+        tail = "…" if len(drafts) > 20 else ""
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                f"Нельзя опубликовать вариант: {len(drafts)} заданий без ответа "
+                f"(№{numbers}{tail}). Заполните правильные ответы и повторите."
+            ),
+        )
+
+    for task in tasks:
+        task.is_published = True
+    template.is_published = True
+    await session.commit()
+    await session.refresh(template)
+
+    log_event(
+        "variant_published",
+        "вариант опубликован",
+        username=current_user.username,
+        template_id=template.id,
+        subject=template.subject,
+        tasks_count=len(tasks),
     )
     return await _variant_response(session, template)
 
@@ -348,6 +493,7 @@ async def add_task(
             stimulus_id=payload.stimulus_id,
             subject=template.subject,
             author_id=current_user.id,
+            is_published=task_is_ready(payload.answer_type, key),
         )
         session.add(task)
         await session.flush()
@@ -362,6 +508,10 @@ async def add_task(
             subject=template.subject,
         )
     )
+    # Черновик в составе варианта делает черновиком и сам вариант: назначать
+    # его ученикам нельзя до заполнения ответов и публикации.
+    if not task.is_published:
+        template.is_published = False
     await session.commit()
     await session.refresh(task)
 
@@ -603,6 +753,9 @@ async def import_variant_json(
         year=document.year,
         source="json_import",
         submission_config=clean_submission_config(document.submission_config),
+        is_published=all(
+            task_is_ready(item.answer_type, item.key) for item, _part, _score in resolved
+        ),
     )
     session.add(template)
     await session.flush()
@@ -642,6 +795,7 @@ async def import_variant_json(
             stimulus_id=stimulus_map[item.stimulus_ref].id if item.stimulus_ref else None,
             subject=document.subject,
             author_id=current_user.id,
+            is_published=task_is_ready(item.answer_type, item.key),
         )
         session.add(task)
         await session.flush()
@@ -681,6 +835,8 @@ def _clone_task(source: Task, *, subject: str, author_id: Optional[uuid.UUID] = 
     """Копия задания с новым id (внешний taskId не переносим — иначе конфликт)."""
     return Task(
         external_task_id=None,
+        # Копия не должна конфликтовать с оригиналом по внешнему GUID.
+        external_guid=None,
         number=source.number,
         exam_number=source.exam_number,
         part=source.part,
@@ -692,6 +848,7 @@ def _clone_task(source: Task, *, subject: str, author_id: Optional[uuid.UUID] = 
         difficulty=source.difficulty,
         solve_text=source.solve_text,
         is_hidden=source.is_hidden,
+        is_published=source.is_published,
         answer_spec=source.answer_spec,
         scoring_config=source.scoring_config,
         submission_config=source.submission_config,
@@ -747,6 +904,7 @@ async def duplicate_variant(
         year=template.year,
         source=template.source,
         submission_config=template.submission_config,
+        is_published=template.is_published,
     )
     session.add(copy)
     await session.flush()
@@ -835,6 +993,8 @@ async def duplicate_task(
             subject=template.subject,
         )
     )
+    if not clone.is_published:
+        template.is_published = False
     await session.commit()
     await session.refresh(clone)
 

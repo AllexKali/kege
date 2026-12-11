@@ -235,6 +235,7 @@
 |------|-----|-------------|------------|
 | `id` | `UUID` | PK, `default=uuid.uuid4()` | Идентификатор задания |
 | `external_task_id` | `Integer` | `NULL`, индекс | taskId из JSON kompege.ru (NULL для ручных) |
+| `external_guid` | `String(64)` | `NULL`, индекс | GUID задания во внешнем банке (ФИПИ); ключ дедупликации импорта |
 | `number` | `Integer` | `NOT NULL`, индекс | Номер задания (1–27) |
 | `kb_number` | `Integer` | `NULL` | Порядковый номер в базе знаний |
 | `text` | `Text` | `NOT NULL` | HTML-условие задания |
@@ -243,6 +244,7 @@
 | `difficulty` | `Integer` | `DEFAULT 0`, `NOT NULL` | Сложность |
 | `solve_text` | `Text` | `NULL` | Эталон решения |
 | `is_hidden` | `Boolean` | `DEFAULT false`, `NOT NULL` | Скрыто ли задание |
+| `is_published` | `Boolean` | `DEFAULT false`, `NOT NULL` | Опубликовано ли задание (импорт без ответа — черновик) |
 | `created_at` | `DateTime` | `DEFAULT utcnow`, `NOT NULL` | Время создания |
 | `subject` | `String(50)` | `FK subjects.code RESTRICT`, `DEFAULT "informatics"`, `NOT NULL`, индекс | Предмет |
 | `exam_number` | `Integer` | `NULL`, индекс | Номер по профилю предмета |
@@ -256,10 +258,11 @@
 - `UNIQUE(external_task_id, number)`
 - `UNIQUE(id, subject)`
 - `UNIQUE(kb_number, subject)`
+- `UNIQUE(subject, external_guid)` — дедупликация импорта ФИПИ (NULL не конфликтует)
 
 **ORM-связи:** `files` (связь `TaskFile` с каскадом), `media_assets` (через `TaskFile.media_asset`).
 
-**Бизнес-примечания:** `is_free_response = true` означает, что задание не привязано к шаблону предмета (standalone). Поддерживаются все типы ответов, включая `gap_table`. Настройки проверки (`scoring_config`) задаются вручную через `ScoringConfigEditor`.
+**Бизнес-примечания:** `is_free_response = true` означает, что задание не привязано к шаблону предмета (standalone). Поддерживаются все типы ответов, включая `gap_table`. Настройки проверки (`scoring_config`) задаются вручную через `ScoringConfigEditor`. Для автопроверяемых типов (`KEY_REQUIRED_TYPES`) `is_published` можно включить только при непустом `key`; заполнение ключа публикует задание, очистка — снимает с публикации и переводит связанные варианты в черновики. Задания с `external_guid` (ФИПИ) может править (текст, ключ, рубрику) любой учитель с доступом к предмету — это общий курируемый пул; удаление задания и работу с вложениями по-прежнему выполняет только автор или администратор.
 
 #### `task_files`
 
@@ -310,11 +313,12 @@
 | `title` | `String` | `NOT NULL` | Название варианта |
 | `is_public` | `Boolean` | `DEFAULT false`, `NOT NULL` | Общий или личный |
 | `author_id` | `UUID` | `FK users.id`, `NULL` | Автор варианта |
+| `is_published` | `Boolean` | `DEFAULT false`, `NOT NULL` | Опубликован ли вариант; черновик нельзя назначать |
 | `created_at` | `DateTime` | `DEFAULT utcnow`, `NOT NULL` | Время создания |
 | `submission_config` | `JSONB` | `NULL` | Настройки доп. каналов сдачи по умолчанию для заданий варианта (частичный конфиг) |
 | ... | ... | ... | subject, kind, year, source и др. |
 
-**Бизнес-примечания:** админ видит все варианты; учитель — общие и свои личные; ученик — вариант, по которому есть попытка. Задания без своего `submission_config` наследуют настройки варианта (умолчания → вариант → задание → снимок попытки).
+**Бизнес-примечания:** админ видит все варианты; учитель — общие и свои личные; ученик — вариант, по которому есть попытка. Задания без своего `submission_config` наследуют настройки варианта (умолчания → вариант → задание → снимок попытки). Вариант с `source='fipi'` создаётся черновиком: импорт ФИПИ не содержит ответов, поэтому назначение заблокировано, пока учитель не заполнит ключи и не вызовет `POST /api/v1/tasks/variants/{id}/publish`. Добавление в вариант задания-черновика автоматически снимает публикацию с варианта.
 
 #### `test_template_tasks`
 
@@ -500,10 +504,15 @@
 | Поле | Тип | Назначение |
 |------|-----|------------|
 | `id` | `UUID` PK | Идентификатор стимула |
+| `external_guid` | `String(64)` | Хэш содержимого из внешнего банка (ФИПИ); ключ дедупликации |
+| `kb_number` | `Integer` | Порядковый номер группы в базе знаний (уникален внутри предмета) |
 | `subject` | `String(50)` | Предмет |
 | `kind` | `String` | Тип: `text`, `image` и др. |
+| `title` | `String(255)` | Название/подсказка группы |
+| `numbers` | `String(64)` | Подпись номерной группы («19–21»), `NULL` — выводится из состава |
 | `content` | `Text` | Содержимое стимула |
 | `author_id` | `UUID` | Кто создал |
+| `is_public` | `Boolean` | Общий ли стимул |
 | `created_at` | `DateTime` | Время создания |
 
 ---
@@ -756,7 +765,11 @@ student_packages 1:N lesson_records (package_id, ON DELETE SET NULL)
 | `a4c1e2f3b5d6` | `calendar_events.event_type` и `calendar_event_overrides.event_type` | Применена |
 | `b4d5e6f7a8b9` | `calendar_homework`: ДЗ на конкретное вхождение занятия | Применена |
 | `e1f2a3b4c5d6` | `submission_config`: доп. каналы сдачи (комментарий, файлы, код), `answer_attachments`, `attempt_task_configs` | Применена |
-| `e2a3b4c5d6f7` | `test_templates.submission_config`: настройки доп. каналов сдачи на уровне варианта | Применена (head) |
+| `e2a3b4c5d6f7` | `test_templates.submission_config`: настройки доп. каналов сдачи на уровне варианта | Применена |
+| `f4a5b6c7d8e9` | Уведомления ученика о проверке и ответах учителя (`notifications`) | Применена |
+| `a5b6c7d8e9f0` | Комментарии учителя к выделенным фрагментам (`review_annotations.comment`) | Применена |
+| `b6c7d8e9f0a1` | Переименование статуса ответа на русский | Применена |
+| `c1d2e3f4a5b6` | Импорт ФИПИ: `tasks.external_guid/is_published`, `stimuli.external_guid`, `test_templates.is_published` | Применена (head) |
 | `d1a2b3c4e5f6` | **(ветка `tutor-cabinet-phase-1`)** Расширение `student_profiles` + 7 таблиц кабинета репетитора | **В разработке, не в `main`** |
 
 ### Команды для работы с миграциями

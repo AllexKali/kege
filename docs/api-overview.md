@@ -155,8 +155,9 @@
 | GET | `/api/v1/tasks/variants` | teacher/admin | Список вариантов (с учётом доступа) |
 | GET | `/api/v1/tasks/variants/{variant_id}` | Автор/публичный/admin | Детали варианта с заданиями |
 | PATCH | `/api/v1/tasks/variants/{variant_id}` | Автор/admin | Изменить название/публичность/каналы сдачи по умолчанию |
+| POST | `/api/v1/tasks/variants/{variant_id}/publish` | Автор/admin | Опубликовать вариант после заполнения ответов |
 | DELETE | `/api/v1/tasks/variants/{variant_id}` | Автор/admin | Удалить вариант |
-| PATCH | `/api/v1/tasks/{task_id}` | Автор задания/admin | Изменить задание, ключ, тип ответа, scoring |
+| PATCH | `/api/v1/tasks/{task_id}` | Автор задания/admin; ФИПИ — учитель предмета | Изменить задание, ключ, тип ответа, scoring |
 | POST | `/api/v1/tasks/{task_id}/files` | Автор задания/admin | Прикрепить внешний/загруженный файл к заданию |
 | DELETE | `/api/v1/tasks/{task_id}/files/{file_id}` | Автор задания/admin | Удалить вложение задания |
 
@@ -182,9 +183,17 @@
 
 **Назначение:** ручная сборка/редактирование варианта, экспорт, JSON-импорт/дублирование.
 
+**Черновики и публикация:** импорт ФИПИ не содержит ответов, поэтому задания
+создаются с `is_published=false`, а вариант — с `is_published=false`. Пока
+вариант не опубликован, `POST /api/v1/assignments/` возвращает `409`.
+Заполнение ключа автоматически публикует задание; после заполнения всех
+автопроверяемых заданий учитель вызывает `/publish`. Добавление черновика в
+вариант снимает публикацию с варианта.
+
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
 | POST | `/api/v1/tasks/variants` | teacher/admin | Создать пустой вариант |
+| POST | `/api/v1/tasks/variants/import-fipi` | teacher/admin | Импортировать подборку заданий ФИПИ (дедупликация по GUID) |
 | POST | `/api/v1/tasks/variants/{variant_id}/tasks` | Автор/admin | Добавить задание в вариант |
 | DELETE | `/api/v1/tasks/variants/{variant_id}/tasks/{task_id}` | Автор/admin | Убрать задание из варианта |
 | POST | `/api/v1/tasks/variants/{variant_id}/reorder` | Автор/admin | Изменить порядок заданий |
@@ -192,6 +201,7 @@
 | POST | `/api/v1/tasks/variants/import-json` | teacher/admin | Импортировать вариант из JSON |
 | POST | `/api/v1/tasks/variants/{variant_id}/duplicate` | Автор/admin | Дублировать вариант |
 | POST | `/api/v1/tasks/variants/{variant_id}/tasks/{task_id}/duplicate` | Автор/admin | Дублировать задание внутри варианта |
+| POST | `/api/v1/tasks/variants/{variant_id}/publish` | Автор/admin | Опубликовать вариант (все задания должны иметь ответы) |
 
 ### 5.4. Стимулы (общие условия)
 

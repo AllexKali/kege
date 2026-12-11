@@ -10,7 +10,16 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.api.deps import get_current_user, require_role
 from app.api.access import has_subject, teacher_subject_codes
-from app.models.models import Assignment, Group, TestTemplate, User, group_students
+from app.models.models import (
+    Assignment,
+    Group,
+    Task,
+    TestTemplate,
+    TestTemplateTask,
+    User,
+    group_students,
+)
+from app.services.fipi_importer import task_is_ready
 from pydantic import BaseModel, Field, model_validator
 
 router = APIRouter(prefix="/api/v1/assignments", tags=["Assignments"])
@@ -257,6 +266,8 @@ async def create_assignment(
             detail="Нет доступа к предмету варианта",
         )
 
+    await _ensure_variant_published(session, template)
+
     # 2. Проверяем цель назначения: группа или ученик
     if assignment_in.group_id is not None:
         group = (
@@ -315,6 +326,41 @@ async def create_assignment(
     return (await _serialize_assignments(session, [new_assignment]))[0]
 
 
+async def _ensure_variant_published(
+    session: AsyncSession, template: TestTemplate
+) -> None:
+    """Запрещает назначать черновик: вариант и все его задания должны быть опубликованы."""
+    if not template.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                "Вариант не опубликован (черновик). Заполните ответы на задания "
+                "и опубликуйте вариант перед назначением ученикам."
+            ),
+        )
+
+    tasks = (
+        (
+            await session.execute(
+                select(Task)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .where(TestTemplateTask.test_template_id == template.id)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    drafts = [task for task in tasks if not task_is_ready(task.answer_type, task.key)]
+    if drafts:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"В варианте есть задания без ответа (черновики): {len(drafts)}. "
+                "Заполните правильные ответы и опубликуйте вариант."
+            ),
+        )
+
+
 async def _load_assignable_template(
     session: AsyncSession, current_user: User, template_id: int
 ) -> TestTemplate:
@@ -340,6 +386,7 @@ async def _load_assignable_template(
                 detail="Нет доступных предметов. Обратитесь к администратору",
             )
         raise HTTPException(status_code=403, detail="Нет доступа к предмету варианта")
+    await _ensure_variant_published(session, template)
     return template
 
 

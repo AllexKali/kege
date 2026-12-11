@@ -198,6 +198,11 @@ function canManage(task: KnowledgeTask): boolean {
   return isAdmin.value || (task.author_id !== null && task.author_id === user.value?.id)
 }
 
+/** Правка содержимого: как canManage, но задания ФИПИ — общий пул предмета. */
+function canEdit(task: KnowledgeTask): boolean {
+  return canManage(task) || Boolean(task.external_guid)
+}
+
 /** Править группу (общее условие) может только её автор или администратор. */
 function canManageStimulus(stimulus: { author_id?: string | null }): boolean {
   return isAdmin.value || (stimulus.author_id != null && stimulus.author_id === user.value?.id)
@@ -577,6 +582,13 @@ function openGroupEdit(stimulusId: string) {
                     variant="subtle"
                   />
                   <UBadge
+                    v-if="!task.is_published"
+                    label="черновик"
+                    color="warning"
+                    variant="subtle"
+                    icon="i-lucide-file-pen-line"
+                  />
+                  <UBadge
                     v-if="task.files.length"
                     :label="`файлов: ${task.files.length}`"
                     color="neutral"
@@ -622,7 +634,7 @@ function openGroupEdit(stimulusId: string) {
 
               <div class="flex shrink-0 items-center gap-1">
                 <UButton
-                  v-if="canManage(task)"
+                  v-if="canEdit(task)"
                   icon="i-lucide-pencil"
                   color="neutral"
                   variant="ghost"

@@ -207,10 +207,12 @@ export interface VariantResponse {
   /** exam — полный вариант, topic — подборка. */
   kind?: 'exam' | 'topic'
   year?: number | null
-  /** Источник варианта: kompege / manual / json_import. */
+  /** Источник варианта: kompege / manual / json_import / fipi. */
   source?: string
   /** Настройки дополнительных каналов сдачи по умолчанию для заданий. */
   submission_config?: SubmissionConfigInput | null
+  /** false — черновик (есть задания без ответов), назначать нельзя. */
+  is_published: boolean
 }
 
 /** Общее условие (stimulus) задания — текст источника, схема, таблица. */
@@ -380,6 +382,9 @@ export interface TaskPreview {
   comment: string | null
   solve_text: string | null
   is_hidden: boolean
+  /** false — задание-черновик (не заполнен ответ). */
+  is_published: boolean
+  external_guid?: string | null
   files: TaskFilePreview[]
   /** Предметная модель (Этап 2): номер задания профиля, часть, тип ответа. */
   subject?: string
@@ -409,6 +414,8 @@ export interface VariantDetailResponse {
   year?: number | null
   source?: string
   submission_config?: SubmissionConfigInput | null
+  /** false — черновик (есть задания без ответов), назначать нельзя. */
+  is_published: boolean
 }
 
 /** Краткое представление общего условия внутри задания базы знаний. */
@@ -446,6 +453,9 @@ export interface KnowledgeTask {
   comment: string | null
   solve_text: string | null
   is_hidden: boolean
+  /** false — задание-черновик (не заполнен ответ). */
+  is_published: boolean
+  external_guid?: string | null
   answer_spec: Record<string, unknown> | null
   scoring_config: Record<string, unknown> | null
   submission_config: SubmissionConfigInput | null
@@ -508,6 +518,8 @@ export interface TaskUpdate {
   comment?: string
   solve_text?: string
   is_hidden?: boolean
+  /** Опубликовать задание (для автопроверки нужен заполненный ключ). */
+  is_published?: boolean
   /** Предметные поля конструктора (Этап 2). */
   exam_number?: number
   part?: number
@@ -565,6 +577,9 @@ export interface TaskResponse {
   comment: string | null
   solve_text: string | null
   is_hidden: boolean
+  /** false — задание-черновик (не заполнен ответ). */
+  is_published: boolean
+  external_guid?: string | null
   /** Предметная модель (Этап 2). */
   subject?: string
   exam_number?: number | null

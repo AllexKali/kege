@@ -296,10 +296,16 @@ class Task(Base):
         UniqueConstraint("external_task_id", "number", name="uq_tasks_external_task_id_number"),
         UniqueConstraint("id", "subject", name="uq_tasks_id_subject"),
         UniqueConstraint("kb_number", "subject", name="uq_tasks_kb_number_subject"),
+        # Стабильный идентификатор задания из внешнего банка (например,
+        # GUID ФИПИ). Уникален внутри предмета и нужен, чтобы повторный импорт
+        # переиспользовал задание из базы знаний, а не создавал дубль.
+        UniqueConstraint("subject", "external_guid", name="uq_tasks_subject_external_guid"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     external_task_id: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)  # taskId из JSON (kompege); None для ручных заданий
+    # GUID задания во внешнем банке (ФИПИ): ключ дедупликации импорта.
+    external_guid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     number: Mapped[int] = mapped_column(Integer, index=True, nullable=False)                 # Номер КЕГЭ (1-27)
     # Порядковый номер задания в базе знаний (ТЗ, раздел 8): «№17» рядом с
     # номером КЕГЭ. Уникален внутри предмета; присваивается при создании.
@@ -310,6 +316,12 @@ class Task(Base):
     difficulty: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     solve_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)                   # Авторское решение
     is_hidden: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Опубликовано ли задание. Импортированные задания без ответов остаются
+    # черновиками: их нельзя включить в опубликованный вариант, пока учитель
+    # не заполнит ключ (см. app.schemas.answer_spec.KEY_REQUIRED_TYPES).
+    is_published: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # --- Предметная модель (мультисубъектная платформа, ТЗ разделы 4, 5, 13) ---
@@ -370,9 +382,12 @@ class Stimulus(Base):
 
     __table_args__ = (
         UniqueConstraint("kb_number", "subject", name="uq_stimuli_kb_number_subject"),
+        UniqueConstraint("subject", "external_guid", name="uq_stimuli_subject_external_guid"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # Хэш общего условия во внешнем банке (ФИПИ): ключ дедупликации импорта.
+    external_guid: Mapped[Optional[str]] = mapped_column(String(64), nullable=True, index=True)
     # Порядковый номер группы номеров в базе знаний («Группа №3»); уникален
     # внутри предмета, присваивается при создании.
     kb_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
@@ -605,6 +620,12 @@ class TestTemplate(Base):
     title: Mapped[str] = mapped_column(String(255), nullable=False)
     author_id: Mapped[Optional[uuid.UUID]] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     is_public: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Опубликованный вариант можно назначать ученикам. Черновик (например,
+    # импорт без ответов) назначать нельзя, пока учитель не заполнит ключи
+    # и не опубликует вариант.
+    is_published: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     # --- Предметная модель (ТЗ, раздел 4) ---
