@@ -40,7 +40,9 @@ const imageUrls = ref<Record<string, string>>({})
 const annotationTitles = computed<Record<string, string>>(() => {
   const map: Record<string, string> = {}
   for (const annotation of props.annotations) {
-    map[annotation.id] = annotation.reason || annotation.criterion_title || 'Замечание'
+    map[annotation.id] = [annotation.reason, annotation.comment]
+      .filter(Boolean)
+      .join(' · ') || annotation.criterion_title || 'Замечание'
   }
   return map
 })

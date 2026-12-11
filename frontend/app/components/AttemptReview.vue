@@ -297,8 +297,11 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
                 class="italic"
               >«{{ annotation.quote }}» — </span>
               {{ annotation.reason || 'замечание' }}
-              <span v-if="annotation.comment">
-                · {{ annotation.comment }}
+              <span
+                v-if="annotation.comment"
+                class="font-medium"
+              >
+                · Комментарий к фрагменту: {{ annotation.comment }}
               </span>
             </li>
           </ul>

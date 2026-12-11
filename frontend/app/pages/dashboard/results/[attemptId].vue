@@ -178,8 +178,11 @@ onMounted(load)
                 <span v-if="annotation.points_delta">
                   Снято {{ annotation.points_delta }} балл(а): {{ annotation.reason }}
                 </span>
-                <span v-if="annotation.comment">
-                  {{ annotation.points_delta ? ' · ' : '' }}{{ annotation.comment }}
+                <span
+                  v-if="annotation.comment"
+                  class="font-medium"
+                >
+                  {{ annotation.points_delta ? ' · ' : 'Комментарий к фрагменту: ' }}{{ annotation.comment }}
                 </span>
               </li>
             </ul>
