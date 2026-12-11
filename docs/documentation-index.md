@@ -47,7 +47,7 @@
 | **docs/business-events.md** | `/docs/business-events.md` | **Новый (этот выпуск)** | BA, SA, разработчик, девопс, поддержка | Каталог бизнес-событий `log_event`, формат JSON-логов, поля, уровни, пайплайн Alloy → Loki → Grafana, LogQL-запросы и диагностика | Актуальна для `v0.14.8`. |
 | **docs/documentation-index.md** | `/docs/documentation-index.md` | **Новый (этот выпуск)** | Все | Индекс всей документации, дорожная карта, поиск по вопросам | Актуальна. |
 | **docs/analytics-mastery.md** | `/docs/analytics-mastery.md` | Актуально | BA, SA, разработчик, тестировщик | Методика отчёта «успешность по номерам заданий»: наблюдения, формула mastery/delta, доверие, тренд, API, ограничения | Актуальна. |
-| **docs/fipi-bank-parsing.md** | `/docs/fipi-bank-parsing.md` | **Новый (этот выпуск)** | SA, разработчик | Устройство открытого банка ФИПИ: endpoints `questions.php`/`solve.php`, фильтры в серверной сессии, разметка `qblock`/стимул, типы `qkind`, картинки через `ShowPicture*`, отсутствие ответов, сопоставление с `answer_type`; импорт в платформу (дедупликация по GUID, черновики, публикация, CLI `scripts/fipi_import.py`, API) | Актуальна. |
+| **docs/fipi-bank-parsing.md** | `/docs/fipi-bank-parsing.md` | **Новый (этот выпуск)** | SA, разработчик | Устройство открытого банка ФИПИ: endpoints `questions.php`/`solve.php`, фильтры в серверной сессии, разметка `qblock`/стимул, типы `qkind`, картинки через `ShowPicture*`, отсутствие ответов, сопоставление с `answer_type`; импорт в платформу (дедупликация по GUID, черновики, публикация, CLI `scripts/fipi_import.py`, API, UI «Импорт из ФИПИ») | Актуальна. |
 
 ### 3.2. Сторонние документы (не относятся к проекту)
 

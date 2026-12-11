@@ -193,6 +193,8 @@
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
 | POST | `/api/v1/tasks/variants` | teacher/admin | Создать пустой вариант |
+| GET | `/api/v1/tasks/fipi/options` | teacher/admin | Предметы и типы заданий, доступные для импорта с ege.fipi.ru |
+| POST | `/api/v1/tasks/fipi/import` | teacher/admin | Скачать подборку с ege.fipi.ru (UI «Импорт из ФИПИ») |
 | POST | `/api/v1/tasks/variants/import-fipi` | teacher/admin | Импортировать подборку заданий ФИПИ (дедупликация по GUID) |
 | POST | `/api/v1/tasks/variants/{variant_id}/tasks` | Автор/admin | Добавить задание в вариант |
 | DELETE | `/api/v1/tasks/variants/{variant_id}/tasks/{task_id}` | Автор/admin | Убрать задание из варианта |

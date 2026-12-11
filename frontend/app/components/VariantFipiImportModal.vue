@@ -1,0 +1,241 @@
+<script setup lang="ts">
+import type { FipiImportResponse, FipiOptionsResponse } from '~/types/api'
+
+/**
+ * Импорт подборки заданий напрямую из открытого банка ФИПИ.
+ * Сервер сам скачивает страницы ege.fipi.ru по предмету/теме/типу задания.
+ */
+const open = defineModel<boolean>('open', { default: false })
+
+const emit = defineEmits<{ imported: [FipiImportResponse] }>()
+
+const api = useVariantsApi()
+const toast = useToast()
+
+const options = ref<FipiOptionsResponse | null>(null)
+const loadingOptions = ref(false)
+const submitting = ref(false)
+const errorMessage = ref('')
+
+const subject = ref('')
+const theme = ref('')
+const qkind = ref('')
+const limit = ref(20)
+const title = ref('')
+
+const subjectItems = computed(() =>
+  (options.value?.subjects ?? []).map(item => ({ label: item.label, value: item.subject }))
+)
+const qkindItems = computed(() => [
+  { label: 'Все типы заданий', value: '' },
+  ...(options.value?.qkinds ?? []).map(item => ({ label: item.label, value: item.value }))
+])
+const limitItems = [10, 20, 50, 100, 200].map(value => ({ label: String(value), value }))
+
+async function loadOptions() {
+  loadingOptions.value = true
+  errorMessage.value = ''
+  try {
+    options.value = await api.fipiOptions()
+    if (!subject.value || !options.value.subjects.some(item => item.subject === subject.value)) {
+      subject.value = options.value.subjects[0]?.subject ?? ''
+    }
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить список предметов ФИПИ')
+  } finally {
+    loadingOptions.value = false
+  }
+}
+
+watch(open, (value) => {
+  if (!value) {
+    return
+  }
+  errorMessage.value = ''
+  theme.value = ''
+  qkind.value = ''
+  limit.value = 20
+  title.value = ''
+  loadOptions()
+})
+
+async function submit() {
+  errorMessage.value = ''
+  if (!subject.value) {
+    errorMessage.value = 'Выберите предмет'
+    return
+  }
+  submitting.value = true
+  try {
+    const res = await api.importFipi({
+      subject: subject.value,
+      theme: theme.value.trim(),
+      qkind: qkind.value,
+      limit: Number(limit.value),
+      title: title.value.trim() || undefined,
+      kind: 'topic'
+    })
+    const total = res.total_in_bank ? ` из ${res.total_in_bank}` : ''
+    toast.add({
+      title: 'Задания ФИПИ импортированы',
+      description: `«${res.title}» — скачано ${res.fetched}${total}, новых: ${res.imported}, черновиков: ${res.drafts}. Заполните ответы и опубликуйте вариант.`,
+      color: 'success'
+    })
+    emit('imported', res)
+    open.value = false
+  } catch (err) {
+    errorMessage.value = apiErrorMessage(
+      err,
+      'Не удалось скачать задания с ege.fipi.ru. Проверьте соединение и повторите попытку.'
+    )
+  } finally {
+    submitting.value = false
+  }
+}
+</script>
+
+<template>
+  <UModal
+    v-model:open="open"
+    title="Импорт из банка ФИПИ"
+    description="Сервер скачает задания с ege.fipi.ru по выбранному предмету, теме и типу. Ответов в банке нет — задания придут черновиками."
+    :close="!submitting"
+    :dismissible="!submitting"
+  >
+    <template #body>
+      <form
+        class="space-y-4"
+        @submit.prevent="submit"
+      >
+        <UAlert
+          color="info"
+          variant="subtle"
+          icon="i-lucide-info"
+          title="Банк ФИПИ не публикует ответы"
+          description="Задания с автопроверкой импортируются как черновики. Заполните ключи на странице варианта и опубликуйте его, иначе назначить вариант нельзя. Номер задания КИМ берётся из подсказки ФИПИ, если он там есть."
+        />
+
+        <UAlert
+          v-if="errorMessage"
+          color="error"
+          variant="subtle"
+          icon="i-lucide-triangle-alert"
+          :description="errorMessage"
+        />
+
+        <UAlert
+          v-if="!loadingOptions && options && !options.subjects.length"
+          color="warning"
+          variant="subtle"
+          icon="i-lucide-lock"
+          title="Нет доступных предметов"
+          description="ФИПИ-импорт поддерживается только для обществознания, истории и информатики, и предмет должен быть назначен учителю."
+        />
+
+        <UFormField
+          label="Предмет"
+          name="subject"
+          required
+        >
+          <USelect
+            v-model="subject"
+            :items="subjectItems"
+            :loading="loadingOptions"
+            :disabled="submitting || loadingOptions || !subjectItems.length"
+            placeholder="Выберите предмет"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField
+          label="Тема (КЭС)"
+          name="theme"
+          hint="Необязательно"
+          description="Коды через запятую, например 3.8 или 1.1,1.2. Пусто — все темы."
+        >
+          <UInput
+            v-model="theme"
+            type="text"
+            maxlength="255"
+            placeholder="Например, 3.8"
+            :disabled="submitting"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField
+          label="Тип задания"
+          name="qkind"
+          hint="Необязательно"
+        >
+          <USelect
+            v-model="qkind"
+            :items="qkindItems"
+            :disabled="submitting || loadingOptions"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField
+          label="Сколько заданий скачать"
+          name="limit"
+          description="Первые N заданий по выбранному фильтру. Больше 100 — это несколько страниц банка."
+        >
+          <USelect
+            v-model="limit"
+            :items="limitItems"
+            :disabled="submitting"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField
+          label="Название варианта"
+          name="title"
+          hint="Необязательно"
+          description="Оставьте пустым — подставим «ФИПИ · предмет · тема»."
+        >
+          <UInput
+            v-model="title"
+            type="text"
+            maxlength="255"
+            placeholder="Например, ФИПИ · Обществознание · 3.8"
+            :disabled="submitting"
+            class="w-full"
+          />
+        </UFormField>
+
+        <p
+          v-if="submitting"
+          class="flex items-center gap-2 text-sm text-muted"
+        >
+          <UIcon
+            name="i-lucide-loader-circle"
+            class="size-4 animate-spin"
+          />
+          Скачиваем задания с ege.fipi.ru — это может занять несколько секунд…
+        </p>
+      </form>
+    </template>
+
+    <template #footer>
+      <div class="flex items-center justify-end gap-2 w-full">
+        <UButton
+          label="Отмена"
+          color="neutral"
+          variant="ghost"
+          :disabled="submitting"
+          @click="open = false"
+        />
+        <UButton
+          label="Скачать и импортировать"
+          icon="i-lucide-download"
+          color="primary"
+          :loading="submitting"
+          :disabled="loadingOptions || !subjectItems.length"
+          @click="submit"
+        />
+      </div>
+    </template>
+  </UModal>
+</template>

@@ -8,6 +8,7 @@ Pydantic (ТЗ раздел 16).
 Формат обмена — ``kege-variant/1`` (ТЗ раздел 8): стимулы и задания, задания
 ссылаются на стимулы по ``stimulus_ref``.
 """
+import asyncio
 import logging
 import uuid
 from typing import List, Optional
@@ -18,7 +19,13 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from app.api.access import can_access_variant, can_manage_stimulus, has_subject, is_admin
+from app.api.access import (
+    can_access_variant,
+    can_manage_stimulus,
+    has_subject,
+    is_admin,
+    teacher_subject_codes,
+)
 from app.api.deps import require_role
 from app.api.tasks import TaskResponse, VariantResponse, _count_tasks
 from app.core.business_log import log_event
@@ -32,6 +39,13 @@ from app.models.models import (
 )
 from app.schemas.answer_spec import validate_task_config
 from app.services.fipi_importer import import_fipi_selection, task_is_ready
+from app.services.fipi_source import (
+    fetch_tasks as fetch_fipi_tasks,
+    fipi_subject_name,
+    qkind_codes as fipi_qkind_codes,
+    qkind_options as fipi_qkind_options,
+    supported_subjects as fipi_supported_subjects,
+)
 from app.services.submission_config import clean_submission_config, validate_submission_config
 from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
 from app.subjects import get_profile
@@ -151,6 +165,43 @@ class FipiImportResponse(BaseModel):
     tasks_total: int
     drafts: int
     is_published: bool
+    # Сколько заданий реально скачано из банка в этом запросе и сколько их
+    # всего по выбранному фильтру (для сообщения «импортировано N из M»).
+    fetched: int = 0
+    total_in_bank: Optional[int] = None
+
+
+class FipiSubjectOption(BaseModel):
+    """Предмет ФИПИ, поддерживаемый импортом платформы."""
+
+    subject: str = Field(..., description="Код предмета платформы")
+    fipi: str = Field(..., description="Название предмета в банке ФИПИ")
+    label: str = Field(..., description="Отображаемое название")
+
+
+class FipiQkindOption(BaseModel):
+    value: str
+    label: str
+
+
+class FipiOptionsResponse(BaseModel):
+    subjects: List[FipiSubjectOption]
+    qkinds: List[FipiQkindOption]
+
+
+class FipiBankImportRequest(BaseModel):
+    """Импорт подборки напрямую с ege.fipi.ru (без CLI и дампа JSON).
+
+    Сервер сам скачивает задания по фильтру, поэтому ответ может занимать
+    несколько секунд. Ответов ФИПИ не публикует — задания остаются черновиками.
+    """
+
+    subject: str = Field(..., description="Код предмета: social_studies, history, informatics")
+    theme: str = Field("", max_length=255, description="Коды КЭС через запятую (пусто — все темы)")
+    qkind: str = Field("", max_length=64, description="Тип задания ФИПИ (ILI_*), пусто — все")
+    limit: int = Field(20, ge=1, le=200, description="Сколько заданий скачать (максимум 200)")
+    title: Optional[str] = Field(None, max_length=255, description="Название варианта-подборки")
+    kind: str = Field("topic", pattern="^(exam|topic)$")
 
 
 class DuplicateVariantRequest(BaseModel):
@@ -367,6 +418,122 @@ async def import_fipi_variant(
         drafts=result.drafts,
     )
     return FipiImportResponse(**result.__dict__)
+
+
+@router.get("/fipi/options", response_model=FipiOptionsResponse)
+async def fipi_options(
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Предметы и типы заданий, доступные для импорта из открытого банка ФИПИ.
+
+    Возвращаются только предметы со встроенным профилем и доступом у текущего
+    пользователя. Темы (КЭС) вводятся как коды — банк не отдаёт их списком в
+    стабильном виде.
+    """
+    allowed = await teacher_subject_codes(session, current_user)
+    subjects = [
+        subject
+        for subject in fipi_supported_subjects()
+        if subject["subject"] in allowed
+    ]
+    return FipiOptionsResponse(
+        subjects=[FipiSubjectOption(**subject) for subject in subjects],
+        qkinds=[FipiQkindOption(**item) for item in fipi_qkind_options()],
+    )
+
+
+@router.post(
+    "/fipi/import",
+    response_model=FipiImportResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def import_fipi_from_bank(
+    payload: FipiBankImportRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Скачивает подборку с ege.fipi.ru и импортирует её в базу знаний.
+
+    В отличие от ``/variants/import-fipi`` задания не нужно готовить парсером
+    вручную: сервер сам забирает страницы банка по предмету, теме (КЭС) и типу
+    задания. Дедупликация и черновики — те же, что у JSON-импорта.
+    """
+    if not await has_subject(session, current_user, payload.subject):
+        raise HTTPException(status_code=403, detail="Нет доступа к предмету")
+    _require_profile(payload.subject)
+
+    fipi_name = fipi_subject_name(payload.subject)
+    if fipi_name is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Этот предмет нельзя импортировать из ФИПИ: нет встроенного профиля",
+        )
+    if payload.qkind and payload.qkind not in fipi_qkind_codes():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Неизвестный тип задания ФИПИ: «{payload.qkind}»",
+        )
+
+    try:
+        # Парсер синхронный (urllib + time.sleep) — уводим его из event loop.
+        fetched = await asyncio.to_thread(
+            fetch_fipi_tasks,
+            subject=payload.subject,
+            theme=payload.theme,
+            qkind=payload.qkind,
+            limit=payload.limit,
+        )
+    except Exception as exc:  # сеть/SSL/таймаут — отдаём понятную ошибку
+        logging.getLogger(__name__).warning(
+            "Не удалось скачать задания ФИПИ (subject=%s, theme=%s, qkind=%s): %s",
+            payload.subject,
+            payload.theme,
+            payload.qkind,
+            exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail=(
+                "Не удалось получить задания с ege.fipi.ru. "
+                "Проверьте соединение сервера с банком ФИПИ и повторите попытку."
+            ),
+        ) from exc
+
+    if not fetched.tasks:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="По выбранным предмету, теме и типу задания на ege.fipi.ru ничего не найдено",
+        )
+
+    result = await import_fipi_selection(
+        session,
+        subject=payload.subject,
+        tasks=fetched.tasks,
+        title=payload.title,
+        kind=payload.kind,
+        author_id=current_user.id,
+        theme=payload.theme,
+    )
+
+    log_event(
+        "fipi_variant_imported_from_bank",
+        "импортирована подборка заданий ФИПИ напрямую из банка",
+        username=current_user.username,
+        template_id=result.test_template_id,
+        subject=result.subject,
+        theme=payload.theme,
+        qkind=payload.qkind,
+        fetched=len(fetched.tasks),
+        imported=result.imported,
+        reused=result.reused,
+        drafts=result.drafts,
+    )
+    return FipiImportResponse(
+        **result.__dict__,
+        fetched=len(fetched.tasks),
+        total_in_bank=fetched.total_in_bank,
+    )
 
 
 @router.post("/variants/{variant_id}/publish", response_model=VariantResponse)
