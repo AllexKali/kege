@@ -340,3 +340,35 @@ async def test_finalize_expired_attempts_is_batched(
             session, assignment_ids=assignment_ids, limit=2
         )
     assert second == 1
+
+
+async def test_owner_can_open_unfinished_attempt_for_review(
+    client, student_headers, enrolled_assignment
+):
+    """Ученик может открыть разбор своей незавершённой попытки.
+
+    Видны собственные ответы и задания, но правильные ответы, эталон и
+    авторское решение остаются скрытыми до сдачи.
+    """
+    started = await _start(client, student_headers, enrolled_assignment["assignment_id"])
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+
+    saved = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+    detail = await client.get(f"/api/v1/attempts/{attempt_id}", headers=student_headers)
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["is_finished"] is False
+    assert body["answers_revealed"] is False
+
+    task = next(t for t in body["tasks"] if t["task_id"] == t1)
+    assert task["user_answer"] == "42"
+    assert task["key"] is None
+    assert task["reference_answer"] is None
+    assert task["solve_text"] is None

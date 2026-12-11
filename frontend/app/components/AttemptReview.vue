@@ -201,6 +201,53 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
         </div>
       </div>
 
+      <!-- Дополнительные каналы сдачи: комментарий ученика и код решения. -->
+      <div
+        v-if="activeTask.comment"
+        class="mt-4 rounded-xl border border-default p-3"
+      >
+        <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+          Комментарий к ответу
+        </p>
+        <p class="whitespace-pre-line text-sm text-toned">
+          {{ activeTask.comment }}
+        </p>
+      </div>
+
+      <div
+        v-if="activeTask.code"
+        class="mt-4"
+      >
+        <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+          Код решения<span v-if="activeTask.code_language"> · {{ activeTask.code_language }}</span>
+        </p>
+        <pre class="overflow-auto rounded-lg border border-default bg-elevated p-3 text-xs text-toned"><code>{{ activeTask.code }}</code></pre>
+      </div>
+
+      <div
+        v-if="activeTask.attachments?.length"
+        class="mt-4 space-y-2"
+      >
+        <p class="text-xs uppercase tracking-wide text-muted">
+          Файлы ответа
+        </p>
+        <a
+          v-for="attachment in activeTask.attachments"
+          :key="attachment.id"
+          :href="attachment.url"
+          target="_blank"
+          rel="noopener noreferrer"
+          class="flex min-w-0 items-center gap-2 rounded-lg border border-default px-3 py-2 text-sm text-primary hover:underline"
+        >
+          <UIcon
+            :name="attachment.content_type.startsWith('image/') ? 'i-lucide-image' : 'i-lucide-file'"
+            class="size-4 shrink-0"
+          />
+          <span class="truncate">{{ attachment.filename }}</span>
+          <span class="shrink-0 text-xs text-muted">{{ Math.max(1, Math.round(attachment.size / 1024)) }} КБ</span>
+        </a>
+      </div>
+
       <!-- Результат ручной проверки Части 2 (ТЗ, раздел 10.4) -->
       <div
         v-if="activeReview"
@@ -250,6 +297,9 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
                 class="italic"
               >«{{ annotation.quote }}» — </span>
               {{ annotation.reason || 'замечание' }}
+              <span v-if="annotation.comment">
+                · {{ annotation.comment }}
+              </span>
             </li>
           </ul>
         </div>
@@ -262,14 +312,29 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
             <TaskHtml :html="activeReview.comment" />
           </div>
         </div>
+      </div>
 
-        <div v-if="activeTask.reference_answer">
-          <p class="mb-1 text-xs uppercase tracking-wide text-muted">
-            Эталонный ответ
-          </p>
-          <div class="text-sm text-toned">
-            <TaskHtml :html="activeTask.reference_answer" />
-          </div>
+      <div
+        v-if="activeTask.reference_answer"
+        class="mt-4 rounded-xl border border-default p-3"
+      >
+        <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+          Эталонный ответ
+        </p>
+        <div class="text-sm text-toned">
+          <TaskHtml :html="activeTask.reference_answer" />
+        </div>
+      </div>
+
+      <div
+        v-if="activeTask.solve_text"
+        class="mt-4 rounded-xl border border-primary/30 bg-primary/5 p-4"
+      >
+        <p class="mb-2 text-sm font-semibold text-highlighted">
+          Авторское решение
+        </p>
+        <div class="text-sm text-toned">
+          <TaskHtml :html="activeTask.solve_text" />
         </div>
       </div>
     </UCard>

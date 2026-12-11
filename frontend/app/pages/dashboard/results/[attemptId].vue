@@ -160,12 +160,23 @@ onMounted(load)
         </div>
       </UCard>
 
-      <p
-        v-if="!detail.answers_revealed"
-        class="text-sm text-muted"
-      >
-        Правильные ответы скрыл преподаватель. Видно, где задание решено верно, частично или неверно.
-      </p>
+      <UAlert
+        v-if="!detail.is_finished"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-clock"
+        title="Попытка ещё не завершена"
+        description="Видны ваши ответы и задания. Правильные ответы, эталон и отзыв учителя появятся после сдачи."
+      />
+
+      <UAlert
+        v-else-if="!detail.answers_revealed"
+        color="neutral"
+        variant="subtle"
+        icon="i-lucide-eye-off"
+        title="Правильные ответы скрыты"
+        description="Видно, где задание решено верно, частично или неверно. Эталонные ответы и решения отключены в настройках назначения."
+      />
 
       <AttemptReview :detail="detail" />
     </template>

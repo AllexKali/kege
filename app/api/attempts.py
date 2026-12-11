@@ -1597,12 +1597,6 @@ async def get_attempt_details(
     if not is_owner and not await can_access_student(session, current_user, attempt.student_id):
         raise HTTPException(status_code=403, detail="Это чужая попытка")
 
-    if is_owner and not is_staff and attempt.finished_at is None:
-        raise HTTPException(
-            status_code=403,
-            detail="Попытка ещё не завершена — правильные ответы будут доступны после сдачи",
-        )
-
     # Учитываем настройку назначения «показывать ли ответы ученику».
     # Учитель/админ всегда видят правильные ответы.
     reveal_answers = True
@@ -1612,20 +1606,29 @@ async def get_attempt_details(
     # попытки. Преподавателю решение доступно всегда.
     reveal_solutions = is_staff
     assignment = None
-    if is_owner and not is_staff and attempt.assignment_id is not None:
-        assignment = (
-            await session.execute(select(Assignment).where(Assignment.id == attempt.assignment_id))
-        ).scalar_one_or_none()
-        if assignment is not None:
-            if not assignment.show_answers:
-                reveal_answers = False
-            if not assignment.show_review:
-                reveal_review = False
-            reveal_solutions = bool(
-                assignment.show_solution
-                and assignment.mode != "trainer"
-                and attempt.attempt_number >= assignment.solution_from_attempt
-            )
+    if is_owner and not is_staff:
+        if attempt.assignment_id is not None:
+            assignment = (
+                await session.execute(
+                    select(Assignment).where(Assignment.id == attempt.assignment_id)
+                )
+            ).scalar_one_or_none()
+            if assignment is not None:
+                if not assignment.show_answers:
+                    reveal_answers = False
+                if not assignment.show_review:
+                    reveal_review = False
+                reveal_solutions = bool(
+                    assignment.show_solution
+                    and assignment.mode != "trainer"
+                    and attempt.attempt_number >= assignment.solution_from_attempt
+                )
+        # Незавершённую попытку ученик может открыть для разбора: он видит свои
+        # ответы и задания, но не правильные ответы, эталон и отзыв учителя.
+        if attempt.finished_at is None:
+            reveal_answers = False
+            reveal_review = False
+            reveal_solutions = False
 
     # Задачи варианта
     rows = (

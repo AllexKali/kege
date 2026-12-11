@@ -60,8 +60,8 @@ async function load() {
 
 onMounted(load)
 
-async function openReview(attempt: AttemptSummary) {
-  window.open(`/dashboard/results/${attempt.attempt_id}`, '_blank', 'noopener,noreferrer')
+function openReview(attempt: AttemptSummary): string {
+  return `/dashboard/results/${attempt.attempt_id}`
 }
 
 function variantLabel(attempt: AttemptSummary): string {
@@ -306,7 +306,8 @@ function canResubmit(attempt: AttemptSummary): boolean {
                 color="neutral"
                 variant="ghost"
                 size="sm"
-                @click="openReview(row.original)"
+                :to="openReview(row.original)"
+                target="_blank"
               />
               <UButton
                 v-if="canResubmit(row.original)"

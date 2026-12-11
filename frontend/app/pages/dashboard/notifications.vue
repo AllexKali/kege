@@ -48,7 +48,7 @@ async function markAllRead() {
 
 async function openNotification(item: NotificationItem) {
   if (item.entity_type === 'attempt' && item.entity_id) {
-    window.open(`/dashboard/results/${item.entity_id}`, '_blank', 'noopener,noreferrer')
+    window.open(`/dashboard/results/${item.entity_id}`, '_blank')
   }
   await markRead(item)
 }
