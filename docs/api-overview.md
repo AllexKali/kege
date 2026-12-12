@@ -172,7 +172,7 @@
 
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
-| GET | `/api/v1/knowledge/tasks` | teacher/admin | Поиск/фильтрация заданий базы знаний |
+| GET | `/api/v1/knowledge/tasks` | teacher/admin | Поиск/фильтрация заданий базы знаний (в том числе `is_draft=true/false` — черновики или опубликованные) |
 | POST | `/api/v1/knowledge/tasks` | teacher/admin | Создать задание в базе знаний |
 | GET | `/api/v1/knowledge/tasks/{task_id}` | teacher/admin + предмет | Карточка задания |
 | PATCH | `/api/v1/knowledge/tasks/{task_id}` | Автор задания/admin | Обновить задание |
@@ -180,7 +180,7 @@
 | POST | `/api/v1/knowledge/variants/from-tasks` | teacher/admin | Создать вариант из выбранных заданий |
 | POST | `/api/v1/knowledge/variants/{variant_id}/tasks/bulk` | Автор варианта/admin | Добавить задания из базы в вариант |
 | GET | `/api/v1/knowledge/fipi/options` | teacher/admin | Предметы и типы заданий, доступные для импорта с ege.fipi.ru |
-| POST | `/api/v1/knowledge/fipi/import` | teacher/admin | Скачать подборку с ege.fipi.ru в базу знаний (UI «Импорт из ФИПИ») |
+| POST | `/api/v1/knowledge/fipi/import` | teacher/admin | Скачать подборку с ege.fipi.ru в базу знаний по теме, типу или номеру задания (`qid`) (UI «Импорт из ФИПИ») |
 
 ### 5.3. Конструктор вариантов
 

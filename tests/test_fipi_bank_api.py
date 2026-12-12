@@ -147,6 +147,47 @@ async def test_fipi_bank_import_empty_selection(client, admin_headers, monkeypat
 
 
 @pytest.mark.asyncio
+async def test_fipi_bank_import_by_task_id(client, admin_headers, monkeypatch):
+    """Импорт по номеру задания банка: qid имеет приоритет над темой и типом."""
+    seen = {}
+
+    def _fetch(**kwargs):
+        seen.update(kwargs)
+        return FipiFetchResult(tasks=FIPI_TASKS[:1], total_in_bank=1)
+
+    monkeypatch.setattr("app.api.knowledge.fetch_fipi_tasks", _fetch)
+
+    resp = await client.post(
+        "/api/v1/knowledge/fipi/import",
+        json={
+            "subject": "social_studies",
+            "qid": "q4F4A4E",
+            "theme": "3.8",
+            "qkind": "ILI_STD_SHORT",
+            "limit": 1,
+        },
+        headers=admin_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["total_in_bank"] == 1
+    # Ведущая q отбрасывается, а тема и тип не мешают поиску по ID.
+    assert seen["qid"] == "4F4A4E"
+    assert seen["theme"] == ""
+    assert seen["qkind"] == ""
+
+
+@pytest.mark.asyncio
+async def test_fipi_bank_import_rejects_invalid_task_id(client, admin_headers):
+    """Номер задания проверяется до сетевого запроса."""
+    resp = await client.post(
+        "/api/v1/knowledge/fipi/import",
+        json={"subject": "social_studies", "qid": "4F4A4E!", "limit": 1},
+        headers=admin_headers,
+    )
+    assert resp.status_code == 422, resp.text
+
+
+@pytest.mark.asyncio
 async def test_fipi_bank_import_requires_subject_access(client, teacher_headers):
     """Учитель без доступа к предмету не может тянуть его из банка."""
     resp = await client.post(

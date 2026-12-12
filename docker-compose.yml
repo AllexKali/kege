@@ -56,6 +56,7 @@ services:
       - ./import_kim_manual.py:/app/import_kim_manual.py
       - ./resync_kims.py:/app/resync_kims.py
       - ./tests:/app/tests
+      - ./scripts:/app/scripts
       - ./pytest.ini:/app/pytest.ini
       - ./requirements-dev.txt:/app/requirements-dev.txt
       - kege_media:/app/media

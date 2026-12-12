@@ -24,6 +24,7 @@ export function useKnowledgeApi() {
     listTasks: (params: {
       subject?: string
       exam_number?: number
+      is_draft?: boolean
       stimulus_id?: string
       search?: string
       unassigned?: boolean

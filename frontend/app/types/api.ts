@@ -536,6 +536,8 @@ export interface FipiImportRequest {
   theme?: string
   /** Тип задания ФИПИ (ILI_*); пусто — все типы. */
   qkind?: string
+  /** Номер задания в банке ФИПИ, например 4F4A4E; тема и тип тогда не нужны. */
+  qid?: string
   limit?: number
 }
 

@@ -12,6 +12,7 @@
 """
 import asyncio
 import logging
+import re
 import uuid
 from datetime import datetime
 from typing import Dict, List, Optional
@@ -197,6 +198,14 @@ class FipiBankImportRequest(BaseModel):
     subject: str = Field(..., description="Код предмета: social_studies, history, informatics")
     theme: str = Field("", max_length=255, description="Коды КЭС через запятую (пусто — все темы)")
     qkind: str = Field("", max_length=64, description="Тип задания ФИПИ (ILI_*), пусто — все")
+    qid: str = Field(
+        "",
+        max_length=64,
+        description=(
+            "Номер задания в банке ФИПИ (например, 4F4A4E). "
+            "Если задан, тема и тип задания не учитываются"
+        ),
+    )
     limit: int = Field(20, ge=1, le=200, description="Сколько заданий скачать (максимум 200)")
 
 
@@ -342,6 +351,10 @@ async def _ensure_stimulus_owned(
 async def list_knowledge_tasks(
     subject: Optional[str] = Query(None, description="Фильтр по предмету"),
     exam_number: Optional[int] = Query(None, ge=1, description="Фильтр по номеру задания"),
+    is_draft: Optional[bool] = Query(
+        None,
+        description="true — только черновики, false — только опубликованные",
+    ),
     stimulus_id: Optional[uuid.UUID] = Query(None, description="Фильтр по общему условию"),
     search: Optional[str] = Query(None, max_length=255, description="Поиск по тексту/ответу/источнику"),
     unassigned: bool = Query(False, description="Только задания, не входящие ни в один вариант"),
@@ -357,6 +370,8 @@ async def list_knowledge_tasks(
         conditions.append(Task.subject.in_(codes))
     if exam_number is not None:
         conditions.append(or_(Task.exam_number == exam_number, Task.number == exam_number))
+    if is_draft is not None:
+        conditions.append(Task.is_published.is_(not is_draft))
     if stimulus_id is not None:
         conditions.append(Task.stimulus_id == stimulus_id)
     if unassigned:
@@ -835,10 +850,22 @@ async def import_fipi_to_knowledge(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="Этот предмет нельзя импортировать из ФИПИ: нет встроенного профиля",
         )
-    if payload.qkind and payload.qkind not in fipi_qkind_codes():
+    qid = payload.qid.strip()
+    if qid[:1].lower() == "q":
+        qid = qid[1:]
+    if qid and not re.fullmatch(r"[0-9A-Za-z]+", qid):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"Неизвестный тип задания ФИПИ: «{payload.qkind}»",
+            detail="Номер задания ФИПИ должен состоять из букв и цифр, например 4F4A4E",
+        )
+    # ID задания однозначно определяет задание: тема и тип к нему не применяются.
+    theme = "" if qid else payload.theme
+    qkind = "" if qid else payload.qkind
+
+    if qkind and qkind not in fipi_qkind_codes():
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Неизвестный тип задания ФИПИ: «{qkind}»",
         )
 
     try:
@@ -846,16 +873,18 @@ async def import_fipi_to_knowledge(
         fetched = await asyncio.to_thread(
             fetch_fipi_tasks,
             subject=payload.subject,
-            theme=payload.theme,
-            qkind=payload.qkind,
+            theme=theme,
+            qkind=qkind,
+            qid=qid,
             limit=payload.limit,
         )
     except Exception as exc:  # сеть/SSL/таймаут — отдаём понятную ошибку
         logging.getLogger(__name__).warning(
-            "Не удалось скачать задания ФИПИ (subject=%s, theme=%s, qkind=%s): %s",
+            "Не удалось скачать задания ФИПИ (subject=%s, theme=%s, qkind=%s, qid=%s): %s",
             payload.subject,
-            payload.theme,
-            payload.qkind,
+            theme,
+            qkind,
+            qid,
             exc,
         )
         raise HTTPException(
@@ -867,9 +896,14 @@ async def import_fipi_to_knowledge(
         ) from exc
 
     if not fetched.tasks:
+        detail = (
+            f"Задание с номером «{qid}» не найдено на ege.fipi.ru"
+            if qid
+            else "По выбранным предмету, теме и типу задания на ege.fipi.ru ничего не найдено"
+        )
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="По выбранным предмету, теме и типу задания на ege.fipi.ru ничего не найдено",
+            detail=detail,
         )
 
     result = await import_fipi_tasks(
@@ -884,8 +918,9 @@ async def import_fipi_to_knowledge(
         "задания ФИПИ импортированы в базу знаний",
         username=current_user.username,
         subject=result.subject,
-        theme=payload.theme,
-        qkind=payload.qkind,
+        theme=theme,
+        qkind=qkind,
+        qid=qid,
         fetched=len(fetched.tasks),
         imported=result.imported,
         reused=result.reused,

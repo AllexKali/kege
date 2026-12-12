@@ -22,6 +22,7 @@ const errorMessage = ref('')
 const subject = ref('')
 const theme = ref('')
 const qkind = ref('')
+const qid = ref('')
 const limit = ref(20)
 
 const subjectItems = computed(() =>
@@ -64,6 +65,7 @@ watch(open, (value) => {
   errorMessage.value = ''
   theme.value = ''
   qkind.value = ''
+  qid.value = ''
   limit.value = 20
   loadOptions()
 })
@@ -78,8 +80,9 @@ async function submit() {
   try {
     const res = await api.importFipi({
       subject: subject.value,
-      theme: theme.value.trim(),
-      qkind: qkind.value,
+      theme: qid.value.trim() ? '' : theme.value.trim(),
+      qkind: qid.value.trim() ? '' : qkind.value,
+      qid: qid.value.trim(),
       limit: Number(limit.value)
     })
     const total = res.total_in_bank ? ` из ${res.total_in_bank}` : ''
@@ -105,7 +108,7 @@ async function submit() {
   <UModal
     v-model:open="open"
     title="Импорт из банка ФИПИ"
-    description="Сервер скачает задания с ege.fipi.ru по выбранному предмету, теме и типу и добавит их в базу знаний. Вариант не создаётся — его вы соберёте сами."
+    description="Сервер скачает задания с ege.fipi.ru по выбранному предмету, теме, типу или номеру задания и добавит их в базу знаний. Вариант не создаётся — его вы соберёте сами."
     :close="!submitting"
     :dismissible="!submitting"
   >
@@ -155,6 +158,22 @@ async function submit() {
         </UFormField>
 
         <UFormField
+          label="Номер задания в банке"
+          name="qid"
+          hint="Необязательно"
+          description="ID задания со страницы банка ФИПИ, например 4F4A4E. Если он указан, тема и тип задания не используются."
+        >
+          <UInput
+            v-model="qid"
+            type="text"
+            maxlength="64"
+            placeholder="Например, 4F4A4E"
+            :disabled="submitting"
+            class="w-full"
+          />
+        </UFormField>
+
+        <UFormField
           label="Тема (КЭС)"
           name="theme"
           hint="Необязательно"
@@ -165,7 +184,7 @@ async function submit() {
             type="text"
             maxlength="255"
             placeholder="Например, 3.8"
-            :disabled="submitting"
+            :disabled="submitting || Boolean(qid.trim())"
             class="w-full"
           />
         </UFormField>
@@ -178,7 +197,7 @@ async function submit() {
           <USelect
             v-model="qkind"
             :items="qkindItems"
-            :disabled="submitting || loadingOptions"
+            :disabled="submitting || loadingOptions || Boolean(qid.trim())"
             class="w-full"
           />
         </UFormField>

@@ -26,6 +26,7 @@ const loading = ref(false)
 const errorMessage = ref('')
 const search = ref('')
 const examFilter = ref<string | number>('all')
+const draftFilter = ref('all')
 const onlyUnassigned = ref(false)
 
 // --- выделение заданий для сборки варианта
@@ -67,6 +68,12 @@ const examOptions = computed(() => [
     value: item.exam_number
   })))
 ])
+
+const draftOptions = [
+  { label: 'Все задания', value: 'all' },
+  { label: 'Черновики', value: 'draft' },
+  { label: 'Опубликованные', value: 'published' }
+]
 
 const subjectName = computed(
   () => subjects.value.find(item => item.code === subjectFilter.value)?.name ?? subjectFilter.value
@@ -160,6 +167,9 @@ async function loadTasks() {
     tasks.value = await knowledgeApi.listTasks({
       subject: subjectFilter.value,
       exam_number: examFilter.value === 'all' ? undefined : Number(examFilter.value),
+      is_draft: draftFilter.value === 'draft'
+        ? true
+        : draftFilter.value === 'published' ? false : undefined,
       search: search.value.trim() || undefined,
       unassigned: onlyUnassigned.value || undefined
     })
@@ -193,6 +203,7 @@ async function onFipiImported(res: FipiImportResponse) {
 }
 
 watch(examFilter, loadTasks)
+watch(draftFilter, loadTasks)
 watch(onlyUnassigned, loadTasks)
 watch(search, () => {
   if (searchTimer) {
@@ -451,6 +462,13 @@ function openGroupEdit(stimulusId: string) {
               :items="examOptions"
               aria-label="Номер задания"
               class="w-full sm:w-36"
+            />
+            <USelect
+              v-model="draftFilter"
+              :items="draftOptions"
+              icon="i-lucide-file-pen-line"
+              aria-label="Черновики"
+              class="w-full sm:w-44"
             />
             <UInput
               v-model="search"

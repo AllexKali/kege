@@ -127,6 +127,37 @@ async def test_list_search(client, admin_headers):
     assert [task["exam_number"] for task in listed.json()] == [1]
 
 
+async def test_list_filters_drafts(client, admin_headers):
+    """Фильтр is_draft отделяет черновики от опубликованных заданий."""
+    published = await _create_kb_task(
+        client, admin_headers, exam_number=1, key="42", text="<p>Опубликовано</p>"
+    )
+    draft = await _create_kb_task(
+        client, admin_headers, exam_number=2, key="77", text="<p>Черновик</p>"
+    )
+    assert published.json()["is_published"] is True
+    # Снимаем с публикации — так выглядит черновик ФИПИ, которого ещё нет в варианте.
+    draft_off = await client.patch(
+        f"/api/v1/knowledge/tasks/{draft.json()['task_id']}",
+        json={"is_published": False},
+        headers=admin_headers,
+    )
+    assert draft_off.status_code == 200, draft_off.text
+    assert draft_off.json()["is_published"] is False
+
+    drafts = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics&is_draft=true", headers=admin_headers
+    )
+    assert drafts.status_code == 200, drafts.text
+    assert [task["exam_number"] for task in drafts.json()] == [2]
+
+    ready = await client.get(
+        "/api/v1/knowledge/tasks?subject=informatics&is_draft=false", headers=admin_headers
+    )
+    assert ready.status_code == 200, ready.text
+    assert [task["exam_number"] for task in ready.json()] == [1]
+
+
 async def test_task_created_in_variant_lands_in_kb(client, admin_headers):
     variant_id = (await _create_variant(client, admin_headers)).json()["id"]
     added = await client.post(

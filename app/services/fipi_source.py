@@ -91,11 +91,16 @@ def fetch_tasks(
     subject: str,
     theme: str = "",
     qkind: str = "",
+    qid: str = "",
     limit: int = 20,
     delay: float = 0.2,
     timeout: float = 20.0,
 ) -> FipiFetchResult:
     """Скачивает до ``limit`` заданий из банка ФИПИ (синхронно).
+
+    ``qid`` — номер задания в банке (например, ``4F4A4E``): если он задан,
+    банк ищет ровно это задание. ``theme``/``qkind`` в этом случае обычно не
+    нужны — вызывающая сторона очищает их, чтобы фильтры не противоречили ID.
 
     Вызывать через ``asyncio.to_thread``: внутри сетевые запросы ``urllib`` и
     паузы между страницами. ``limit`` ограничен вызывающей стороной.
@@ -114,7 +119,12 @@ def fetch_tasks(
     pages = max(1, -(-limit // bank.pagesize))
     tasks = list(
         islice(
-            bank.tasks(max_pages=pages, theme=(theme or "").strip(), qkind=(qkind or "").strip()),
+            bank.tasks(
+                max_pages=pages,
+                theme=(theme or "").strip(),
+                qkind=(qkind or "").strip(),
+                qid=(qid or "").strip(),
+            ),
             limit,
         )
     )
