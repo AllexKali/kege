@@ -1,5 +1,6 @@
 import { extendedFields } from './answerWidgets'
 import type { AnswerSpec } from './answerWidgets'
+import { formatAnswerLines } from './answers'
 import { looksLikeHtml, richTextToText } from './richText'
 import type {
   ReviewAnnotation,
@@ -111,6 +112,23 @@ export function answerFields(
   const labels = extendedFields((spec ?? {}) as AnswerSpec).map(field => field.label)
   const keys = labels.length ? labels : Object.keys(source)
   return keys.map(label => ({ label, text: answerFieldText(source[label]) }))
+}
+
+/**
+ * Ответ для экрана проверки: у Части 1 это сохранённый краткий ответ, а не
+ * структурированные подполя Части 2. Без этого fallback карточка показывала
+ * только код/файл/вопрос и теряла сам ответ ученика.
+ */
+export function reviewAnswerFields(
+  part: number,
+  spec: AnswerSpec | Record<string, unknown> | null | undefined,
+  payload: Record<string, unknown> | null | undefined,
+  userAnswer: string | null | undefined
+): ReviewAnswerField[] {
+  if (part === 1) {
+    return [{ label: 'Краткий ответ', text: formatAnswerLines(userAnswer) }]
+  }
+  return answerFields(spec, payload)
 }
 
 export interface HighlightSpan {

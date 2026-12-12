@@ -329,6 +329,133 @@ async def test_review_queue_flags_for_code_and_attachments(
     assert not any(entry["attempt_id"] == attempt_id for entry in no_attachments["items"])
 
 
+async def test_unfinished_part1_question_is_visible_filterable_and_archived(
+    client, teacher_headers, student_headers, enrolled_assignment, tmp_path, monkeypatch
+):
+    """Вопрос виден до сдачи варианта; после комментария он уходит в архив."""
+    from app.core import config
+
+    monkeypatch.setattr(config.settings, "MEDIA_ROOT", str(tmp_path))
+
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _enable_submission(task_id)
+    async with AsyncSessionLocal() as session:
+        await session.execute(
+            update(Task)
+            .where(Task.id == uuid.UUID(task_id))
+            .values(solve_text="Авторское решение")
+        )
+        await session.commit()
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+    saved = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "42",
+                    "comment": "Вопрос до сдачи",
+                    "code": "print(42)",
+                    "code_language": "python",
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert saved.status_code == 200, saved.text
+    uploaded = await client.post(
+        f"/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments",
+        files={"file": ("draft.png", BytesIO(b"\x89PNG\r\n\x1a\nfake"), "image/png")},
+        headers=student_headers,
+    )
+    assert uploaded.status_code == 201, uploaded.text
+
+    # Попытка ещё не завершена, но вопрос, код и файл уже доступны учителю.
+    queue_resp = await client.get("/api/v1/reviews/queue", headers=teacher_headers)
+    assert queue_resp.status_code == 200, queue_resp.text
+    queue = queue_resp.json()
+    item = next(entry for entry in queue["items"] if entry["attempt_id"] == attempt_id)
+    assert item["submitted_at"] is None
+    assert item["has_comment"] is True
+    assert item["has_code"] is True
+    assert item["has_attachments"] is True
+    assert queue["total"] == len(queue["items"])
+
+    # Серверные фильтры по ученику и варианту находят тот же черновик.
+    filtered = await client.get(
+        "/api/v1/reviews/queue",
+        params={
+            "student_id": item["student_id"],
+            "test_template_id": template_id,
+            "review_state": "active",
+        },
+        headers=teacher_headers,
+    )
+    assert filtered.status_code == 200, filtered.text
+    assert any(entry["answer_id"] == item["answer_id"] for entry in filtered.json()["items"])
+    other_student = await client.get(
+        "/api/v1/reviews/queue",
+        params={"student_id": str(uuid.uuid4())},
+        headers=teacher_headers,
+    )
+    assert other_student.status_code == 200, other_student.text
+    assert not any(
+        entry["attempt_id"] == attempt_id for entry in other_student.json()["items"]
+    )
+    other_variant = await client.get(
+        "/api/v1/reviews/queue",
+        params={"test_template_id": template_id + 1000000},
+        headers=teacher_headers,
+    )
+    assert other_variant.status_code == 200, other_variant.text
+    assert not any(
+        entry["attempt_id"] == attempt_id for entry in other_variant.json()["items"]
+    )
+
+    # На экране проверки есть краткий ответ, ключ и авторское решение.
+    detail = await client.get(
+        f"/api/v1/reviews/{item['answer_id']}", headers=teacher_headers
+    )
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["answer"]["user_answer"] == "42"
+    assert detail.json()["task"]["key"] == "42"
+    assert detail.json()["task"]["solve_text"] == "Авторское решение"
+
+    completed = await client.post(
+        f"/api/v1/reviews/{item['answer_id']}/complete",
+        json={"comment": "Ответ на вопрос"},
+        headers=teacher_headers,
+    )
+    assert completed.status_code == 200, completed.text
+
+    # Активная очередь больше не содержит ни строку, ни «фантом» в счётчике;
+    # завершённый комментарий доступен на вкладке архива.
+    active = (
+        await client.get("/api/v1/reviews/queue", headers=teacher_headers)
+    ).json()
+    assert not any(entry["attempt_id"] == attempt_id for entry in active["items"])
+    assert active["total"] == len(active["items"])
+    archive_resp = await client.get(
+        "/api/v1/reviews/queue", params={"review_state": "done"}, headers=teacher_headers
+    )
+    assert archive_resp.status_code == 200, archive_resp.text
+    archive = archive_resp.json()
+    archived = next(entry for entry in archive["items"] if entry["attempt_id"] == attempt_id)
+    assert archived["review_status"] == "done"
+    assert archive["reviewed"] == archive["total"] == len(archive["items"])
+    all_items = (
+        await client.get(
+            "/api/v1/reviews/queue", params={"review_state": "all"}, headers=teacher_headers
+        )
+    ).json()
+    assert any(entry["answer_id"] == item["answer_id"] for entry in all_items["items"])
+    assert all_items["total"] == len(all_items["items"])
+
+
 async def test_part1_manual_policy_does_not_wait_and_review_cannot_change_score(
     client, teacher_headers, student_headers, enrolled_assignment
 ):

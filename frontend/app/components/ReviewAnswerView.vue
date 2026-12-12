@@ -1,8 +1,8 @@
 <script setup lang="ts">
 /**
- * Ответ ученика на экране проверки Части 2 (ТЗ, разделы 10.2–10.3).
+ * Ответ ученика на экране проверки (ТЗ, разделы 10.2–10.3).
  *
- * Рисует подполя развёрнутого ответа текстом. Преподаватель выделяет фрагмент
+ * Рисует краткий ответ или подполя развёрнутого ответа текстом. Преподаватель выделяет фрагмент
  * мышью — компонент отдаёт событие ``fragment`` с диапазоном в тексте подполя.
  * Фрагменты, по которым уже есть замечания, подсвечиваются.
  */
@@ -16,6 +16,8 @@ const props = withDefaults(defineProps<{
   fields: ReviewAnswerField[]
   annotations?: ReviewAnnotation[]
   disabled?: boolean
+  /** Часть 1: по выделению доступен только комментарий, без снятия баллов. */
+  commentOnly?: boolean
   comment?: string | null
   code?: string | null
   codeLanguage?: string | null
@@ -23,6 +25,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   annotations: () => [],
   disabled: false,
+  commentOnly: false,
   comment: null,
   code: null,
   codeLanguage: null,
@@ -306,7 +309,9 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
       v-else-if="!disabled"
       class="text-xs text-muted"
     >
-      Выделите фрагмент ответа, чтобы снять балл и оставить замечание.
+      {{ commentOnly
+        ? 'Выделите фрагмент ответа, чтобы оставить комментарий.'
+        : 'Выделите фрагмент ответа, чтобы снять балл и оставить замечание.' }}
     </p>
   </div>
 </template>

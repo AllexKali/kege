@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import type { TableColumn } from '@nuxt/ui'
-import type { GroupResponse, ReviewQueueItem, Subject } from '~/types/api'
+import type {
+  GroupResponse,
+  ReviewQueueItem,
+  Subject,
+  UserResponse,
+  VariantResponse
+} from '~/types/api'
 import { sortableHeader } from '~/utils/table'
 
 /**
@@ -8,14 +14,17 @@ import { sortableHeader } from '~/utils/table'
  *
  * Показывает развёрнутые ответы, ожидающие ручной проверки. Ответы Части 1
  * проверяются автоматически и появляются здесь только при наличии файлов, кода
- * или комментария — для необязательного комментария учителя. Фильтры: предмет,
- * группа и признак «только непроверенные».
+ * или комментария — для необязательного комментария учителя. Незавершённые
+ * попытки видны сразу после сохранения ответа. Завершённые проверки скрыты в
+ * архиве; доступны фильтры по предмету, группе, ученику и варианту.
  */
 definePageMeta({ title: 'К проверке', roles: ['teacher', 'admin'] })
 
 const reviewsApi = useReviewsApi()
 const groupsApi = useGroupsApi()
 const subjectsApi = useSubjectsApi()
+const usersApi = useUsersApi()
+const variantsApi = useVariantsApi()
 const errorMessage = ref('')
 const loading = ref(false)
 
@@ -26,10 +35,14 @@ const reviewed = ref(0)
 
 const groups = ref<GroupResponse[]>([])
 const subjects = ref<Subject[]>([])
+const students = ref<UserResponse[]>([])
+const variants = ref<VariantResponse[]>([])
 
 const subject = ref<string | undefined>(undefined)
 const groupId = ref<number | undefined>(undefined)
-const onlyPending = ref(true)
+const studentId = ref<string | undefined>(undefined)
+const variantId = ref<number | undefined>(undefined)
+const reviewState = ref<'active' | 'done' | 'all'>('active')
 const hasAttachments = ref<boolean | undefined>(undefined)
 const hasCode = ref<boolean | undefined>(undefined)
 const hasComment = ref<boolean | undefined>(undefined)
@@ -40,7 +53,7 @@ const columns: TableColumn<ReviewQueueItem>[] = [
   { id: 'variant', header: sortableHeader('Вариант'), enableSorting: true, accessorFn: row => row.variant_title ?? '' },
   { id: 'task', header: sortableHeader('Задание'), enableSorting: true, accessorFn: row => row.task_number },
   { id: 'subject', header: sortableHeader('Предмет'), enableSorting: true, accessorFn: row => row.subject ?? '' },
-  { id: 'submitted', header: sortableHeader('Сдано'), enableSorting: true, accessorFn: row => row.submitted_at ?? '' },
+  { id: 'submitted', header: sortableHeader('Сдача'), enableSorting: true, accessorFn: row => row.submitted_at ?? row.answered_at ?? '' },
   { id: 'status', header: sortableHeader('Статус'), enableSorting: true, accessorFn: row => row.review_status },
   { id: 'actions', header: '' }
 ]
@@ -56,6 +69,25 @@ const groupItems = computed(() => [
   { label: 'Все группы', value: undefined },
   ...groups.value.map(item => ({ label: item.name, value: item.id }))
 ])
+
+const studentItems = computed(() => [
+  { label: 'Все ученики', value: undefined },
+  ...students.value.map(item => ({ label: item.username, value: item.id }))
+])
+
+const variantItems = computed(() => [
+  { label: 'Все варианты', value: undefined },
+  ...variants.value.map(item => ({
+    label: `${item.title} · №${item.id}`,
+    value: item.id
+  }))
+])
+
+const reviewStateItems = [
+  { label: 'Активные', value: 'active' },
+  { label: 'Архив', value: 'done' },
+  { label: 'Все', value: 'all' }
+]
 
 const boolFilterItems = [
   { label: 'Все', value: undefined },
@@ -86,7 +118,11 @@ function statusMeta(
   part: number
 ): StatusMeta {
   if (status === 'done') {
-    return { label: 'Проверено', color: 'success', icon: 'i-lucide-check' }
+    return {
+      label: part === 1 ? 'Прокомментировано' : 'Проверено',
+      color: 'success',
+      icon: 'i-lucide-check'
+    }
   }
   if (status === 'draft') {
     return { label: 'Черновик', color: 'neutral', icon: 'i-lucide-pencil' }
@@ -113,7 +149,9 @@ async function load() {
     const response = await reviewsApi.queue({
       subject: subject.value,
       group_id: groupId.value,
-      only_pending: onlyPending.value,
+      student_id: studentId.value,
+      test_template_id: variantId.value,
+      review_state: reviewState.value,
       has_attachments: hasAttachments.value,
       has_code: hasCode.value,
       has_comment: hasComment.value
@@ -129,14 +167,33 @@ async function load() {
   }
 }
 
+/** Все ученики учителя: backend отдаёт не больше 200 за запрос. */
+async function loadAllStudents(): Promise<UserResponse[]> {
+  const pageSize = 200
+  const first = await usersApi.list({ role: 'student', limit: pageSize })
+  const items = [...first.items]
+  for (let offset = items.length; offset < first.total; offset += pageSize) {
+    const page = await usersApi.list({ role: 'student', limit: pageSize, offset })
+    if (!page.items.length) {
+      break
+    }
+    items.push(...page.items)
+  }
+  return items
+}
+
 async function loadFilters() {
   try {
-    const [groupList, subjectList] = await Promise.all([
+    const [groupList, subjectList, studentList, variantList] = await Promise.all([
       groupsApi.list(),
-      subjectsApi.list()
+      subjectsApi.list(),
+      loadAllStudents(),
+      variantsApi.list()
     ])
     groups.value = groupList
     subjects.value = subjectList
+    students.value = studentList
+    variants.value = variantList
   } catch {
     // Фильтры не критичны — очередь всё равно доступна.
   }
@@ -147,7 +204,10 @@ onMounted(() => {
   load()
 })
 
-watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load)
+watch(
+  [subject, groupId, studentId, variantId, reviewState, hasAttachments, hasCode, hasComment],
+  load
+)
 </script>
 
 <template>
@@ -158,8 +218,8 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           К проверке
         </h1>
         <p class="text-sm text-muted">
-          Ответы Части 2, ожидающие ручной проверки. Часть 1 проверяется
-          автоматически — здесь её можно только прокомментировать.
+          Часть 2 ждёт ручной проверки, а вопросы и файлы Части 1 видны сразу
+          после сохранения — ещё до сдачи варианта. Завершённое хранится в архиве.
         </p>
       </div>
       <UInput
@@ -176,7 +236,7 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           {{ total }}
         </p>
         <p class="text-sm text-muted">
-          Всего ответов
+          Показано ответов
         </p>
       </UCard>
       <UCard>
@@ -184,7 +244,7 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           {{ pending }}
         </p>
         <p class="text-sm text-muted">
-          Ожидают проверки
+          Ждут ручной проверки
         </p>
       </UCard>
       <UCard>
@@ -192,12 +252,31 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           {{ reviewed }}
         </p>
         <p class="text-sm text-muted">
-          Проверено
+          Завершено в списке
         </p>
       </UCard>
     </div>
 
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <USelect
+        v-model="reviewState"
+        :items="reviewStateItems"
+        icon="i-lucide-archive"
+        class="w-full"
+        aria-label="Активные или архив"
+      />
+      <USelect
+        v-model="studentId"
+        :items="studentItems"
+        icon="i-lucide-user-round"
+        class="w-full"
+      />
+      <USelect
+        v-model="variantId"
+        :items="variantItems"
+        icon="i-lucide-files"
+        class="w-full"
+      />
       <USelect
         v-model="subject"
         :items="subjectItems"
@@ -231,11 +310,6 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
         class="w-full"
         placeholder="Комментарий"
       />
-      <USwitch
-        v-model="onlyPending"
-        label="Только непроверенные"
-        class="self-center"
-      />
     </div>
 
     <UAlert
@@ -267,12 +341,14 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           class="size-10 text-muted mx-auto mb-3"
         />
         <p class="font-medium text-highlighted">
-          Проверять нечего
+          {{ reviewState === 'active' ? 'Активной работы нет' : 'Ответы не найдены' }}
         </p>
         <p class="text-sm text-muted mt-1">
-          {{ onlyPending
-            ? 'Все развёрнутые ответы проверены.'
-            : 'Пока нет ответов Части 2.' }}
+          {{ reviewState === 'active'
+            ? 'Новые вопросы и развёрнутые ответы появятся здесь сразу после сохранения.'
+            : (reviewState === 'done'
+              ? 'В архиве пока нет завершённых проверок и комментариев.'
+              : 'Измените или сбросьте фильтры.') }}
         </p>
       </div>
 
@@ -349,7 +425,23 @@ watch([subject, groupId, onlyPending, hasAttachments, hasCode, hasComment], load
           </template>
 
           <template #submitted-cell="{ row }">
-            <span class="text-sm text-toned">{{ formatDateTime(row.original.submitted_at) }}</span>
+            <div v-if="row.original.submitted_at">
+              <span class="text-sm text-toned">{{ formatDateTime(row.original.submitted_at) }}</span>
+            </div>
+            <div
+              v-else
+              class="space-y-1"
+            >
+              <UBadge
+                label="В работе"
+                color="info"
+                variant="subtle"
+                size="sm"
+              />
+              <p class="text-xs text-muted whitespace-nowrap">
+                сохранено {{ formatDateTime(row.original.answered_at) }}
+              </p>
+            </div>
           </template>
 
           <template #status-cell="{ row }">

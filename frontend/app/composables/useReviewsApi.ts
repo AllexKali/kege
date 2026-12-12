@@ -16,10 +16,12 @@ import type {
 export interface ReviewQueueParams {
   group_id?: number
   assignment_id?: number
+  test_template_id?: number
   student_id?: string
   task_number?: number
   subject?: string
   only_pending?: boolean
+  review_state?: 'active' | 'done' | 'all'
   has_attachments?: boolean
   has_code?: boolean
   has_comment?: boolean
@@ -32,10 +34,12 @@ export function useReviewsApi() {
     const query = new URLSearchParams()
     if (params.group_id != null) query.set('group_id', String(params.group_id))
     if (params.assignment_id != null) query.set('assignment_id', String(params.assignment_id))
+    if (params.test_template_id != null) query.set('test_template_id', String(params.test_template_id))
     if (params.student_id) query.set('student_id', params.student_id)
     if (params.task_number != null) query.set('task_number', String(params.task_number))
     if (params.subject) query.set('subject', params.subject)
     if (params.only_pending != null) query.set('only_pending', String(params.only_pending))
+    if (params.review_state) query.set('review_state', params.review_state)
     if (params.has_attachments != null) query.set('has_attachments', String(params.has_attachments))
     if (params.has_code != null) query.set('has_code', String(params.has_code))
     if (params.has_comment != null) query.set('has_comment', String(params.has_comment))

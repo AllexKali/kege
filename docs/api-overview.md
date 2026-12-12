@@ -304,8 +304,8 @@
 
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
-| GET | `/api/v1/reviews/queue` | teacher/admin | Очередь ответов, ожидающих проверки (фильтры: `only_pending`, `has_attachments`, `has_code`, `has_comment`, предмет/группа/ученик/задание) |
-| GET | `/api/v1/reviews/{answer_id}` | teacher/admin с доступом | Экран проверки ответа |
+| GET | `/api/v1/reviews/queue` | teacher/admin | Активная очередь и архив (`review_state=active/done/all`), включая незавершённые попытки; фильтры по предмету, группе, назначению, варианту, ученику, заданию и наличию файлов/кода/комментария |
+| GET | `/api/v1/reviews/{answer_id}` | teacher/admin с доступом | Экран проверки: условие, ответ ученика, правильный ответ, авторское решение, рубрика |
 | PUT | `/api/v1/reviews/{answer_id}` | teacher/admin с доступом | Сохранить черновик проверки |
 | POST | `/api/v1/reviews/{answer_id}/complete` | teacher/admin с доступом | Завершить проверку |
 | POST | `/api/v1/reviews/{answer_id}/reopen` | teacher/admin с доступом | Переоткрыть завершённую проверку |

@@ -2,8 +2,9 @@
 
 ТЗ, разделы 10 и 14:
 
-* ``GET  /api/v1/reviews/queue`` — очередь сдач с непроверенной Частью 2
-  (фильтры по группе, назначению, ученику, номеру задания, предмету);
+* ``GET  /api/v1/reviews/queue`` — активная очередь и архив проверок, включая
+  сохранённые ответы незавершённых попыток (фильтры по группе, назначению,
+  варианту, ученику, номеру задания, предмету);
 * ``GET  /api/v1/reviews/{answer_id}`` — состояние экрана проверки
   (условие, ответ ученика, рубрика, текущий черновик);
 * ``PUT  /api/v1/reviews/{answer_id}`` — сохранить черновик;
@@ -19,7 +20,7 @@ import uuid
 import html
 import re
 from datetime import datetime
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import delete, exists, func, or_
@@ -329,10 +330,18 @@ async def review_queue(
     current_user: User = Depends(require_role("teacher")),
     group_id: Optional[int] = Query(None, description="Фильтр по группе"),
     assignment_id: Optional[int] = Query(None, description="Фильтр по назначению"),
+    test_template_id: Optional[int] = Query(None, description="Фильтр по варианту"),
     student_id: Optional[uuid.UUID] = Query(None, description="Фильтр по ученику"),
     task_number: Optional[int] = Query(None, description="Фильтр по номеру задания"),
     subject: Optional[str] = Query(None, description="Фильтр по предмету"),
-    only_pending: bool = Query(True, description="Только непроверенные работы"),
+    only_pending: bool = Query(True, description="Только работы без завершённой проверки"),
+    review_state: Optional[Literal["active", "done", "all"]] = Query(
+        None,
+        description=(
+            "Состав очереди: active — без завершённой проверки, done — архив, "
+            "all — всё. Приоритетнее устаревшего only_pending"
+        ),
+    ),
     has_attachments: Optional[bool] = Query(
         None, description="Только сдачи с файлами (true) или без них (false)"
     ),
@@ -344,7 +353,7 @@ async def review_queue(
     ),
     limit: int = Query(500, ge=1, le=2000),
 ):
-    """Очередь сдач с непроверенной Частью 2 (ТЗ, раздел 10.1)."""
+    """Активная очередь или архив проверок, включая незавершённые попытки."""
     if not _is_staff(current_user):
         raise HTTPException(status_code=403, detail="Очередь проверки доступна преподавателю")
 
@@ -357,6 +366,7 @@ async def review_queue(
             User.username,
             Group.name,
             TestTemplateTask.order,
+            Review.status,
         )
         .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
         .join(Task, Task.id == StudentAnswer.task_id)
@@ -368,6 +378,7 @@ async def review_queue(
         .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
         .outerjoin(Group, Group.id == Assignment.group_id)
         .join(User, User.id == TestAttempt.student_id)
+        .outerjoin(Review, Review.student_answer_id == StudentAnswer.id)
         # Учитель может проверять ответ сразу после промежуточного сохранения,
         # не дожидаясь финальной сдачи попытки.
         # Часть 2 (ручная проверка) и ответы Части 1 с файлами, кодом или
@@ -401,6 +412,8 @@ async def review_queue(
         stmt = stmt.where(Assignment.group_id == group_id)
     if assignment_id is not None:
         stmt = stmt.where(TestAttempt.assignment_id == assignment_id)
+    if test_template_id is not None:
+        stmt = stmt.where(TestAttempt.test_template_id == test_template_id)
     if student_id is not None:
         stmt = stmt.where(TestAttempt.student_id == student_id)
     if task_number is not None:
@@ -429,17 +442,16 @@ async def review_queue(
             else StudentAnswer.comment.is_(None)
         )
 
+    # Архив фильтруем в SQL, а не после выборки: иначе счётчик total растёт,
+    # хотя завершённые строки скрыты, а limit может быть исчерпан архивом.
+    state = review_state or ("active" if only_pending else "all")
+    if state == "active":
+        stmt = stmt.where(or_(Review.id.is_(None), Review.status != _STATUS_DONE))
+    elif state == "done":
+        stmt = stmt.where(Review.status == _STATUS_DONE)
+
     rows = (await session.execute(stmt.limit(limit))).all()
     answer_ids = [answer.id for answer, *_ in rows]
-
-    review_map: dict[uuid.UUID, str] = {}
-    if answer_ids:
-        review_rows = await session.execute(
-            select(Review.student_answer_id, Review.status).where(
-                Review.student_answer_id.in_(answer_ids)
-            )
-        )
-        review_map = {aid: st for aid, st in review_rows.all()}
 
     attachment_counts: dict[uuid.UUID, int] = {}
     if answer_ids:
@@ -461,8 +473,8 @@ async def review_queue(
     items: list[ReviewQueueItem] = []
     pending = 0
     reviewed = 0
-    for answer, attempt, task, assignment, username, group_name, order in rows:
-        review_status = review_map.get(answer.id, "none")
+    for answer, attempt, task, assignment, username, group_name, order, db_review_status in rows:
+        review_status = db_review_status or "none"
         is_done = review_status == _STATUS_DONE
         if is_done:
             reviewed += 1
@@ -471,13 +483,14 @@ async def review_queue(
         # необязательной реакции учителя и не считается «на проверке».
         if task.part == 2 and not is_done:
             pending += 1
-        if only_pending and is_done:
-            continue
 
         finished_at = attempt.finished_at
+        # У незавершённой попытки время ожидания считаем от сохранения ответа:
+        # вопрос ученика доступен учителю ещё до сдачи всего варианта.
+        waiting_since = finished_at or answer.answered_at
         waiting_hours = (
-            max(0, int((datetime.utcnow() - finished_at).total_seconds() // 3600))
-            if finished_at is not None
+            max(0, int((datetime.utcnow() - waiting_since).total_seconds() // 3600))
+            if waiting_since is not None
             else 0
         )
         items.append(
@@ -585,6 +598,8 @@ async def get_review_screen(
             answer_type=task.answer_type,
             answer_spec=task.answer_spec,
             text=task.text,
+            key=task.key,
+            solve_text=task.solve_text,
             stimulus=_stimulus_view(task),
             files=task_files,
             max_score=_task_max_points(task),

@@ -161,7 +161,7 @@ class ReviewQueueResponse(BaseModel):
 
 
 class ReviewTaskInfo(BaseModel):
-    """Условие задания для экрана проверки (левая колонка)."""
+    """Условие, ключ и авторское решение для экрана проверки."""
 
     task_id: uuid.UUID
     order: int
@@ -171,6 +171,8 @@ class ReviewTaskInfo(BaseModel):
     answer_type: str = "extended"
     answer_spec: Optional[dict] = None
     text: str = ""
+    key: Optional[str] = None
+    solve_text: Optional[str] = None
     stimulus: Optional[dict] = None
     files: list[dict] = Field(default_factory=list)
     max_score: float = 0
@@ -214,7 +216,9 @@ class ReviewQueueFilters(BaseModel):
 
     group_id: Optional[int] = None
     assignment_id: Optional[int] = None
+    test_template_id: Optional[int] = None
     student_id: Optional[uuid.UUID] = None
     task_number: Optional[int] = None
     subject: Optional[str] = None
     only_pending: bool = True
+    review_state: Optional[Literal["active", "done", "all"]] = None

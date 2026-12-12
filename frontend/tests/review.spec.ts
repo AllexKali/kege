@@ -11,6 +11,7 @@ import {
   highlightSegments,
   initialCheckedElements,
   initialCriterionPoints,
+  reviewAnswerFields,
   scoreOptions,
   sumScores
 } from '../app/utils/review'
@@ -81,6 +82,29 @@ describe('answerFields', () => {
   it('без разметки использует ключи ответа', () => {
     const fields = answerFields(null, { A: '1' })
     expect(fields).toEqual([{ label: 'A', text: '1' }])
+  })
+})
+
+describe('reviewAnswerFields', () => {
+  it('показывает краткий ответ Части 1 даже без payload', () => {
+    expect(reviewAnswerFields(1, null, null, '42\\n43')).toEqual([
+      { label: 'Краткий ответ', text: '42\n43' }
+    ])
+  })
+
+  it('сохраняет пустой краткий ответ как видимое поле', () => {
+    expect(reviewAnswerFields(1, null, null, '')).toEqual([
+      { label: 'Краткий ответ', text: '' }
+    ])
+  })
+
+  it('для Части 2 использует структурированные подполя', () => {
+    expect(reviewAnswerFields(
+      2,
+      { fields: [{ label: 'Обоснование', type: 'text' }] },
+      { Обоснование: 'Потому что' },
+      'текст не используется'
+    )).toEqual([{ label: 'Обоснование', text: 'Потому что' }])
   })
 })
 

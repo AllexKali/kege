@@ -978,6 +978,9 @@ export interface ReviewTaskInfo {
   answer_type: string
   answer_spec?: Record<string, unknown> | null
   text: string
+  /** Правильный ответ и авторское решение доступны только teacher/admin. */
+  key?: string | null
+  solve_text?: string | null
   stimulus?: StimulusPreview | null
   files: AttemptFile[]
   max_score: number

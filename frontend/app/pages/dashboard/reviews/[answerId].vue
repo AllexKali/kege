@@ -8,13 +8,14 @@ import type {
   ReviewResult
 } from '~/types/api'
 import {
-  answerFields,
   availableReasons,
   criterionScoresPayload,
   initialCheckedElements,
   initialCriterionPoints,
+  reviewAnswerFields,
   sumScores
 } from '~/utils/review'
+import { formatAnswerLines } from '~/utils/answers'
 import { fileDownloadUrl, isImageFile } from '~/utils/files'
 
 /**
@@ -60,9 +61,11 @@ const pendingForm = reactive<{
 })
 
 const criteria = computed(() => detail.value?.rubric.criteria ?? [])
-const fields = computed(() => answerFields(
+const fields = computed(() => reviewAnswerFields(
+  detail.value?.task.part ?? 2,
   detail.value?.task.answer_spec ?? null,
-  detail.value?.answer.payload ?? null
+  detail.value?.answer.payload ?? null,
+  detail.value?.answer.user_answer
 ))
 const reasons = computed(() => availableReasons(detail.value?.rubric.typical_reasons))
 const isDone = computed(() => detail.value?.review?.status === 'done')
@@ -463,8 +466,31 @@ async function reopen() {
             :code="detail.answer.code"
             :code-language="detail.answer.code_language"
             :attachments="detail.answer.attachments ?? []"
+            :comment-only="isPart1"
             @fragment="onFragment"
           />
+        </UCard>
+
+        <UCard v-if="detail.task.key || detail.task.solve_text">
+          <template #header>
+            <span class="font-medium text-highlighted">Правильный ответ и авторское решение</span>
+          </template>
+          <div class="space-y-4 text-sm text-toned">
+            <div v-if="detail.task.key">
+              <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+                Правильный ответ
+              </p>
+              <div class="rounded-lg border border-success/30 bg-success/5 px-3 py-2">
+                <span class="font-mono whitespace-pre-line text-success">{{ formatAnswerLines(detail.task.key) }}</span>
+              </div>
+            </div>
+            <div v-if="detail.task.solve_text">
+              <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+                Авторское решение
+              </p>
+              <TaskHtml :html="detail.task.solve_text" />
+            </div>
+          </div>
         </UCard>
 
         <UCard v-if="detail.rubric.reference_answer || detail.rubric.guidance">
