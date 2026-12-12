@@ -23,7 +23,7 @@ from datetime import datetime
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import delete, exists, func, or_
+from sqlalchemy import delete, exists, func, or_, text
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -68,6 +68,18 @@ router = APIRouter(prefix="/api/v1/reviews", tags=["Reviews"])
 
 _STATUS_DRAFT = "draft"
 _STATUS_DONE = "done"
+
+# JSONB-путь находит хотя бы одно непустое скалярное значение в
+# структурированном ответе; строки из одних пробелов считаются пустыми.
+_PAYLOAD_CONTENT_PATH = (
+    'strict $.** ? (@.type() != "object" && @.type() != "array" '
+    '&& @ != null && (@.type() != "string" || @ like_regex "\\\\S"))'
+)
+
+
+def _has_text(column):
+    """SQL-условие «в колонке есть непустой текст»."""
+    return func.nullif(func.btrim(column), "").isnot(None)
 
 
 # --- доступ и загрузка -------------------------------------------------------
@@ -357,6 +369,27 @@ async def review_queue(
     if not _is_staff(current_user):
         raise HTTPException(status_code=403, detail="Очередь проверки доступна преподавателю")
 
+    attachment_exists = exists(
+        select(AnswerAttachment.id).where(
+            AnswerAttachment.answer_id == StudentAnswer.id
+        )
+    )
+    code_present = _has_text(StudentAnswer.code)
+    comment_present = _has_text(StudentAnswer.comment)
+    # Пустой черновик проверять нечего: нужен текст, структура, файл, код
+    # или комментарий. Фильтр в SQL не даёт пустым строкам раздувать
+    # счётчики и исчерпывать limit.
+    answer_has_content = or_(
+        _has_text(StudentAnswer.user_answer),
+        func.jsonb_path_exists(
+            StudentAnswer.payload,
+            text(f"'{_PAYLOAD_CONTENT_PATH}'::jsonpath"),
+        ),
+        code_present,
+        comment_present,
+        attachment_exists,
+    )
+
     stmt = (
         select(
             StudentAnswer,
@@ -387,14 +420,11 @@ async def review_queue(
             or_(
                 Task.part == 2,
                 StudentAnswer.status == STATUS_AWAITING_REVIEW,
-                exists(
-                    select(AnswerAttachment.id).where(
-                        AnswerAttachment.answer_id == StudentAnswer.id
-                    )
-                ),
-                StudentAnswer.code.isnot(None),
-                StudentAnswer.comment.isnot(None),
-            )
+                attachment_exists,
+                code_present,
+                comment_present,
+            ),
+            answer_has_content,
         )
         .order_by(TestAttempt.finished_at.asc(), TestTemplateTask.order.asc())
     )
@@ -421,26 +451,13 @@ async def review_queue(
     if subject is not None:
         stmt = stmt.where(Task.subject == subject)
     if has_attachments is not None:
-        attachment_exists = exists(
-            select(AnswerAttachment.id).where(
-                AnswerAttachment.answer_id == StudentAnswer.id
-            )
-        )
         stmt = stmt.where(
             attachment_exists if has_attachments else ~attachment_exists
         )
     if has_code is not None:
-        stmt = stmt.where(
-            StudentAnswer.code.isnot(None)
-            if has_code
-            else StudentAnswer.code.is_(None)
-        )
+        stmt = stmt.where(code_present if has_code else ~code_present)
     if has_comment is not None:
-        stmt = stmt.where(
-            StudentAnswer.comment.isnot(None)
-            if has_comment
-            else StudentAnswer.comment.is_(None)
-        )
+        stmt = stmt.where(comment_present if has_comment else ~comment_present)
 
     # Архив фильтруем в SQL, а не после выборки: иначе счётчик total растёт,
     # хотя завершённые строки скрыты, а limit может быть исчерпан архивом.

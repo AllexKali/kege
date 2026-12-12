@@ -456,6 +456,62 @@ async def test_unfinished_part1_question_is_visible_filterable_and_archived(
     assert all_items["total"] == len(all_items["items"])
 
 
+async def test_empty_part2_draft_is_not_shown_in_queue(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """Пустой черновик нечего проверять: он не попадает в очередь и счётчики."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    task_id = str(await _first_task_id(template_id))
+    await _make_part2(task_id)
+
+    started = await _start(client, student_headers, assignment_id)
+    attempt_id = started["attempt_id"]
+
+    # Ученик открыл задание, но оставил только пробелы и пустую структуру.
+    saved = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "   ",
+                    "payload": {"Обоснование": "  ", "Факты": []},
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+    queue = (await client.get("/api/v1/reviews/queue", headers=teacher_headers)).json()
+    assert not any(entry["attempt_id"] == attempt_id for entry in queue["items"])
+    assert queue["total"] == 0
+    assert queue["pending"] == 0
+
+    # Появился содержательный ответ — задание снова видно учителю.
+    saved = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {
+                    "task_id": task_id,
+                    "user_answer": "Обоснование",
+                    "payload": {"Обоснование": "Потому что", "Факты": []},
+                }
+            ]
+        },
+        headers=student_headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+    queue = (await client.get("/api/v1/reviews/queue", headers=teacher_headers)).json()
+    item = next(entry for entry in queue["items"] if entry["attempt_id"] == attempt_id)
+    assert item["review_status"] == "none"
+    assert queue["total"] == len(queue["items"]) == 1
+    assert queue["pending"] == 1
+
+
 async def test_part1_manual_policy_does_not_wait_and_review_cannot_change_score(
     client, teacher_headers, student_headers, enrolled_assignment
 ):
