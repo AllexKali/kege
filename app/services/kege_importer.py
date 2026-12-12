@@ -5,9 +5,10 @@ import httpx
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import Stimulus, Task, TaskFile, TestTemplate, TestTemplateTask
+from app.models.models import MediaAsset, Stimulus, Task, TaskFile, TestTemplate, TestTemplateTask
 from app.core.grading import task_max_points
 from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
+from app.services.media_service import MediaValidationError, store_media
 from app.subjects import get_profile
 
 logger = logging.getLogger(__name__)
@@ -313,25 +314,52 @@ async def import_kim_to_db(
             stimulus_groups.setdefault(ext_task_id, []).append(task)
 
         # Сохраняем прикрепленные файлы к задаче
+        # download and store attached files to S3/media
         files_data = task_data.get("files", [])
         for file_info in files_data:
-            rel_url = file_info.get("url")
-            file_name = file_info.get("name", "file")
-            
-            if rel_url:
-                # Проверяем, зафиксирован ли файл в БД
-                file_stmt = select(TaskFile).where(
-                    TaskFile.task_id == task.id,
-                    TaskFile.relative_url == rel_url
+            rel_url = (file_info.get("url") or "").strip()
+            file_name = (file_info.get("name") or "file").strip() or "file"
+            if not rel_url:
+                continue
+            existing = (
+                await session.execute(
+                    select(TaskFile).where(TaskFile.task_id == task.id, TaskFile.name == file_name)
                 )
-                file_res = await session.execute(file_stmt)
-                if not file_res.scalars().first():
-                    new_file = TaskFile(
+            ).scalar_one_or_none()
+            if existing is not None and existing.media_asset_id is not None:
+                continue
+            try:
+                file_url = rel_url
+                if file_url.startswith("/"):
+                    file_url = "https://kompege.ru" + file_url
+                async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+                    resp = await client.get(file_url)
+                    resp.raise_for_status()
+                    content = resp.content
+                    content_type = (resp.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()
+                asset = await store_media(
+                    filename=file_name,
+                    content_type=content_type,
+                    data=content,
+                    subject=task.subject,
+                )
+                session.add(asset)
+                await session.flush()
+                if existing is not None:
+                    existing.relative_url = f"/api/v1/media/{asset.id}"
+                    existing.media_asset_id = asset.id
+                    existing.name = file_name
+                else:
+                    session.add(TaskFile(
                         task_id=task.id,
                         name=file_name,
-                        relative_url=rel_url,
-                    )
-                    session.add(new_file)
+                        relative_url=f"/api/v1/media/{asset.id}",
+                        media_asset_id=asset.id,
+                    ))
+            except Exception as e:
+                logger.warning(f"Failed to download/store file for task {task.id}: {e!r}")
+                if existing is None:
+                    session.add(TaskFile(task_id=task.id, name=file_name, relative_url=rel_url))
 
         # Связываем задачу с создаваемым шаблоном теста
         template_task = TestTemplateTask(

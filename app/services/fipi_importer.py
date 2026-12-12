@@ -18,19 +18,24 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import uuid
 import urllib.parse
 from dataclasses import dataclass
 from typing import Any, Iterable, Optional
 
+import httpx
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import Stimulus, Task, TestTemplate, TestTemplateTask
+from app.models.models import Stimulus, Task, TaskFile, TestTemplate, TestTemplateTask
 from app.schemas.answer_spec import KEY_REQUIRED_TYPES
+from app.services.media_service import store_media
 from app.services.numbering import next_stimulus_kb_number, next_task_kb_number
 from app.subjects import get_profile
+
+logger = logging.getLogger(__name__)
 
 FIPI_SOURCE = "fipi"
 FIPI_ROOT = "https://ege.fipi.ru/"
@@ -392,6 +397,40 @@ async def _import_tasks(
             imported += 1
         else:
             reused += 1
+
+        # Attach files if present in parsed item
+        for f in (item.get("files") or item.get("attachments") or []):
+            f_url = (f.get("url") or "").strip()
+            f_name = (f.get("name") or "file").strip() or "file"
+            if not f_url:
+                continue
+            try:
+                existing_tf = (
+                    await session.execute(
+                        select(TaskFile).where(TaskFile.task_id == task.id, TaskFile.name == f_name)
+                    )
+                ).scalar_one_or_none()
+                if existing_tf is not None and existing_tf.media_asset_id is not None:
+                    continue
+                url = f_url
+                if url.startswith("/"):
+                    url = urllib.parse.urljoin(FIPI_BANK, url)
+                async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+                    r = await client.get(url)
+                    r.raise_for_status()
+                    data = r.content
+                    ctype = (r.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()
+                asset = await store_media(filename=f_name, content_type=ctype, data=data, subject=subject)
+                session.add(asset)
+                await session.flush()
+                if existing_tf is not None:
+                    existing_tf.relative_url = f"/api/v1/media/{asset.id}"
+                    existing_tf.media_asset_id = asset.id
+                    existing_tf.name = f_name
+                else:
+                    session.add(TaskFile(task_id=task.id, name=f_name, relative_url=f"/api/v1/media/{asset.id}", media_asset_id=asset.id))
+            except Exception as e:
+                logger.warning(f"Failed to attach FIPI file to task {task.id}: {e!r}")
 
         result_tasks.append(task)
 
