@@ -2,6 +2,8 @@ import type {
   FipiImportRequest,
   FipiImportResponse,
   FipiOptionsResponse,
+  KompegeTaskImportRequest,
+  KompegeTaskImportResponse,
   KnowledgeBulkAddResponse,
   KnowledgeTask,
   KnowledgeTaskCreate,
@@ -74,8 +76,12 @@ export function useKnowledgeApi() {
       request<FipiImportResponse>('/api/v1/knowledge/fipi/import', {
         method: 'POST',
         body,
-        // Скачивание из сети не идемпотентно на уровне транспорта: без повтора.
+        retryPolicy: false
+      }),
+
+    importKompegeTask: (body: KompegeTaskImportRequest) =>
+      request<KompegeTaskImportResponse>('/api/v1/knowledge/kompege-task/import', {
+        method: 'POST',
+        body,
         retryPolicy: false
       })
-  }
-}

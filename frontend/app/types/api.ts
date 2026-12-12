@@ -553,6 +553,19 @@ export interface FipiImportResponse {
   total_in_bank: number | null
 }
 
+export interface KompegeTaskImportRequest {
+  task_id: number
+  subject: string
+  add_to_variant_id?: number | null
+}
+
+export interface KompegeTaskImportResponse {
+  task_id: string
+  external_task_id: number | null
+  subject: string
+  text_preview: string
+}
+
 export interface TaskUpdate {
   key?: string
   text?: string

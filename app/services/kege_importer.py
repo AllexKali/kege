@@ -440,3 +440,112 @@ async def import_kim_to_db(
     await session.refresh(new_template)
     
     return new_template
+
+
+KOMPEGE_TASK_API_URL = "https://kompege.ru/api/v1/task/{task_id}"
+
+
+async def fetch_kompege_task(task_id: int) -> Dict[str, Any]:
+    url = KOMPEGE_TASK_API_URL.format(task_id=task_id)
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            return resp.json()
+        except httpx.HTTPStatusError as e:
+            raise KEGEImportError(f"Задача {task_id} не найдена или ошибка API (код {e.response.status_code}).")
+        except httpx.RequestError as e:
+            raise KEGEImportError(f"Ошибка сети при запросе задачи {task_id}: {e!r}")
+
+
+async def import_kompege_task_by_id(
+    task_id: int,
+    session: AsyncSession,
+    subject: str = "informatics",
+    author_id: Optional[uuid.UUID] = None,
+) -> Task:
+    """Import a single task from kompege.ru by taskId (e.g. 31498)."""
+    data = await fetch_kompege_task(task_id)
+    ext_task_id = data.get("taskId") or task_id
+    task_number = data.get("number") or 0
+    stmt = select(Task).where(Task.external_task_id == ext_task_id)
+    if subject:
+        stmt = stmt.where(Task.subject == subject)
+    result = await session.execute(stmt)
+    task = result.scalars().first()
+    if task is None:
+        next_kb = await next_task_kb_number(session, subject)
+        task = Task(
+            external_task_id=ext_task_id,
+            number=task_number,
+            exam_number=task_number if task_number > 0 else None,
+            kb_number=next_kb,
+            text=data.get("text", ""),
+            key=str(data.get("key") or ""),
+            comment=data.get("comment"),
+            solve_text=data.get("solve_text"),
+            subject=subject,
+            part=1,
+            max_score=1.0,
+            answer_type="text",
+            is_published=False,
+            author_id=author_id,
+        )
+        session.add(task)
+        await session.flush()
+    else:
+        task.text = data.get("text", task.text)
+        task.key = str(data.get("key") or task.key)
+        if data.get("comment"):
+            task.comment = data.get("comment")
+        if data.get("solve_text"):
+            task.solve_text = data.get("solve_text")
+    # handle files
+    files_data = data.get("files") or []
+    for file_info in files_data:
+        rel_url = (file_info.get("url") or "").strip()
+        file_name = (file_info.get("name") or "file").strip() or "file"
+        if not rel_url:
+            continue
+        existing = (
+            await session.execute(
+                select(TaskFile).where(TaskFile.task_id == task.id, TaskFile.name == file_name)
+            )
+        ).scalar_one_or_none()
+        if existing is not None and existing.media_asset_id is not None:
+            continue
+        try:
+            file_url = rel_url
+            if file_url.startswith("/"):
+                file_url = "https://kompege.ru" + file_url
+            async with httpx.AsyncClient(timeout=30.0, follow_redirects=True) as client:
+                resp = await client.get(file_url)
+                resp.raise_for_status()
+                content = resp.content
+                content_type = (resp.headers.get("content-type") or "application/octet-stream").split(";")[0].strip()
+            asset = await store_media(
+                filename=file_name,
+                content_type=content_type,
+                data=content,
+                subject=task.subject,
+            )
+            session.add(asset)
+            await session.flush()
+            if existing is not None:
+                existing.relative_url = f"/api/v1/media/{asset.id}"
+                existing.media_asset_id = asset.id
+                existing.name = file_name
+            else:
+                session.add(TaskFile(
+                    task_id=task.id,
+                    name=file_name,
+                    relative_url=f"/api/v1/media/{asset.id}",
+                    media_asset_id=asset.id,
+                ))
+        except Exception as e:
+            logger.warning(f"Failed to download/store file for task {task.id}: {e!r}")
+            if existing is None:
+                session.add(TaskFile(task_id=task.id, name=file_name, relative_url=rel_url))
+    await session.commit()
+    await session.refresh(task)
+    return task

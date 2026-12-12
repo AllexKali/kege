@@ -64,6 +64,7 @@ from app.services.fipi_source import (
     qkind_options as fipi_qkind_options,
     supported_subjects as fipi_supported_subjects,
 )
+from app.services.kege_importer import import_kompege_task_by_id, KEGEImportError
 from app.services.media_service import delete_media_file
 from app.services.numbering import next_task_kb_number
 from app.services.submission_config import (
@@ -217,6 +218,19 @@ class FipiBankImportResponse(BaseModel):
     drafts: int
     fetched: int
     total_in_bank: Optional[int] = None
+
+
+class KompegeTaskImportRequest(BaseModel):
+    task_id: int = Field(..., ge=1, description="Номер задачи на kompege.ru (например, 31498)")
+    subject: str = Field("informatics", description="Код предмета")
+    add_to_variant_id: Optional[int] = Field(None, description="ID варианта (в базе знаний), в который добавить задачу")
+
+
+class KompegeTaskImportResponse(BaseModel):
+    task_id: uuid.UUID
+    external_task_id: Optional[int]
+    subject: str
+    text_preview: str = ""
 
 
 # ----------------------------------------------------------- вспомогательное
@@ -380,9 +394,18 @@ async def list_knowledge_tasks(
         term_text = search.strip()
         term = f"%{term_text}%"
         matches = [Task.text.ilike(term), Task.key.ilike(term), Task.comment.ilike(term)]
-        # Число в поиске ищет и по порядковому номеру задания в базе знаний.
         if term_text.isdigit():
-            matches.append(Task.kb_number == int(term_text))
+            num = int(term_text)
+            matches.append(Task.kb_number == num)
+            matches.append(Task.exam_number == num)
+            matches.append(Task.number == num)
+            matches.append(Task.external_task_id == num)
+        try:
+            import uuid as _uuid
+            uid = _uuid.UUID(term_text)
+            matches.append(Task.id == uid)
+        except Exception:
+            pass
         conditions.append(or_(*matches))
 
     stmt = select(Task)

@@ -53,9 +53,37 @@ const loadingVariants = ref(false)
 const addingTasks = ref(false)
 
 // --- импорт из банка ФИПИ
+// --- Import from FIPI bank
 const fipiImportOpen = ref(false)
 
-// --- редактирование группы (stimulus) — на отдельной странице
+// --- Import task by number from Kompege
+const kompegeImportOpen = ref(false)
+const kompegeTaskId = ref<number | null>(null)
+const kompegeImportSubject = ref('')
+const kompegeImporting = ref(false)
+
+async function importKompegeTask() {
+  if (!kompegeTaskId.value || kompegeTaskId.value < 1) {
+    toast.add({ title: 'Укажите номер задачи', color: 'warning' })
+    return
+  }
+  kompegeImporting.value = true
+  try {
+    const res = await knowledgeApi.importKompegeTask({
+      task_id: kompegeTaskId.value,
+      subject: kompegeImportSubject.value || subjectFilter.value || 'informatics'
+    })
+    toast.add({ title: 'Задача импортирована', description: `ID: ${res.task_id}`, color: 'success' })
+    kompegeImportOpen.value = false
+    kompegeTaskId.value = null
+    await loadTasks()
+  } catch (e: unknown) {
+    const msg = (e as { data?: { detail?: string } })?.data?.detail || (e as Error)?.message || 'Ошибка импорта'
+    toast.add({ title: msg, color: 'error' })
+  } finally {
+    kompegeImporting.value = false
+  }
+}
 
 const subjectOptions = computed(() =>
   subjects.value.map(subject => ({ label: subject.name, value: subject.code }))
@@ -413,6 +441,13 @@ function openGroupEdit(stimulusId: string) {
           @click="fipiImportOpen = true"
         />
         <UButton
+          label="Импорт из Kompege"
+          icon="i-lucide-download"
+          color="neutral"
+          variant="outline"
+          @click="kompegeImportOpen = true"
+        />
+        <UButton
           label="Без шаблона предмета"
           icon="i-lucide-file-plus-2"
           color="neutral"
@@ -524,6 +559,13 @@ function openGroupEdit(stimulusId: string) {
             color="neutral"
             variant="outline"
             @click="fipiImportOpen = true"
+          />
+          <UButton
+            label="Импорт из Kompege"
+            icon="i-lucide-download"
+            color="neutral"
+            variant="outline"
+            @click="kompegeImportOpen = true"
           />
           <UButton
             label="Без шаблона предмета"
@@ -886,11 +928,31 @@ function openGroupEdit(stimulusId: string) {
       </template>
     </UModal>
 
-    <!-- Импорт заданий из банка ФИПИ в базу знаний -->
+    <!-- Import task by number from Kompege -->
+    <UModal v-model:open="kompegeImportOpen" title="Импорт задачи из Kompege">
+      <template #body>
+        <div class="space-y-4">
+          <UFormField label="Номер задачи (например, 31498)" name="kompege_id">
+            <UInput v-model.number="kompegeTaskId" type="number" min="1" placeholder="31498" class="w-full" />
+          </UFormField>
+          <UFormField label="Предмет" name="kompege_subject">
+            <USelect v-model="kompegeImportSubject" :items="subjectOptions" placeholder="Предмет" class="w-full" />
+          </UFormField>
+          <p class="text-xs text-muted">Если предмет не выбран, используется текущий фильтр предмета.</p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex w-full items-center justify-end gap-2">
+          <UButton label="Отмена" color="neutral" variant="ghost" @click="kompegeImportOpen = false" />
+          <UButton label="Импортировать" color="primary" :loading="kompegeImporting" :disabled="!kompegeTaskId" @click="importKompegeTask" />
+        </div>
+      </template>
+    </UModal>
+
+    <!-- Import from FIPI -->
     <KnowledgeFipiImportModal
       v-model:open="fipiImportOpen"
       :default-subject="subjectFilter"
       @imported="onFipiImported"
     />
-  </div>
 </template>
