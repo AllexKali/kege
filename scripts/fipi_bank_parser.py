@@ -139,12 +139,7 @@ def _abs(base: str, path: str) -> str:
 
 
 def extract_images(fragment: str, files_location: str = "") -> list[dict[str, Any]]:
-    """Достаёт картинки из document.write(ShowPicture...).
-
-    ``ShowPictureQ*`` рисует от корня сайта (``qfiles_location='../../'``),
-    ``ShowPicture*`` — от ``files_location`` (каталог стимула, иначе ``/bank/``).
-    У части функций два аргумента: ссылка на полный рисунок и превью.
-    """
+    """Extract images from ShowPicture(...) and <img> tags."""
     stimulus_base = urllib.parse.urljoin(BASE, files_location) if files_location else BASE
     images: list[dict[str, Any]] = []
     for m in re.finditer(
@@ -155,7 +150,7 @@ def extract_images(fragment: str, files_location: str = "") -> list[dict[str, An
             base, src, thumb = ROOT, first, None
         elif func in ("ShowPicture", "ShowPictureBL", "ShowPictureBL2"):
             base, src, thumb = stimulus_base, first, None
-        else:  # ShowPicture2*, ShowPicture3* — первый аргумент полный, второй превью
+        else:
             base, src, thumb = stimulus_base, first, second
         if not re.search(r"\.(jpe?g|png|gif|svg|bmp|webp)$", src, re.I):
             continue
@@ -167,6 +162,33 @@ def extract_images(fragment: str, files_location: str = "") -> list[dict[str, An
         images.append({"url": _abs(stimulus_base, src), "thumb": None})
     return images
 
+
+def extract_files(fragment: str, files_location: str = "") -> list[dict[str, Any]]:
+    """Extract downloadable files (window.open links, file links)."""
+    stimulus_base = urllib.parse.urljoin(BASE, files_location) if files_location else BASE
+    files: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    def add_url(url: str):
+        if not url or url.startswith("javascript:") or url.startswith("#") or url.startswith("data:"):
+            return
+        if url.startswith("http://") or url.startswith("https://"):
+            abs_url = url
+        elif url.startswith("/"):
+            abs_url = urllib.parse.urljoin(ROOT, url)
+        else:
+            abs_url = _abs(stimulus_base, url)
+        if abs_url in seen:
+            return
+        seen.add(abs_url)
+        fname = abs_url.rsplit("/", 1)[-1].split("?", 1)[0] or "file"
+        files.append({"url": abs_url, "name": fname})
+
+    for m in re.finditer(r"window\.open\(\s*['\"]([^'\"]+)['\"]", fragment):
+        add_url(m.group(1))
+    for m in re.finditer(r"(?i)href=['\"]([^'\"]+\.(?:zip|rar|7z|doc|docx|xls|xlsx|pdf|txt|csv|odt|ods|ppt|pptx))['\"]", fragment):
+        add_url(m.group(1))
+    return files
 
 def extract_items(fragment: str) -> list[dict[str, str]]:
     """Позиции с метками: А)…/1)… из условия (соответствие, последовательность).
@@ -328,6 +350,7 @@ def parse_block(block: str, proj: str, stimulus: dict[str, Any] | None) -> dict[
         "gaps": gaps,
         "answer_fields": extract_answer_fields(variants_html),
         "images": extract_images(statement_html + variants_html, fl),
+        "files": extract_files(statement_html + variants_html, fl),
         "stimulus": ({"text": stimulus["text"], "html": stimulus["html"],
                       "files_location": stimulus["files_location"], "hint": stimulus["hint"]}
                      if stimulus else None),
