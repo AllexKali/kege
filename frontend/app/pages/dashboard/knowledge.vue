@@ -957,4 +957,5 @@ function openGroupEdit(stimulusId: string) {
       :default-subject="subjectFilter"
       @imported="onFipiImported"
     />
+  </div>
 </template>
