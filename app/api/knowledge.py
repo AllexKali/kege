@@ -958,3 +958,52 @@ async def import_fipi_to_knowledge(
         fetched=len(fetched.tasks),
         total_in_bank=fetched.total_in_bank,
     )
+
+
+@router.post("/kompege-task/import", response_model=KompegeTaskImportResponse)
+async def import_kompege_task_endpoint(
+    payload: KompegeTaskImportRequest,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Import a single task from kompege.ru by its task number (e.g. 31498)."""
+    try:
+        task = await import_kompege_task_by_id(
+            task_id=payload.task_id,
+            session=session,
+            subject=payload.subject,
+            author_id=current_user.id,
+        )
+    except KEGEImportError as e:
+        raise HTTPException(status_code=502, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Ошибка импорта: {e!r}")
+
+    if payload.add_to_variant_id is not None:
+        from app.api.constructor import _load_variant, _next_order, _require_manage
+        from app.models import TestTemplateTask
+        template = await _load_variant(session, payload.add_to_variant_id)
+        await _require_manage(session, current_user, template)
+        exists = (await session.execute(
+            select(TestTemplateTask).where(
+                TestTemplateTask.test_template_id == template.id,
+                TestTemplateTask.task_id == task.id,
+            )
+        )).scalar_one_or_none()
+        if exists is None:
+            order = await _next_order(session, template.id)
+            session.add(TestTemplateTask(
+                test_template_id=template.id,
+                task_id=task.id,
+                order=order,
+                subject=template.subject,
+            ))
+            await session.commit()
+
+    preview = (task.text or "")[:200]
+    return KompegeTaskImportResponse(
+        task_id=task.id,
+        external_task_id=task.external_task_id,
+        subject=task.subject,
+        text_preview=preview,
+    )
