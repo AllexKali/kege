@@ -85,3 +85,5 @@ export function useKnowledgeApi() {
         body,
         retryPolicy: false
       })
+  }
+}

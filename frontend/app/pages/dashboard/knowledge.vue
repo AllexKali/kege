@@ -938,7 +938,9 @@ function openGroupEdit(stimulusId: string) {
           <UFormField label="Предмет" name="kompege_subject">
             <USelect v-model="kompegeImportSubject" :items="subjectOptions" placeholder="Предмет" class="w-full" />
           </UFormField>
-          <p class="text-xs text-muted">Если предмет не выбран, используется текущий фильтр предмета.</p>
+          <p class="text-xs text-muted">
+            Если предмет не выбран, используется текущий фильтр предмета.
+          </p>
         </div>
       </template>
       <template #footer>
