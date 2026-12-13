@@ -144,16 +144,45 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
     <div class="flex flex-wrap items-center gap-2 text-xs">
       <span class="font-medium text-highlighted">{{ filename }}</span>
       <div class="ml-auto flex items-center gap-1">
-        <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-zoom-out" :disabled="zoom <= 0.5" @click="zoomOut" />
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-zoom-out"
+          :disabled="zoom <= 0.5"
+          @click="zoomOut"
+        />
         <span class="w-12 text-center text-muted">{{ Math.round(zoom * 100) }}%</span>
-        <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-zoom-in" :disabled="zoom >= 4" @click="zoomIn" />
-        <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-rotate-cw" @click="rotate" />
-        <UButton size="xs" color="neutral" variant="ghost" icon="i-lucide-refresh-cw" @click="resetView" />
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-zoom-in"
+          :disabled="zoom >= 4"
+          @click="zoomIn"
+        />
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-rotate-cw"
+          @click="rotate"
+        />
+        <UButton
+          size="xs"
+          color="neutral"
+          variant="ghost"
+          icon="i-lucide-refresh-cw"
+          @click="resetView"
+        />
       </div>
     </div>
 
     <div class="overflow-auto rounded-lg border border-default bg-elevated/20 p-2">
-      <div class="relative inline-block" :style="{ width: `${stageWidth}px`, height: `${stageHeight}px` }">
+      <div
+        class="relative inline-block"
+        :style="{ width: `${stageWidth}px`, height: `${stageHeight}px` }"
+      >
         <div
           ref="stageRef"
           class="relative cursor-crosshair select-none"
@@ -187,6 +216,7 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
             :data-annotation-id="annotation.id"
             @mouseenter="emit('hover', annotation.id)"
             @mouseleave="emit('hover', null)"
+            @click="emit('hover', annotation.id)"
           />
 
           <div
@@ -203,10 +233,16 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
       </div>
     </div>
 
-    <p v-if="props.disabled" class="text-xs text-muted">
+    <p
+      v-if="props.disabled"
+      class="text-xs text-muted"
+    >
       Проверка завершена — рамки только для просмотра.
     </p>
-    <p v-else class="text-xs text-muted">
+    <p
+      v-else
+      class="text-xs text-muted"
+    >
       Перетащите мышью по изображению, чтобы выделить область и оставить комментарий.
     </p>
   </div>

@@ -220,6 +220,7 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
             :data-annotation-id="segment.ids[0] ?? null"
             @mouseenter="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
             @mouseleave="segment.ids.length ? emit('hover', null) : null"
+            @click="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
           >{{ segment.text }}</span>
         </template>
         <span
@@ -279,6 +280,7 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
         :data-annotation-id="segment.ids[0] ?? null"
         @mouseenter="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
         @mouseleave="segment.ids.length ? emit('hover', null) : null"
+        @click="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
         v-html="highlightCode(segment.text)"
       /></template></code></pre>
     </div>

@@ -321,6 +321,11 @@ async def _apply_review_state(
                     start=item.start,
                     end=item.end,
                     quote=item.quote,
+                    attachment_id=item.attachment_id,
+                    image_x=item.image_x,
+                    image_y=item.image_y,
+                    image_width=item.image_width,
+                    image_height=item.image_height,
                 )
             )
         await session.flush()

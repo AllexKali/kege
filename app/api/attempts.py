@@ -361,6 +361,11 @@ def _review_view(review: Review) -> dict:
                 "start": a.start,
                 "end": a.end,
                 "quote": a.quote,
+                "attachment_id": a.attachment_id,
+                "image_x": a.image_x,
+                "image_y": a.image_y,
+                "image_width": a.image_width,
+                "image_height": a.image_height,
             }
             for a in annotations
         ],
