@@ -153,13 +153,16 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
       </div>
 
       <div
-        v-if="activeTask.answer_type === 'extended'"
+        v-if="activeReview || activeTask.answer_type === 'extended'"
         class="mt-4 rounded-xl border border-default p-3"
       >
         <ReviewAnswerView
           v-if="activeReview"
           :fields="reviewFields"
           :annotations="activeReview.annotations"
+          :comment="activeTask.comment"
+          :code="activeTask.code"
+          :code-language="activeTask.code_language"
           :attachments="activeTask.attachments ?? []"
           :active-annotation-id="activeHoverId"
           disabled
