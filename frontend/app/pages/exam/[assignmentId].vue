@@ -47,6 +47,7 @@ const startError = ref('')
 
 const attempt = ref<StartedAttempt | null>(null)
 const result = ref<AttemptResult | null>(null)
+const resultViewed = ref(false)
 const detail = ref<AttemptDetail | null>(null)
 const detailsLoading = ref(false)
 
@@ -81,6 +82,9 @@ let expiredAttemptId: string | null = null
 // Полноэкранный режим браузера.
 const stationRoot = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
+const helpOpen = ref(false)
+const focusWarning = ref(false)
+const paletteRef = ref<HTMLElement | null>(null)
 
 const canUseStation = computed(() => !auth.isTeacher.value)
 
@@ -542,6 +546,20 @@ async function toggleFullscreen(): Promise<void> {
   }
 }
 
+function onVisibilityChange(): void {
+  if (document.visibilityState === 'hidden') {
+    focusWarning.value = true
+  }
+}
+
+function onFocusLost(): void {
+  focusWarning.value = true
+}
+
+function scrollPalette(delta: number): void {
+  paletteRef.value?.scrollBy({ top: delta, behavior: 'smooth' })
+}
+
 function applyStarted(started: StartedAttempt): void {
   attempt.value = started
   activeIndex.value = 0
@@ -730,6 +748,8 @@ onMounted(() => {
   window.addEventListener('pagehide', persistDraftNow)
   document.addEventListener('visibilitychange', retryPendingDraftWhenVisible)
   document.addEventListener('fullscreenchange', syncFullscreenState)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+  window.addEventListener('blur', onFocusLost)
   syncFullscreenState()
   draftRetryTimer = setInterval(retryPendingDraft, 12_000)
   void load()
@@ -752,6 +772,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', persistDraftNow)
   document.removeEventListener('visibilitychange', retryPendingDraftWhenVisible)
   document.removeEventListener('fullscreenchange', syncFullscreenState)
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+  window.removeEventListener('blur', onFocusLost)
   persistDraftNow()
 })
 </script>
@@ -858,9 +880,17 @@ onBeforeUnmount(() => {
           class="station-timer"
           :class="`station-timer--${timerTone}`"
         >
-          <span class="station-timer__label">До окончания</span>
+          <span class="station-timer__icon">⏳</span>
           <span class="station-timer__value">{{ timerLabel }}</span>
         </div>
+        <button
+          type="button"
+          class="help-btn"
+          aria-label="Справка по интерфейсу"
+          @click="helpOpen = true"
+        >
+          ?
+        </button>
         <button
           type="button"
           class="fullscreen-btn"
@@ -883,10 +913,42 @@ onBeforeUnmount(() => {
           class="task-palette"
           aria-label="Навигация по заданиям"
         >
+          <div class="palette-progress">
+            Дано ответов: {{ answeredCount }} / {{ tasks.length }}
+          </div>
+          <div class="palette-controls">
+            <button
+              type="button"
+              class="palette-scroll"
+              aria-label="Вверх"
+              @click="scrollPalette(-120)"
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              class="palette-scroll"
+              aria-label="Инструкция"
+              @click="helpOpen = true"
+            >
+              i
+            </button>
+            <button
+              type="button"
+              class="palette-scroll"
+              aria-label="Вниз"
+              @click="scrollPalette(120)"
+            >
+              ↓
+            </button>
+          </div>
           <p class="palette-title">
             Задания
           </p>
-          <div class="palette-list">
+          <div
+            ref="paletteRef"
+            class="palette-list"
+          >
             <button
               v-for="(task, index) in tasks"
               :key="task.task_id"
@@ -1154,8 +1216,28 @@ onBeforeUnmount(() => {
     </div>
 
     <!-- Итоги экзамена -->
+    <div
+      v-else-if="result && !resultViewed"
+      class="finish-screen"
+    >
+      <h2>Экзамен закончен</h2>
+      <p>КИМ № {{ kimDisplay }}  БР № {{ blankDisplay }}</p>
+      <p>Дано ответов: {{ answeredCount }} / {{ tasks.length }}</p>
+      <div class="checksum-block">
+        <p>Запишите контрольную сумму в соответствующее поле бланка регистрации</p>
+        <strong>{{ result.checksum || '—' }}</strong>
+      </div>
+      <button
+        type="button"
+        class="finish-screen__btn"
+        @click="resultViewed = true"
+      >
+        Просмотреть результаты
+      </button>
+    </div>
+
     <ExamScoreTable
-      v-else-if="result"
+      v-else-if="result && resultViewed"
       :result="result"
       :detail="detail"
       :loading="detailsLoading"
@@ -1221,6 +1303,36 @@ onBeforeUnmount(() => {
               : (finishError ? 'Повторить отправку' : 'Завершить экзамен') }}
           </button>
         </div>
+      </div>
+    </div>
+
+    <div
+      v-if="focusWarning"
+      class="focus-warning"
+    >
+      Вы покинули страницу экзамена. Вернитесь к выполнению заданий.
+      <button
+        type="button"
+        @click="focusWarning = false"
+      >
+        Закрыть
+      </button>
+    </div>
+
+    <div
+      v-if="helpOpen"
+      class="help-modal"
+      @click.self="helpOpen = false"
+    >
+      <div class="help-card">
+        <h3>Справка по интерфейсу станции КЕГЭ</h3>
+        <p>Используйте список заданий слева для навигации, стрелки для перехода между заданиями, кнопку «Завершить экзамен досрочно» для сдачи. Таймер показывает оставшееся время.</p>
+        <button
+          type="button"
+          @click="helpOpen = false"
+        >
+          Закрыть
+        </button>
       </div>
     </div>
   </div>
@@ -1313,6 +1425,8 @@ onBeforeUnmount(() => {
 }
 
 .station-header {
+  background: #1e325a;
+  color: #fff;
   display: flex;
   flex: 0 0 60px;
   align-items: center;
@@ -1393,6 +1507,23 @@ onBeforeUnmount(() => {
   color: #fff;
 }
 
+.help-btn {
+  width: 34px;
+  height: 34px;
+  border: 1px solid #3c5580;
+  border-radius: 50%;
+  background: transparent;
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.help-btn:hover {
+  border-color: #2ca1c0;
+  color: #2ca1c0;
+}
+
 .finish-btn {
   border: 0;
   background: linear-gradient(#f86d74, #e1414a);
@@ -1436,6 +1567,41 @@ onBeforeUnmount(() => {
   font-weight: 700;
   letter-spacing: 1.4px;
   text-transform: uppercase;
+}
+
+.palette-progress {
+  padding: 8px 10px;
+  margin-bottom: 6px;
+  border-radius: 6px;
+  background: #1e325a;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.palette-controls {
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.palette-scroll {
+  flex: 1;
+  height: 34px;
+  border: 1px solid #c6d3e4;
+  border-radius: 6px;
+  background: #fff;
+  color: #1e325a;
+  font-size: 16px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.palette-scroll:hover {
+  border-color: #2ca1c0;
+  color: #2ca1c0;
 }
 
 /* Задания идут столбцом, одно под другим: так список читается как
@@ -2057,5 +2223,115 @@ onBeforeUnmount(() => {
     padding: 9px 12px;
     font-size: 13px;
   }
+}
+.focus-warning {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 100;
+  padding: 10px 16px;
+  border-radius: 8px;
+  background: #f0a51e;
+  color: #1e325a;
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+}
+
+.focus-warning button {
+  margin-left: 12px;
+  border: 0;
+  background: transparent;
+  color: #1e325a;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.help-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.help-card {
+  width: min(90vw, 480px);
+  padding: 20px;
+  border-radius: 12px;
+  background: #fff;
+  color: #1e325a;
+}
+
+.help-card h3 {
+  margin: 0 0 10px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.help-card p {
+  margin: 0 0 16px;
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.help-card button {
+  border: 0;
+  border-radius: 6px;
+  padding: 8px 16px;
+  background: #1e325a;
+  color: #fff;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.finish-screen {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 60vh;
+  text-align: center;
+  color: #1e325a;
+}
+
+.finish-screen h2 {
+  font-size: 28px;
+  font-weight: 700;
+}
+
+.finish-screen p {
+  font-size: 16px;
+}
+
+.checksum-block {
+  margin: 16px 0;
+  padding: 16px 24px;
+  border-radius: 12px;
+  background: #1e325a;
+  color: #fff;
+}
+
+.checksum-block strong {
+  display: block;
+  margin-top: 8px;
+  font-size: 24px;
+  letter-spacing: 2px;
+}
+
+.finish-screen__btn {
+  margin-top: 12px;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 8px;
+  background: #2ca1c0;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
 }
 </style>
