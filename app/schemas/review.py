@@ -53,6 +53,12 @@ class AnnotationIn(BaseModel):
     start: Optional[int] = Field(None, ge=0, description="Начало фрагмента в тексте подполя")
     end: Optional[int] = Field(None, ge=0, description="Конец фрагмента (не включительно)")
     quote: Optional[str] = Field(None, description="Сохранённая цитата фрагмента")
+    # Привязка к изображению-вложению ответа (рамка в нормализованных координатах).
+    attachment_id: Optional[uuid.UUID] = Field(None, description="ID вложения-изображения ответа")
+    image_x: Optional[float] = Field(None, ge=0, le=1, description="Левый край рамки (0..1)")
+    image_y: Optional[float] = Field(None, ge=0, le=1, description="Верхний край рамки (0..1)")
+    image_width: Optional[float] = Field(None, gt=0, le=1, description="Ширина рамки (0..1)")
+    image_height: Optional[float] = Field(None, gt=0, le=1, description="Высота рамки (0..1)")
 
 
 class ReviewSaveIn(BaseModel):
@@ -106,6 +112,11 @@ class AnnotationOut(BaseModel):
     start: Optional[int] = None
     end: Optional[int] = None
     quote: Optional[str] = None
+    attachment_id: Optional[uuid.UUID] = None
+    image_x: Optional[float] = None
+    image_y: Optional[float] = None
+    image_width: Optional[float] = None
+    image_height: Optional[float] = None
 
 
 class ReviewOut(BaseModel):

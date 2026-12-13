@@ -333,7 +333,6 @@ function canResubmit(attempt: AttemptSummary): boolean {
                 variant="ghost"
                 size="sm"
                 :to="openReview(row.original)"
-                target="_blank"
               />
               <UButton
                 v-if="canResubmit(row.original)"

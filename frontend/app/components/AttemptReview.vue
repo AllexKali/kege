@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type { AnswerStatus, AttemptDetail, ReviewResult } from '~/types/api'
 import { isImageFile, fileDownloadUrl } from '~/utils/files'
 import { formatAnswerLines } from '~/utils/answers'
@@ -8,6 +8,7 @@ import { answerFields } from '~/utils/review'
 const props = defineProps<{ detail: AttemptDetail }>()
 
 const activeIndex = ref(0)
+const activeHoverId = ref<string | null>(null)
 
 const palette = computed(() => props.detail.tasks.map((task, index) => ({
   index,
@@ -17,6 +18,13 @@ const palette = computed(() => props.detail.tasks.map((task, index) => ({
 })))
 
 const activeTask = computed(() => props.detail.tasks[activeIndex.value] ?? null)
+
+watch(activeHoverId, (id) => {
+  if (!id) {
+    return
+  }
+  document.querySelector(`[data-comment-id="${id}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+})
 
 const activeReview = computed<ReviewResult | null>(() => activeTask.value?.review ?? null)
 
@@ -152,7 +160,10 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
           v-if="activeReview"
           :fields="reviewFields"
           :annotations="activeReview.annotations"
+          :attachments="activeTask.attachments ?? []"
+          :active-annotation-id="activeHoverId"
           disabled
+          @hover="activeHoverId = $event"
         />
         <AnswerExtended
           v-else
@@ -286,7 +297,11 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
             <li
               v-for="annotation in activeReview.annotations"
               :key="annotation.id"
-              class="text-toned"
+              class="rounded px-1 text-toned transition-colors"
+              :class="activeHoverId === annotation.id ? 'bg-yellow-400/20' : ''"
+              :data-comment-id="annotation.id"
+              @mouseenter="activeHoverId = annotation.id"
+              @mouseleave="activeHoverId = null"
             >
               <span
                 v-if="annotation.points_delta"

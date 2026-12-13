@@ -865,6 +865,12 @@ export interface ReviewAnnotation {
   start?: number | null
   end?: number | null
   quote?: string | null
+  /** Привязка к изображению-вложению ответа (рамка в нормализованных координатах). */
+  attachment_id?: string | null
+  image_x?: number | null
+  image_y?: number | null
+  image_width?: number | null
+  image_height?: number | null
 }
 
 /** Проверка ответа (черновик или завершённая). */
@@ -1061,6 +1067,11 @@ export interface ReviewAnnotationPayload {
   start?: number | null
   end?: number | null
   quote?: string | null
+  attachment_id?: string | null
+  image_x?: number | null
+  image_y?: number | null
+  image_width?: number | null
+  image_height?: number | null
 }
 
 export interface ReviewSavePayload {

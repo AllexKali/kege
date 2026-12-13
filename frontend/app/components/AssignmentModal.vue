@@ -49,7 +49,7 @@ const softDeadline = ref('')
 const deadline = ref('')
 // Длительность экзамена вводится строкой, чтобы пустое поле означало
 // «по предмету / крайней дате», а не 0.
-const durationInput = ref('')
+const durationInput = ref<string | number | null>('')
 const limitAttempts = ref(false)
 const maxAttempts = ref(1)
 const showAnswers = ref(true)
@@ -97,7 +97,7 @@ const startTimeLabel = computed(() => {
 
 /** Длительность экзамена из поля ввода; null — использовать значение по умолчанию. */
 const durationMinutes = computed<number | null>(() => {
-  const raw = durationInput.value.trim()
+  const raw = String(durationInput.value ?? '').trim()
   if (!raw) {
     return null
   }
@@ -196,7 +196,7 @@ function validate(startIso: string | null, softIso: string | null, deadlineIso: 
   if (softIso && deadlineIso && softIso >= deadlineIso) {
     return 'Мягкий срок должен быть раньше крайнего срока'
   }
-  if (durationInput.value.trim() && durationMinutes.value == null) {
+  if (String(durationInput.value ?? '').trim() && durationMinutes.value == null) {
     return 'Длительность экзамена — целое число минут не меньше 1'
   }
   if (durationMinutes.value != null && durationMinutes.value > 10080) {

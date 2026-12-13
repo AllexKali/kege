@@ -11,6 +11,7 @@ import { computed, onBeforeUnmount, watch } from 'vue'
 import type { ReviewAnnotation } from '~/types/api'
 import type { ReviewAnswerField } from '~/utils/review'
 import { annotationSpans, highlightSegments } from '~/utils/review'
+import ReviewImageViewer from '~/components/ReviewImageViewer.vue'
 
 const props = withDefaults(defineProps<{
   fields: ReviewAnswerField[]
@@ -22,6 +23,7 @@ const props = withDefaults(defineProps<{
   code?: string | null
   codeLanguage?: string | null
   attachments?: Array<{ id: string, filename: string, content_type: string, size: number, url: string }>
+  activeAnnotationId?: string | null
 }>(), {
   annotations: () => [],
   disabled: false,
@@ -29,11 +31,14 @@ const props = withDefaults(defineProps<{
   comment: null,
   code: null,
   codeLanguage: null,
-  attachments: () => []
+  attachments: () => [],
+  activeAnnotationId: null
 })
 
 const emit = defineEmits<{
   fragment: [value: { field: string, start: number, end: number, quote: string }]
+  region: [value: { attachmentId: string, x: number, y: number, width: number, height: number }]
+  hover: [value: string | null]
 }>()
 
 const { request, downloadFile } = useApi()
@@ -204,6 +209,9 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
               ? 'rounded bg-warning/25 decoration-warning/60 underline decoration-wavy underline-offset-2'
               : ''"
             :title="titleFor(segment.ids)"
+            :data-annotation-id="segment.ids[0] ?? null"
+            @mouseenter="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
+            @mouseleave="segment.ids.length ? emit('hover', null) : null"
           >{{ segment.text }}</span>
         </template>
         <span
@@ -260,6 +268,9 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
           ? 'rounded bg-warning/25 decoration-warning/60 underline decoration-wavy underline-offset-2'
           : ''"
         :title="titleFor(segment.ids)"
+        :data-annotation-id="segment.ids[0] ?? null"
+        @mouseenter="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
+        @mouseleave="segment.ids.length ? emit('hover', null) : null"
         v-html="highlightCode(segment.text)"
       /></template></code></pre>
     </div>
@@ -287,21 +298,19 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
           <span class="shrink-0 text-xs text-muted">{{ Math.max(1, Math.round(attachment.size / 1024)) }} КБ</span>
         </button>
       </div>
-      <div class="grid gap-3 sm:grid-cols-2">
-        <button
+      <div class="space-y-3">
+        <ReviewImageViewer
           v-for="attachment in attachments.filter(item => item.content_type.startsWith('image/'))"
           :key="`img-${attachment.id}`"
-          type="button"
-          class="block overflow-hidden rounded-lg border border-default bg-elevated/20"
-          @click="downloadAttachment(attachment)"
-        >
-          <img
-            :src="imageUrls[attachment.id]"
-            :alt="attachment.filename"
-            class="max-h-80 w-full object-contain"
-            loading="lazy"
-          >
-        </button>
+          :src="imageUrls[attachment.id]"
+          :filename="attachment.filename"
+          :attachment-id="attachment.id"
+          :annotations="annotations"
+          :disabled="disabled"
+          :active-id="activeAnnotationId"
+          @region="emit('region', $event)"
+          @hover="emit('hover', $event)"
+        />
       </div>
     </div>
 

@@ -107,6 +107,23 @@ async def _load_answer_task(session: AsyncSession, answer: StudentAnswer) -> Tas
     return task
 
 
+async def _assert_annotation_attachment(
+    session: AsyncSession, answer: StudentAnswer, item: AnnotationIn
+) -> None:
+    if item.attachment_id is None:
+        return
+    exists = (
+        await session.execute(
+            select(AnswerAttachment.id).where(
+                AnswerAttachment.id == item.attachment_id,
+                AnswerAttachment.answer_id == answer.id,
+            )
+        )
+    ).scalar_one_or_none()
+    if exists is None:
+        raise HTTPException(status_code=422, detail="Вложение не принадлежит ответу")
+
+
 def _reject_part1_deduction(task: Task, item: AnnotationIn) -> None:
     """В Части 1 балл ставит автопроверка; учитель может только комментировать."""
     if task.part == 1 and item.points_delta > 0:
@@ -202,6 +219,25 @@ def _validate_annotation(item: AnnotationIn) -> None:
         )
     if item.start is not None and item.end is not None and item.end < item.start:
         raise HTTPException(status_code=422, detail="Конец фрагмента раньше начала")
+
+    # Привязка к изображению и к тексту взаимоисключающи: рамка хранит
+    # нормализованные координаты, текстовый фрагмент — позиции в подполе.
+    has_text_anchor = any(value is not None for value in (item.field, item.start, item.end, item.quote))
+    has_image_anchor = item.attachment_id is not None
+    if has_text_anchor and has_image_anchor:
+        raise HTTPException(
+            status_code=422,
+            detail="Замечание не может одновременно ссылаться на текст и на область изображения",
+        )
+    if has_image_anchor:
+        if not all(value is not None for value in (item.image_x, item.image_y, item.image_width, item.image_height)):
+            raise HTTPException(status_code=422, detail="Для рамки на изображении укажите координаты области")
+        if not (0 <= item.image_x <= 1 and 0 <= item.image_y <= 1):  # type: ignore[operator]
+            raise HTTPException(status_code=422, detail="Координаты рамки должны быть в диапазоне 0..1")
+        if not (0 < item.image_width <= 1 and 0 < item.image_height <= 1):  # type: ignore[operator]
+            raise HTTPException(status_code=422, detail="Размеры рамки должны быть больше нуля")
+        if item.image_x + item.image_width > 1 + 1e-9 or item.image_y + item.image_height > 1 + 1e-9:  # type: ignore[operator]
+            raise HTTPException(status_code=422, detail="Рамка выходит за пределы изображения")
 
 
 def _notification_body(value: Optional[str], fallback: str) -> str:
@@ -845,6 +881,11 @@ def _annotation_from(data: AnnotationIn, review_id: uuid.UUID) -> ReviewAnnotati
         start=data.start,
         end=data.end,
         quote=data.quote,
+        attachment_id=data.attachment_id,
+        image_x=data.image_x,
+        image_y=data.image_y,
+        image_width=data.image_width,
+        image_height=data.image_height,
     )
 
 
@@ -864,6 +905,7 @@ async def add_annotation(
     await _assert_reviewer(session, current_user, answer)
     task = await _load_answer_task(session, answer)
     _reject_part1_deduction(task, data)
+    await _assert_annotation_attachment(session, answer, data)
 
     review = await _draft_review_for_annotation(session, answer, current_user)
     _validate_annotation(data)
@@ -897,6 +939,7 @@ async def update_annotation(
     await _assert_reviewer(session, current_user, answer)
     task = await _load_answer_task(session, answer)
     _reject_part1_deduction(task, data)
+    await _assert_annotation_attachment(session, answer, data)
 
     review = await _review_for_answer(session, answer.id)
     if review is None:
@@ -927,6 +970,11 @@ async def update_annotation(
     annotation.start = data.start
     annotation.end = data.end
     annotation.quote = data.quote
+    annotation.attachment_id = data.attachment_id
+    annotation.image_x = data.image_x
+    annotation.image_y = data.image_y
+    annotation.image_width = data.image_width
+    annotation.image_height = data.image_height
     await session.commit()
     await session.refresh(annotation)
     return AnnotationOut.model_validate(annotation)

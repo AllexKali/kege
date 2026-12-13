@@ -1051,6 +1051,18 @@ class ReviewAnnotation(Base):
     start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     end: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     quote: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    # Привязка к вложению (фото/скриншот ответа): область рамки в
+    # нормализованных координатах [0..1] внутри изображения.
+    attachment_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("answer_attachments.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    image_x: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    image_y: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    image_width: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    image_height: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False

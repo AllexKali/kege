@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
 
 import type {
   ReviewAnnotation,
@@ -47,7 +47,17 @@ const annotations = ref<ReviewAnnotation[]>([])
 const answerStatus = ref<'correct' | 'partial' | 'incorrect' | 'на_проверке'>('incorrect')
 const answerPoints = ref(0)
 
-const pending = ref<{ field: string, start: number, end: number, quote: string } | null>(null)
+const pending = ref<{
+  field: string | null
+  start: number | null
+  end: number | null
+  quote: string | null
+  region?: { attachmentId: string, x: number, y: number, width: number, height: number } | null
+} | null>(null)
+const activeHoverId = ref<string | null>(null)
+const editingCommentId = ref<string | null>(null)
+const editingCommentText = ref('')
+const editingRegionId = ref<string | null>(null)
 const pendingForm = reactive<{
   criterion_id: string
   points_delta: number
@@ -123,6 +133,14 @@ async function load() {
 
 onMounted(load)
 
+watch(activeHoverId, (id) => {
+  if (!id) {
+    return
+  }
+  const element = document.querySelector(`[data-comment-id="${id}"]`)
+  element?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+})
+
 function applyReview(review: ReviewResult) {
   if (detail.value) {
     detail.value.review = review
@@ -144,7 +162,12 @@ function annotationPayload(annotation: ReviewAnnotation): ReviewAnnotationPayloa
     field: annotation.field,
     start: annotation.start,
     end: annotation.end,
-    quote: annotation.quote
+    quote: annotation.quote,
+    attachment_id: annotation.attachment_id,
+    image_x: annotation.image_x,
+    image_y: annotation.image_y,
+    image_width: annotation.image_width,
+    image_height: annotation.image_height
   }
 }
 
@@ -174,11 +197,46 @@ function onFragment(fragment: { field: string, start: number, end: number, quote
   if (isDone.value) {
     return
   }
-  pending.value = fragment
+  pending.value = { field: fragment.field, start: fragment.start, end: fragment.end, quote: fragment.quote, region: null }
   pendingForm.criterion_id = criteria.value[0]?.id ?? ''
   pendingForm.reason = reasons.value[0] ?? ''
   pendingForm.points_delta = 1
   pendingForm.comment = ''
+}
+
+function onRegion(region: { attachmentId: string, x: number, y: number, width: number, height: number }) {
+  if (isDone.value) {
+    return
+  }
+  if (editingRegionId.value) {
+    const target = annotations.value.find(item => item.id === editingRegionId.value)
+    if (target) {
+      void updateRegion(target, region)
+    }
+    editingRegionId.value = null
+    return
+  }
+  pending.value = { field: null, start: null, end: null, quote: null, region }
+  pendingForm.criterion_id = criteria.value[0]?.id ?? ''
+  pendingForm.reason = reasons.value[0] ?? ''
+  pendingForm.points_delta = 1
+  pendingForm.comment = ''
+}
+
+async function updateRegion(annotation: ReviewAnnotation, region: { attachmentId: string, x: number, y: number, width: number, height: number }) {
+  try {
+    const updated = await reviewsApi.updateAnnotation(answerId.value, annotation.id, {
+      ...annotationPayload(annotation),
+      attachment_id: region.attachmentId,
+      image_x: region.x,
+      image_y: region.y,
+      image_width: region.width,
+      image_height: region.height
+    })
+    annotations.value = annotations.value.map(item => item.id === annotation.id ? updated : item)
+  } catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Не удалось изменить рамку'), color: 'error' })
+  }
 }
 
 function cancelPending() {
@@ -215,7 +273,12 @@ async function addAnnotation(requested: 'comment' | 'deduction' | 'both') {
     field: fragment.field,
     start: fragment.start,
     end: fragment.end,
-    quote: fragment.quote
+    quote: fragment.quote,
+    attachment_id: fragment.region?.attachmentId ?? null,
+    image_x: fragment.region?.x ?? null,
+    image_y: fragment.region?.y ?? null,
+    image_width: fragment.region?.width ?? null,
+    image_height: fragment.region?.height ?? null
   }
   try {
     const created = await reviewsApi.addAnnotation(answerId.value, payload)
@@ -232,6 +295,30 @@ async function removeAnnotation(annotation: ReviewAnnotation) {
     annotations.value = annotations.value.filter(item => item.id !== annotation.id)
   } catch (err) {
     toast.add({ title: apiErrorMessage(err, 'Не удалось удалить замечание'), color: 'error' })
+  }
+}
+
+function startEditComment(annotation: ReviewAnnotation) {
+  editingCommentId.value = annotation.id
+  editingCommentText.value = annotation.comment ?? ''
+}
+
+function cancelEditComment() {
+  editingCommentId.value = null
+  editingCommentText.value = ''
+}
+
+async function saveEditComment(annotation: ReviewAnnotation) {
+  try {
+    const updated = await reviewsApi.updateAnnotation(answerId.value, annotation.id, {
+      ...annotationPayload(annotation),
+      comment: editingCommentText.value || null
+    })
+    annotations.value = annotations.value.map(item => item.id === annotation.id ? updated : item)
+    editingCommentId.value = null
+    editingCommentText.value = ''
+  } catch (err) {
+    toast.add({ title: apiErrorMessage(err, 'Не удалось сохранить комментарий'), color: 'error' })
   }
 }
 
@@ -467,7 +554,10 @@ async function reopen() {
             :code-language="detail.answer.code_language"
             :attachments="detail.answer.attachments ?? []"
             :comment-only="isPart1"
+            :active-annotation-id="activeHoverId"
             @fragment="onFragment"
+            @region="onRegion"
+            @hover="activeHoverId = $event"
           />
         </UCard>
 
@@ -604,8 +694,17 @@ async function reopen() {
             v-else
             class="space-y-3"
           >
-            <p class="rounded-md bg-warning/15 px-2 py-1 text-sm italic text-toned">
+            <p
+              v-if="pending.quote"
+              class="rounded-md bg-warning/15 px-2 py-1 text-sm italic text-toned"
+            >
               «{{ pending.quote }}»
+            </p>
+            <p
+              v-else-if="pending.region"
+              class="rounded-md bg-warning/15 px-2 py-1 text-sm italic text-toned"
+            >
+              Область на изображении
             </p>
             <template v-if="!isPart1">
               <UFormField label="Критерий">
@@ -699,7 +798,11 @@ async function reopen() {
             <li
               v-for="annotation in annotations"
               :key="annotation.id"
-              class="rounded-lg border border-default p-2 text-sm"
+              class="rounded-lg border border-default p-2 text-sm transition-colors"
+              :class="activeHoverId === annotation.id ? 'border-yellow-400 bg-yellow-400/10' : ''"
+              :data-comment-id="annotation.id"
+              @mouseenter="activeHoverId = annotation.id"
+              @mouseleave="activeHoverId = null"
             >
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
@@ -718,19 +821,59 @@ async function reopen() {
                   >
                     «{{ annotation.quote }}»
                   </p>
+                  <p
+                    v-if="annotation.attachment_id"
+                    class="text-xs text-muted"
+                  >
+                    Область на изображении
+                  </p>
                 </div>
-                <UButton
-                  v-if="!isDone"
-                  icon="i-lucide-trash-2"
-                  color="error"
-                  variant="ghost"
-                  size="xs"
-                  aria-label="Удалить замечание"
-                  @click="removeAnnotation(annotation)"
+                <div class="flex shrink-0 items-center gap-1">
+                  <UButton
+                    v-if="!isDone && annotation.attachment_id"
+                    icon="i-lucide-square-dashed"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Изменить рамку"
+                    @click="editingRegionId = annotation.id"
+                  />
+                  <UButton
+                    v-if="!isDone"
+                    icon="i-lucide-pencil"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Редактировать комментарий"
+                    @click="startEditComment(annotation)"
+                  />
+                  <UButton
+                    v-if="!isDone"
+                    icon="i-lucide-trash-2"
+                    color="error"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Удалить замечание"
+                    @click="removeAnnotation(annotation)"
+                  />
+                </div>
+              </div>
+              <div
+                v-if="editingCommentId === annotation.id"
+                class="mt-2 space-y-2"
+              >
+                <UTextarea
+                  v-model="editingCommentText"
+                  :rows="3"
+                  placeholder="Комментарий"
                 />
+                <div class="flex gap-2">
+                  <UButton size="xs" color="neutral" variant="ghost" label="Отмена" @click="cancelEditComment" />
+                  <UButton size="xs" color="primary" label="Сохранить" @click="saveEditComment(annotation)" />
+                </div>
               </div>
               <UFormField
-                v-if="!isDone && !isPart1"
+                v-else-if="!isDone && !isPart1"
                 label="Причина"
                 class="mt-2"
               >
@@ -746,6 +889,12 @@ async function reopen() {
                 class="mt-1 text-muted"
               >
                 {{ annotation.reason }}
+              </p>
+              <p
+                v-if="editingRegionId === annotation.id"
+                class="mt-1 text-xs text-primary"
+              >
+                Нарисуйте новую рамку на изображении.
               </p>
             </li>
           </ul>
