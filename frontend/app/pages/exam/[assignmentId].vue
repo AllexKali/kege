@@ -9,6 +9,7 @@ import type {
   StartedAttempt
 } from '~/types/api'
 import type { ExtendedAnswer } from '~/utils/answerWidgets'
+import { examEndsAt } from '~/utils/examTimer'
 import { httpStatus, isRetryableError } from '~/utils/httpRetry'
 import {
   readAttemptDraft,
@@ -77,13 +78,9 @@ const now = ref(Date.now())
 let clockTimer: ReturnType<typeof setInterval> | null = null
 let expiredAttemptId: string | null = null
 
-/** Длительность экзамена по предмету (минуты). */
-const DURATION_BY_SUBJECT: Record<string, number> = {
-  informatics: 235,
-  history: 180,
-  social_studies: 210
-}
-const DEFAULT_DURATION_MINUTES = 235
+// Полноэкранный режим браузера.
+const stationRoot = ref<HTMLElement | null>(null)
+const isFullscreen = ref(false)
 
 const canUseStation = computed(() => !auth.isTeacher.value)
 
@@ -110,27 +107,17 @@ const subjectTitle = computed(() => {
   }
 })
 
-const examEndsAt = computed(() => {
-  const current = assignment.value
-  if (!current) {
-    return null
-  }
-  const deadline = parseUtc(current.deadline)?.getTime()
-  if (deadline != null) {
-    return deadline
-  }
-  const startedAt = parseUtc(attempt.value?.started_at)?.getTime()
-  if (startedAt == null) {
-    return null
-  }
-  const minutes = DURATION_BY_SUBJECT[current.subject ?? ''] ?? DEFAULT_DURATION_MINUTES
-  return startedAt + minutes * 60_000
-})
+const examEndsAtMs = computed(() => examEndsAt({
+  deadline: assignment.value?.deadline,
+  startedAt: attempt.value?.started_at,
+  durationMinutes: assignment.value?.duration_minutes,
+  subject: assignment.value?.subject
+}))
 const remainingMs = computed(() => {
-  if (examEndsAt.value == null) {
+  if (examEndsAtMs.value == null) {
     return null
   }
-  return Math.max(0, examEndsAt.value - now.value)
+  return Math.max(0, examEndsAtMs.value - now.value)
 })
 const timerLabel = computed(() => {
   if (remainingMs.value == null) {
@@ -513,6 +500,48 @@ async function saveActiveAnswer(): Promise<void> {
   await syncDraft(true)
 }
 
+/** Есть ли что очищать в текущем ответе. */
+const canClearAnswer = computed(() => {
+  const task = activeTask.value
+  if (!task) {
+    return false
+  }
+  return answerOf(task.task_id).trim() !== ''
+    || !isExtendedAnswerEmpty(payloads.value[task.task_id])
+})
+
+/** Очищает поле ответа (включая таблицу) и сохраняет пустое значение. */
+function clearActiveAnswer(): void {
+  const task = activeTask.value
+  if (!task || !canClearAnswer.value) {
+    return
+  }
+  answers.value[task.task_id] = ''
+  Reflect.deleteProperty(payloads.value, task.task_id)
+  void saveActiveAnswer()
+}
+
+function syncFullscreenState(): void {
+  isFullscreen.value = Boolean(document.fullscreenElement)
+}
+
+async function toggleFullscreen(): Promise<void> {
+  try {
+    if (document.fullscreenElement) {
+      await document.exitFullscreen()
+      return
+    }
+    const target = stationRoot.value ?? document.documentElement
+    await target.requestFullscreen()
+  } catch {
+    toast.add({
+      title: 'Не удалось переключить полноэкранный режим',
+      description: 'Разрешите полноэкранный режим в настройках браузера.',
+      color: 'error'
+    })
+  }
+}
+
 function applyStarted(started: StartedAttempt): void {
   attempt.value = started
   activeIndex.value = 0
@@ -700,6 +729,8 @@ onMounted(() => {
   window.addEventListener('online', retryPendingDraft)
   window.addEventListener('pagehide', persistDraftNow)
   document.addEventListener('visibilitychange', retryPendingDraftWhenVisible)
+  document.addEventListener('fullscreenchange', syncFullscreenState)
+  syncFullscreenState()
   draftRetryTimer = setInterval(retryPendingDraft, 12_000)
   void load()
 })
@@ -720,12 +751,16 @@ onBeforeUnmount(() => {
   window.removeEventListener('online', retryPendingDraft)
   window.removeEventListener('pagehide', persistDraftNow)
   document.removeEventListener('visibilitychange', retryPendingDraftWhenVisible)
+  document.removeEventListener('fullscreenchange', syncFullscreenState)
   persistDraftNow()
 })
 </script>
 
 <template>
-  <div class="exam-station">
+  <div
+    ref="stationRoot"
+    class="exam-station"
+  >
     <div
       v-if="loading"
       class="station-state"
@@ -828,6 +863,13 @@ onBeforeUnmount(() => {
         </div>
         <button
           type="button"
+          class="fullscreen-btn"
+          @click="toggleFullscreen"
+        >
+          {{ isFullscreen ? 'Свернуть экран' : 'Развернуть на весь экран' }}
+        </button>
+        <button
+          type="button"
           class="finish-btn"
           :disabled="finishing"
           @click="requestFinish"
@@ -844,7 +886,7 @@ onBeforeUnmount(() => {
           <p class="palette-title">
             Задания
           </p>
-          <div class="palette-grid">
+          <div class="palette-list">
             <button
               v-for="(task, index) in tasks"
               :key="task.task_id"
@@ -1081,6 +1123,14 @@ onBeforeUnmount(() => {
               ←
             </button>
             <span class="task-counter">{{ activeIndex + 1 }} / {{ tasks.length }}</span>
+            <button
+              type="button"
+              class="clear-btn"
+              :disabled="!canClearAnswer || draftSaving"
+              @click="clearActiveAnswer"
+            >
+              Очистить
+            </button>
             <button
               type="button"
               class="save-btn"
@@ -1324,6 +1374,23 @@ onBeforeUnmount(() => {
   color: #ff8f97;
 }
 
+.fullscreen-btn {
+  border: 1px solid #3c5580;
+  background: transparent;
+  padding: 8px 14px;
+  color: #a8c7f6;
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: border-color 0.12s ease, color 0.12s ease;
+}
+
+.fullscreen-btn:hover {
+  border-color: #2ca1c0;
+  color: #fff;
+}
+
 .finish-btn {
   border: 0;
   background: linear-gradient(#f86d74, #e1414a);
@@ -1369,18 +1436,21 @@ onBeforeUnmount(() => {
   text-transform: uppercase;
 }
 
-.palette-grid {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
+/* Задания идут столбцом, одно под другим: так список читается как
+   оглавление и не «прыгает» при разном количестве заданий. */
+.palette-list {
+  display: flex;
+  flex-direction: column;
   gap: 7px;
 }
 
 .palette-cell {
   display: flex;
   align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
+  justify-content: flex-start;
+  width: 100%;
+  height: 38px;
+  padding: 0 14px;
   border: 0;
   border-radius: 5px;
   background: #1e325a;
@@ -1770,8 +1840,29 @@ onBeforeUnmount(() => {
   font-size: 13px;
 }
 
-.save-btn {
+.clear-btn {
   margin-left: auto;
+  border: 1px solid #c6d3e4;
+  background: #fff;
+  padding: 10px 18px;
+  color: #40506b;
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.clear-btn:hover:not(:disabled) {
+  border-color: #1e325a;
+  color: #1e325a;
+}
+
+.clear-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.save-btn {
+  margin-left: 10px;
   border: 0;
   background: linear-gradient(#2ca1c0, #0c81a0);
   padding: 11px 26px;
@@ -1898,6 +1989,11 @@ onBeforeUnmount(() => {
     font-size: 12px;
   }
 
+  .fullscreen-btn {
+    padding: 7px 10px;
+    font-size: 11px;
+  }
+
   .station-main {
     flex-direction: column;
     overflow-y: auto;
@@ -1910,9 +2006,15 @@ onBeforeUnmount(() => {
     padding: 12px;
   }
 
-  .palette-grid {
-    display: flex;
-    flex-wrap: wrap;
+  .palette-list {
+    flex-flow: row wrap;
+  }
+
+  .palette-cell {
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
   }
 
   .palette-legend {
@@ -1947,6 +2049,11 @@ onBeforeUnmount(() => {
   .save-btn {
     padding: 10px 16px;
     font-size: 14px;
+  }
+
+  .clear-btn {
+    padding: 9px 12px;
+    font-size: 13px;
   }
 }
 </style>

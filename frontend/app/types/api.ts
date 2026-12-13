@@ -665,6 +665,8 @@ export interface AssignmentResponse {
   start_time: string | null
   deadline: string | null
   soft_deadline?: string | null
+  /** Длительность экзамена в минутах; null — по предмету или крайней дате. */
+  duration_minutes?: number | null
   max_attempts: number | null
   show_answers: boolean
   /** Показывать ли ученику авторское решение после сдачи. */
@@ -697,6 +699,8 @@ export interface AssignmentCreate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
+  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
+  duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
   show_solution?: boolean
@@ -715,6 +719,8 @@ export interface AssignmentBulkCreate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
+  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
+  duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
   show_solution?: boolean
@@ -734,6 +740,8 @@ export interface AssignmentUpdate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
+  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
+  duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
   show_solution?: boolean

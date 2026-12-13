@@ -48,6 +48,27 @@ const hasCode = ref<boolean | undefined>(undefined)
 const hasComment = ref<boolean | undefined>(undefined)
 const search = ref('')
 
+// Переход из аналитики: сразу показываем ответы конкретного ученика по
+// выбранному варианту, чтобы не искать их в общей очереди вручную.
+const route = useRoute()
+const presetStudentId = typeof route.query.student_id === 'string'
+  ? route.query.student_id
+  : undefined
+const presetVariantRaw = Number(route.query.test_template_id)
+const presetVariantId = Number.isFinite(presetVariantRaw) && presetVariantRaw > 0
+  ? presetVariantRaw
+  : undefined
+if (presetStudentId) {
+  studentId.value = presetStudentId
+}
+if (presetVariantId != null) {
+  variantId.value = presetVariantId
+}
+const presetState = route.query.review_state
+if (presetState === 'active' || presetState === 'done' || presetState === 'all') {
+  reviewState.value = presetState
+}
+
 const columns: TableColumn<ReviewQueueItem>[] = [
   { id: 'student', header: sortableHeader('Ученик'), enableSorting: true, accessorFn: row => row.student_username ?? '' },
   { id: 'variant', header: sortableHeader('Вариант'), enableSorting: true, accessorFn: row => row.variant_title ?? '' },

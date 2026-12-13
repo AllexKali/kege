@@ -10,11 +10,11 @@
 истории попыток и старта прохождения.
 """
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Iterable, Optional
 import uuid
 
-from sqlalchemy import func
+from sqlalchemy import and_, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 
@@ -129,11 +129,12 @@ async def finalize_expired_attempts(
 ) -> int:
     """Завершает незавершённые попытки с истёкшим временем окончания.
 
-    Проверяются только назначения с ``deadline <= now``. Пустые сохранённые
+    Проверяются назначения с ``deadline <= now`` и попытки, у которых истекла
+    заданная ``duration_minutes`` от ``started_at``. Пустые сохранённые
     строки удаляются, чтобы очищенное учеником поле не считалось ответом.
-    Время завершения фиксируется ровно временем окончания: попытка считается сданной
-    в момент, когда время на вариант истекло, независимо от того, когда
-    преподаватель открыл аналитику.
+    Время завершения фиксируется ровно временем окончания (более ранним из
+    дедлайна и длительности): попытка считается сданной в момент, когда время
+    на вариант истекло, независимо от того, когда преподаватель открыл аналитику.
 
     За один вызов обрабатывается не более ``limit`` попыток (по умолчанию
     ``DEFAULT_FINALIZE_BATCH_SIZE``). Это важно при дедлайне: если закрывать все
@@ -152,16 +153,33 @@ async def finalize_expired_attempts(
 
     batch_size = DEFAULT_FINALIZE_BATCH_SIZE if limit is None else max(1, int(limit))
     now = datetime.utcnow()
+    # Попытка истекает по жёсткому сроку назначения или по длительности,
+    # отсчитанной от её начала. Длительность позволяет задавать экзамен
+    # короче/длиннее 3 ч 55 мин, не привязывая таймер к абсолютному сроку.
+    duration_end = TestAttempt.started_at + func.make_interval(
+        0, 0, 0, 0, 0, Assignment.duration_minutes
+    )
     stmt = (
         select(TestAttempt, Assignment)
         .join(Assignment, Assignment.id == TestAttempt.assignment_id)
         .where(
-            Assignment.deadline.is_not(None),
-            Assignment.deadline <= now,
             TestAttempt.finished_at.is_(None),
+            or_(
+                and_(
+                    Assignment.deadline.is_not(None),
+                    Assignment.deadline <= now,
+                ),
+                and_(
+                    Assignment.duration_minutes.is_not(None),
+                    duration_end <= now,
+                ),
+            ),
         )
-        # Сначала самые старые дедлайны: так просроченные работы не копятся.
-        .order_by(Assignment.deadline.asc(), TestAttempt.started_at.asc())
+        # Сначала самые старые сроки: так просроченные работы не копятся.
+        .order_by(
+            Assignment.deadline.asc().nulls_last(),
+            TestAttempt.started_at.asc(),
+        )
         .limit(batch_size)
         # Несколько процессов API могут проверять один дедлайн одновременно.
         # Заблокированную попытку обработает только один процесс.
@@ -265,7 +283,16 @@ async def finalize_expired_attempts(
             score += float(answer.points or 0.0)
 
         attempt.score = score
-        attempt.finished_at = assignment.deadline
+        # Фиксируем фактическое время окончания: более раннее из жёсткого
+        # срока и конца отведённой на попытку длительности.
+        attempt_end = assignment.deadline
+        if assignment.duration_minutes:
+            duration_limit = attempt.started_at + timedelta(
+                minutes=assignment.duration_minutes
+            )
+            if attempt_end is None or duration_limit < attempt_end:
+                attempt_end = duration_limit
+        attempt.finished_at = attempt_end
         finalized += 1
         events.append(
             (

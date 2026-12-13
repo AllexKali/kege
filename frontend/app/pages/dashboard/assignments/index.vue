@@ -602,6 +602,12 @@ function openAssignment(assignment: AssignmentResponse) {
               <p class="text-muted">
                 Время окончания: {{ formatDateTime(row.original.deadline) }}
               </p>
+              <p
+                v-if="row.original.duration_minutes != null"
+                class="text-muted"
+              >
+                Длительность: {{ row.original.duration_minutes }} мин
+              </p>
             </div>
           </template>
 

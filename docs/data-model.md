@@ -337,6 +337,7 @@
 | `mode` | `String` | `trainer` (тренажёр), `exam` (проверочная) или `simulation` (станция КЕГЭ) |
 | `start_time` | `DateTime`, NULL | Время начала доступа |
 | `deadline` | `DateTime`, NULL | Дедлайн |
+| `duration_minutes` | `Integer`, NULL | Длительность экзамена в минутах (от начала попытки; не больше дедлайна) |
 | `max_attempts` | `Integer` | Лимит попыток |
 | `show_answers` | `Boolean` | Показывать ли правильные ответы |
 | `allow_resubmit_part2` | `Boolean` | Разрешить досылать Часть 2 |

@@ -288,6 +288,50 @@ async def test_expired_attempt_is_finalized_from_history(
     assert row["finished_at"] is not None
 
 
+async def test_expired_attempt_by_duration_is_finalized(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """Попытка закрывается и по длительности назначения, а не только по deadline."""
+    import uuid
+
+    from app.core.database import AsyncSessionLocal
+    from app.models.models import TestAttempt
+
+    aid = enrolled_assignment["assignment_id"]
+    patched = await client.patch(
+        f"/api/v1/assignments/{aid}",
+        json={"duration_minutes": 1},
+        headers=teacher_headers,
+    )
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["duration_minutes"] == 1
+
+    started = await _start(client, student_headers, aid)
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+    save = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 200, save.text
+
+    started_at = datetime.utcnow() - timedelta(minutes=5)
+    async with AsyncSessionLocal() as session:
+        attempt = await session.get(TestAttempt, uuid.UUID(attempt_id))
+        assert attempt is not None
+        attempt.started_at = started_at
+        await session.commit()
+
+    history = await client.get("/api/v1/attempts/", headers=student_headers)
+    assert history.status_code == 200, history.text
+    row = next(item for item in history.json() if item["attempt_id"] == attempt_id)
+    assert row["is_finished"] is True
+    finished_at = datetime.fromisoformat(row["finished_at"])
+    expected = started_at + timedelta(minutes=1)
+    assert abs((finished_at - expected).total_seconds()) < 1
+
+
 async def test_finalize_expired_attempts_is_batched(
     client, teacher_headers, student_headers, enrolled_assignment
 ):

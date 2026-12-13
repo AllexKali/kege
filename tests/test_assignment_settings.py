@@ -126,6 +126,42 @@ async def test_start_time_must_be_before_deadline(client, teacher_headers, enrol
     assert r.status_code == 400
 
 
+async def test_duration_minutes_saved_and_cleared(client, teacher_headers, enrolled_assignment):
+    """Длительность экзамена задаётся вручную и снимается без ограничения 3 ч 55 мин."""
+    aid = enrolled_assignment["assignment_id"]
+
+    saved = await client.patch(
+        f"/api/v1/assignments/{aid}",
+        json={"duration_minutes": 300},
+        headers=teacher_headers,
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["duration_minutes"] == 300
+
+    detail = await client.get(f"/api/v1/assignments/{aid}", headers=teacher_headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["duration_minutes"] == 300
+
+    cleared = await client.patch(
+        f"/api/v1/assignments/{aid}",
+        json={"duration_minutes": None},
+        headers=teacher_headers,
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["duration_minutes"] is None
+
+
+async def test_duration_minutes_validation(client, teacher_headers, enrolled_assignment):
+    aid = enrolled_assignment["assignment_id"]
+    for value in (0, -5, 10081):
+        resp = await client.patch(
+            f"/api/v1/assignments/{aid}",
+            json={"duration_minutes": value},
+            headers=teacher_headers,
+        )
+        assert resp.status_code == 422, (value, resp.text)
+
+
 # =====================================================================
 # Количество попыток
 # =====================================================================

@@ -6,8 +6,8 @@
 - **Frontend (`/frontend`)**: Nuxt 4, Nuxt UI v4 (Tailwind CSS), Vue 3 SPA, Vitest. API calls proxied to backend in dev.
 - **Monitoring (`/monitoring`)**: Grafana Alloy → Loki → Grafana. JSON logs are collected by Alloy.
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
-- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `b6c7d8e9f0a1`.
-- **Tests (`/tests`)**: 45 pytest files (plus `conftest.py`). Frontend tests live in `frontend/tests/` (`*.spec.ts`).
+- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `c9d0e1f2a3b4`.
+- **Tests (`/tests`)**: 46 pytest files (plus `conftest.py`). Frontend tests live in `frontend/tests/` (`*.spec.ts`).
 - **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`, `student-submissions.md`, `media-storage.md`. Read the index first.
 
 ## Verification & Workflow Commands
@@ -126,9 +126,9 @@
 
 ## Branches & Releases
 
-- `main` — release `v0.13.0` (дополнительные поля ответа: комментарий, код, вложения сдачи), head migration `e1f2a3b4c5d6`.
+- `main` — release `v0.20.0` (длительность экзамена в назначении, переход из аналитики к проверке, станция КЕГЭ: полноэкранный режим, «Очистить» и вертикальный список заданий), head migration `c9d0e1f2a3b4`.
 - `tutor-cabinet-phase-1` — tutor cabinet phase 1 (API, schemas, 7 new tables, migration `d1a2b3c4e5f6`, draft `docs/tutor-cabinet.md`). **Not merged into `main`.** Documented as the next stage.
-- Keep `v0.13.0` on `main`.
+- Keep `v0.20.0` on `main`.
 
 ## Known Limitations
 

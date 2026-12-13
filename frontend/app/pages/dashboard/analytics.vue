@@ -749,6 +749,24 @@ function openStudentCard(submission: AnalyticsSubmission) {
   studentCardOpen.value = true
 }
 
+/**
+ * Прямой переход к ручной проверке работы ученика.
+ *
+ * Очередь фильтруется по ученику и варианту, поэтому учителю не нужно
+ * заново искать работу в общем списке. `review_state=active` оставляет
+ * только ответы, которые ещё ждут проверки.
+ */
+function reviewQueueLink(submission: AnalyticsSubmission) {
+  const query: Record<string, string> = {
+    student_id: submission.student_id,
+    review_state: 'active'
+  }
+  if (analytics.value?.test_template_id != null) {
+    query.test_template_id = String(analytics.value.test_template_id)
+  }
+  return { path: '/dashboard/reviews', query }
+}
+
 async function openReview(submission: AnalyticsSubmission) {
   if (!submission.attempt_id) {
     return
@@ -1720,6 +1738,15 @@ onMounted(() => {
                         size="xs"
                         :disabled="!submission.has_attempt"
                         @click="openReview(submission)"
+                      />
+                      <UButton
+                        label="Проверить"
+                        icon="i-lucide-clipboard-check"
+                        color="primary"
+                        variant="ghost"
+                        size="xs"
+                        :disabled="!submission.has_attempt"
+                        :to="reviewQueueLink(submission)"
                       />
                     </div>
                   </td>

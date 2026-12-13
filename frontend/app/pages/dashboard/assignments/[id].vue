@@ -11,6 +11,7 @@ import type {
   StartedAttempt
 } from '~/types/api'
 import type { ExtendedAnswer } from '~/utils/answerWidgets'
+import { examEndsAt } from '~/utils/examTimer'
 import { httpStatus, isRetryableError } from '~/utils/httpRetry'
 import {
   readAttemptDraft,
@@ -342,7 +343,12 @@ onBeforeUnmount(() => {
   persistDraftNow()
 })
 
-const deadlineMs = computed(() => parseUtc(assignment.value?.deadline)?.getTime() ?? null)
+const deadlineMs = computed(() => examEndsAt({
+  deadline: assignment.value?.deadline,
+  startedAt: attempt.value?.started_at,
+  durationMinutes: assignment.value?.duration_minutes,
+  subject: assignment.value?.subject
+}))
 const remainingMs = computed(() =>
   deadlineMs.value == null ? null : deadlineMs.value - now.value
 )
@@ -1760,6 +1766,16 @@ async function finishExpiredModal() {
                 class="size-4 text-muted shrink-0"
               />
               <span>Время окончания: {{ formatDateTime(assignment.deadline) }}</span>
+            </div>
+            <div
+              v-if="assignment.duration_minutes != null"
+              class="flex items-center gap-2 text-toned"
+            >
+              <UIcon
+                name="i-lucide-timer"
+                class="size-4 text-muted shrink-0"
+              />
+              <span>Длительность экзамена: {{ assignment.duration_minutes }} мин</span>
             </div>
             <div
               v-if="isStudent && remainingMs != null"

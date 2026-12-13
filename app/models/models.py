@@ -672,6 +672,9 @@ class Assignment(Base):
     deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
     # РњСЏРіРєРёР№ СЂРµРєРѕРјРµРЅРґСѓРµРјС‹Р№ СЃСЂРѕРє; hard deadline РѕСЃС‚Р°С‘С‚СЃСЏ РіСЂР°РЅРёС†РµР№ РґРѕСЃС‚СѓРїР°.
     soft_deadline: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    # Длительность экзамена в минутах. None — таймер считается по крайней мере
+    # срока (deadline) или по длительности предмета по умолчанию.
+    duration_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Сколько попыток разрешено ученику (None — без ограничений)
     max_attempts: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     # Показывать ли ученику правильные ответы после сдачи

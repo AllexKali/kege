@@ -47,6 +47,9 @@ const studentIds = ref<string[]>([])
 const startTime = ref('')
 const softDeadline = ref('')
 const deadline = ref('')
+// Длительность экзамена вводится строкой, чтобы пустое поле означало
+// «по предмету / крайней дате», а не 0.
+const durationInput = ref('')
 const limitAttempts = ref(false)
 const maxAttempts = ref(1)
 const showAnswers = ref(true)
@@ -74,6 +77,35 @@ const targetLabel = computed(() => {
     return ''
   }
   return a.group_id != null ? `Группа: ${a.group_name ?? a.group_id}` : `Ученик: ${a.student_username ?? a.student_id}`
+})
+
+// Название выбранного варианта и дата назначения / отложенного открытия.
+const selectedVariant = computed(
+  () => variants.value.find(item => item.id === variantId.value) ?? null
+)
+const variantLabel = computed(
+  () => props.assignment?.variant_title ?? selectedVariant.value?.title ?? ''
+)
+const assignmentDateLabel = computed(() => {
+  const created = props.assignment?.created_at
+  return formatDateTime(created ?? new Date().toISOString())
+})
+const startTimeLabel = computed(() => {
+  const iso = localInputToUtc(startTime.value)
+  return iso ? formatDateTime(iso) : ''
+})
+
+/** Длительность экзамена из поля ввода; null — использовать значение по умолчанию. */
+const durationMinutes = computed<number | null>(() => {
+  const raw = durationInput.value.trim()
+  if (!raw) {
+    return null
+  }
+  const value = Number(raw)
+  if (!Number.isFinite(value) || value < 1) {
+    return null
+  }
+  return Math.round(value)
 })
 
 async function loadMeta() {
@@ -108,6 +140,7 @@ watch(open, (value) => {
     startTime.value = utcToLocalInput(a.start_time)
     softDeadline.value = utcToLocalInput(a.soft_deadline)
     deadline.value = utcToLocalInput(a.deadline)
+    durationInput.value = a.duration_minutes != null ? String(a.duration_minutes) : ''
     limitAttempts.value = a.max_attempts != null
     maxAttempts.value = a.max_attempts ?? 1
     showAnswers.value = a.show_answers
@@ -125,6 +158,7 @@ watch(open, (value) => {
     startTime.value = ''
     softDeadline.value = ''
     deadline.value = ''
+    durationInput.value = ''
     limitAttempts.value = false
     maxAttempts.value = 1
     showAnswers.value = true
@@ -162,6 +196,12 @@ function validate(startIso: string | null, softIso: string | null, deadlineIso: 
   if (softIso && deadlineIso && softIso >= deadlineIso) {
     return 'Мягкий срок должен быть раньше крайнего срока'
   }
+  if (durationInput.value.trim() && durationMinutes.value == null) {
+    return 'Длительность экзамена — целое число минут не меньше 1'
+  }
+  if (durationMinutes.value != null && durationMinutes.value > 10080) {
+    return 'Длительность экзамена не может превышать 10080 минут (7 дней)'
+  }
   return null
 }
 
@@ -186,6 +226,7 @@ async function save() {
         start_time: startIso,
         soft_deadline: softIso,
         deadline: deadlineIso,
+        duration_minutes: durationMinutes.value,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
         show_solution: showSolution.value,
@@ -202,6 +243,7 @@ async function save() {
         start_time: startIso,
         soft_deadline: softIso,
         deadline: deadlineIso,
+        duration_minutes: durationMinutes.value,
         max_attempts: limitAttempts.value ? maxAttempts.value : null,
         show_answers: showAnswers.value,
         show_solution: showSolution.value,
@@ -228,6 +270,7 @@ async function save() {
           start_time: startIso,
           soft_deadline: softIso,
           deadline: deadlineIso,
+          duration_minutes: durationMinutes.value,
           max_attempts: limitAttempts.value ? maxAttempts.value : null,
           show_answers: showAnswers.value,
           show_solution: showSolution.value,
@@ -287,6 +330,15 @@ async function save() {
             <p class="text-muted mt-1">
               {{ targetLabel }}
             </p>
+            <p class="text-muted mt-1">
+              Дата назначения: {{ assignmentDateLabel }}
+            </p>
+            <p
+              v-if="startTimeLabel"
+              class="text-primary mt-1"
+            >
+              Доступ откроется: {{ startTimeLabel }}
+            </p>
           </div>
           <p class="text-xs text-muted">
             Вариант и цель назначения изменить нельзя — создайте новое назначение.
@@ -310,6 +362,30 @@ async function save() {
               class="w-full"
             />
           </UFormField>
+
+          <div
+            v-if="variantId != null"
+            class="rounded-lg border border-default bg-elevated/40 p-3 text-sm"
+          >
+            <p class="font-medium text-highlighted">
+              {{ variantLabel || 'Выбранный вариант' }}
+            </p>
+            <p class="text-muted mt-1">
+              Дата назначения: {{ assignmentDateLabel }}
+            </p>
+            <p
+              v-if="startTimeLabel"
+              class="text-primary mt-1"
+            >
+              Доступ откроется: {{ startTimeLabel }}
+            </p>
+            <p
+              v-else
+              class="text-muted mt-1"
+            >
+              Вариант будет доступен сразу после назначения.
+            </p>
+          </div>
 
           <UFormField label="Кому назначить">
             <div class="flex gap-2">
@@ -430,6 +506,22 @@ async function save() {
             />
           </UFormField>
         </div>
+
+        <UFormField
+          v-if="mode !== 'trainer'"
+          label="Длительность экзамена, минут"
+          help="Если заполнено, таймер считается от начала попытки ученика. Крайний срок остаётся жёсткой границей. Пусто — длительность по предмету (информатика — 235 минут)."
+        >
+          <UInput
+            v-model="durationInput"
+            type="number"
+            min="1"
+            max="10080"
+            placeholder="Например, 235"
+            icon="i-lucide-timer"
+            class="w-full sm:w-56"
+          />
+        </UFormField>
 
         <div class="space-y-3 rounded-lg border border-default p-4">
           <USwitch

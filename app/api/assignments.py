@@ -35,6 +35,15 @@ class AssignmentCreate(BaseModel):
     start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается для учеников")
     soft_deadline: Optional[datetime] = Field(None, description="РњСЏРіРєРёР№ СЂРµРєРѕРјРµРЅРґСѓРµРјС‹Р№ СЃСЂРѕРє")
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
+    duration_minutes: Optional[int] = Field(
+        None,
+        ge=1,
+        le=10080,
+        description=(
+            "Длительность экзамена в минутах. Если задана, таймер попытки "
+            "считается от её начала; крайний срок остаётся жёсткой границей"
+        ),
+    )
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
     show_solution: bool = Field(
@@ -81,6 +90,12 @@ class AssignmentUpdate(BaseModel):
     start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается")
     soft_deadline: Optional[datetime] = Field(None, description="Мягкий рекомендуемый срок")
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
+    duration_minutes: Optional[int] = Field(
+        None,
+        ge=1,
+        le=10080,
+        description="Длительность экзамена в минутах (None — по предмету или дедлайну)",
+    )
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено")
     show_answers: Optional[bool] = Field(None, description="Показывать ли правильные ответы")
     show_solution: Optional[bool] = Field(None, description="Показывать ли авторское решение")
@@ -104,6 +119,15 @@ class AssignmentBulkCreate(BaseModel):
     start_time: Optional[datetime] = Field(None, description="Доступен с — когда вариант открывается для учеников")
     soft_deadline: Optional[datetime] = Field(None, description="Мягкий рекомендуемый срок")
     deadline: Optional[datetime] = Field(None, description="Время окончания — когда вариант закрывается")
+    duration_minutes: Optional[int] = Field(
+        None,
+        ge=1,
+        le=10080,
+        description=(
+            "Длительность экзамена в минутах. Если задана, таймер попытки "
+            "считается от её начала; крайний срок остаётся жёсткой границей"
+        ),
+    )
     max_attempts: Optional[int] = Field(None, ge=1, description="Сколько попыток разрешено (None — без ограничений)")
     show_answers: bool = Field(True, description="Показывать ли ученику правильные ответы после сдачи")
     show_solution: bool = Field(
@@ -149,6 +173,7 @@ class AssignmentResponse(BaseModel):
     start_time: Optional[datetime]
     deadline: Optional[datetime]
     soft_deadline: Optional[datetime] = None
+    duration_minutes: Optional[int] = None
     max_attempts: Optional[int]
     show_answers: bool
     show_solution: bool = False
@@ -228,6 +253,7 @@ async def _serialize_assignments(
             start_time=a.start_time,
             soft_deadline=a.soft_deadline,
             deadline=a.deadline,
+            duration_minutes=a.duration_minutes,
             max_attempts=a.max_attempts,
             show_answers=a.show_answers,
             show_solution=a.show_solution,
@@ -327,6 +353,7 @@ async def create_assignment(
         start_time=assignment_in.start_time,
         soft_deadline=assignment_in.soft_deadline,
         deadline=assignment_in.deadline,
+        duration_minutes=assignment_in.duration_minutes,
         max_attempts=assignment_in.max_attempts,
         show_answers=assignment_in.show_answers,
         show_solution=assignment_in.show_solution,
@@ -498,6 +525,7 @@ async def create_assignments_bulk(
                 start_time=assignment_in.start_time,
                 soft_deadline=assignment_in.soft_deadline,
                 deadline=assignment_in.deadline,
+                duration_minutes=assignment_in.duration_minutes,
                 max_attempts=assignment_in.max_attempts,
                 show_answers=assignment_in.show_answers,
                 show_solution=assignment_in.show_solution,
@@ -518,6 +546,7 @@ async def create_assignments_bulk(
                 start_time=assignment_in.start_time,
                 soft_deadline=assignment_in.soft_deadline,
                 deadline=assignment_in.deadline,
+                duration_minutes=assignment_in.duration_minutes,
                 max_attempts=assignment_in.max_attempts,
                 show_answers=assignment_in.show_answers,
                 show_solution=assignment_in.show_solution,
@@ -643,6 +672,8 @@ async def update_assignment(
         assignment.soft_deadline = data.soft_deadline
     if "deadline" in data.model_fields_set:
         assignment.deadline = data.deadline
+    if "duration_minutes" in data.model_fields_set:
+        assignment.duration_minutes = data.duration_minutes
     if "max_attempts" in data.model_fields_set:
         assignment.max_attempts = data.max_attempts
     if "show_answers" in data.model_fields_set and data.show_answers is not None:
