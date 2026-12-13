@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
 
+const blankSampleUrl = '/img/blank.png'
+
 /**
  * Полноэкранный сценарий станции КЕГЭ:
  * 1) номер бланка регистрации (13 цифр);
@@ -228,7 +230,7 @@ function goBackStage(): void {
             Введите номер вашего бланка регистрации
           </p>
           <img
-            src="/img/blank.png"
+            :src="blankSampleUrl"
             alt="Образец бланка регистрации"
             class="blank-sample"
           >
