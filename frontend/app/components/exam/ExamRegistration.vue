@@ -227,6 +227,11 @@ function goBackStage(): void {
           <p class="lead">
             Введите номер вашего бланка регистрации
           </p>
+          <img
+            src="/img/blank.png"
+            alt="Образец бланка регистрации"
+            class="blank-sample"
+          >
           <div class="blank-inputs">
             <input
               ref="blank1Ref"
@@ -669,6 +674,13 @@ function goBackStage(): void {
   font-weight: 600;
 }
 
+.blank-sample {
+  max-width: 100%;
+  height: auto;
+  border-radius: 8px;
+  margin-bottom: 12px;
+}
+
 .blank-inputs {
   display: flex;
   flex-wrap: wrap;
@@ -1077,7 +1089,7 @@ function goBackStage(): void {
 
 .back-link {
   position: absolute;
-  bottom: 34px;
+  bottom: 84px;
   left: 30px;
   border: 0;
   background: none;

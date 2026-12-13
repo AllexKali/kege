@@ -1230,6 +1230,8 @@ onBeforeUnmount(() => {
 .exam-station {
   box-sizing: border-box;
   min-height: 100dvh;
+  user-select: none;
+  -webkit-user-select: none;
   background: #eef3fa;
   color: #1e325a;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif;
