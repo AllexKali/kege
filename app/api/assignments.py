@@ -264,7 +264,6 @@ async def _serialize_assignments(
             allow_resubmit_part2=a.allow_resubmit_part2,
             mode=a.mode,
             show_intro=a.show_intro,
-            created_at=getattr(a, "created_at", None),
             subject=subject_map.get(a.test_template_id),
         )
         for a in assignments
