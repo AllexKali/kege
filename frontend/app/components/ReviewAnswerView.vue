@@ -147,6 +147,14 @@ onBeforeUnmount(() => {
   }
 })
 
+watch(() => props.activeAnnotationId, (id) => {
+  if (!id) {
+    return
+  }
+  const element = document.querySelector(`[data-annotation-id="${id}"]`)
+  element?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+})
+
 /**
  * Считает диапазон выделения относительно текста контейнера подполя.
  * Возвращает ``null``, если выделение пустое или выходит за пределы контейнера.
