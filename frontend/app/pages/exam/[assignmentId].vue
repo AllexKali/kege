@@ -1628,7 +1628,7 @@ onBeforeUnmount(() => {
   text-transform: uppercase;
 }
 
-.palette-progress {
+.task-palette .palette-progress {
   padding: 8px 10px;
   margin-bottom: 6px;
   border-radius: 6px;
