@@ -6,7 +6,7 @@
 - **Frontend (`/frontend`)**: Nuxt 4, Nuxt UI v4 (Tailwind CSS), Vue 3 SPA, Vitest. API calls proxied to backend in dev.
 - **Monitoring (`/monitoring`)**: Grafana Alloy → Loki → Grafana. JSON logs are collected by Alloy.
 - **Nginx (`/nginx`)**: Reverse proxy and SSL termination for the production stack (`docker-compose.prod.yml`).
-- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `d0e1f2a3b4c5`.
+- **Migrations (`/migrations/versions`)**: Linear Alembic chain. Head on `main` is `a1b2c3d4e5f7`.
 - **Tests (`/tests`)**: 46 pytest files (plus `conftest.py`). Frontend tests live in `frontend/tests/` (`*.spec.ts`).
 - **Docs (`/docs`)**: `documentation-index.md`, `business-domain.md`, `backend-architecture.md`, `api-overview.md`, `business-events.md`, `analytics-mastery.md`, `data-model.md`, `answer-types.md`, `student-submissions.md`, `media-storage.md`. Read the index first.
 

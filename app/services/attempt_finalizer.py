@@ -16,6 +16,8 @@ import uuid
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.checksum import attempt_checksum as _attempt_checksum
 from sqlalchemy.future import select
 
 from app.core.business_log import log_event
@@ -293,6 +295,7 @@ async def finalize_expired_attempts(
             if attempt_end is None or duration_limit < attempt_end:
                 attempt_end = duration_limit
         attempt.finished_at = attempt_end
+        attempt.checksum = _attempt_checksum(tasks, list(answers_by_attempt.get(attempt.id, ())))
         finalized += 1
         events.append(
             (

@@ -20,6 +20,7 @@ const columns: TableColumn<AttemptSummary>[] = [
   { id: 'test', header: sortableHeader('Тестовый'), enableSorting: true, accessorFn: row => row.test_score ?? -1 },
   { id: 'started', accessorKey: 'started_at', header: sortableHeader('Начата'), enableSorting: true },
   { id: 'finished', accessorKey: 'finished_at', header: sortableHeader('Завершена'), enableSorting: true },
+  { id: 'checksum', accessorKey: 'checksum', header: sortableHeader('Контр. сумма') },
   { id: 'actions', header: '' }
 ]
 

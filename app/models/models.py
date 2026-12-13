@@ -837,6 +837,9 @@ class TestAttempt(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     finished_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    # Контрольная сумма, сформированная на основе сохранённых ответов
+    # (КЕГЭ). Формат xx-xx-xx-xx-xx; используется для сверки с бланком.
+    checksum: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
 
     answers: Mapped[List["StudentAnswer"]] = relationship("StudentAnswer", back_populates="attempt", cascade="all, delete-orphan")
 

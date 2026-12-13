@@ -1,3 +1,4 @@
+import hashlib
 from datetime import datetime
 from typing import Dict, List, Optional
 import uuid
@@ -13,6 +14,7 @@ from app.core.database import get_db
 from app.api.access import can_access_student
 from app.api.deps import get_current_user
 from app.api.score_scales import convert_primary_score
+from app.core.checksum import attempt_checksum
 from app.core.grading import (
     STATUS_AWAITING_REVIEW,
     grade_task_answer,
@@ -274,6 +276,7 @@ async def _attempt_score(session: AsyncSession, attempt_id: uuid.UUID) -> float:
     return float(total)
 
 
+
 def _task_max_points(task: Task) -> float:
     """Максимум баллов задания: явный ``max_score`` или легаси-логика."""
     return task_max_points_for(task.number, task.key, task.max_score)
@@ -301,6 +304,7 @@ async def _submit_result_payload(
         # Тестовый балл по шкале перевода (ТЗ, раздел 12); None — шкалы нет.
         "test_score": await _test_score_for_attempt(session, attempt),
         "finished_at": attempt.finished_at,
+        "checksum": attempt.checksum,
     }
 
 
@@ -1142,6 +1146,7 @@ async def submit_test_attempt(
     await session.flush()
     attempt.score = await _attempt_score(session, attempt.id)
     attempt.finished_at = datetime.utcnow()
+    attempt.checksum = attempt_checksum(tasks, list(answers_by_task.values()))
 
     await session.commit()
     await session.refresh(attempt)
@@ -1433,6 +1438,7 @@ class AttemptSummary(BaseModel):
     allow_resubmit_part2: bool = False
     started_at: datetime
     finished_at: Optional[datetime] = None
+    checksum: Optional[str] = None
 
 
 @router.get("/", response_model=List[AttemptSummary])
@@ -1510,6 +1516,7 @@ async def list_my_attempts(
                 ),
                 started_at=a.started_at,
                 finished_at=a.finished_at,
+                checksum=a.checksum,
             )
         )
     return summaries

@@ -115,6 +115,12 @@ function exit(): void {
         <p class="answered-line">
           Дано ответов <strong>{{ answeredCount }}/{{ taskCount }}</strong>
         </p>
+        <p
+          v-if="result?.checksum"
+          class="checksum-line"
+        >
+          Контрольная сумма: <strong>{{ result.checksum }}</strong>
+        </p>
 
         <div class="summary">
           <div class="summary-left">

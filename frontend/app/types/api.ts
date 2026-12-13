@@ -818,6 +818,8 @@ export interface AttemptResult {
   /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
   test_score?: number | null
   finished_at: string
+  /** Контрольная сумма (КЕГЭ), формат xx-xx-xx-xx-xx. */
+  checksum?: string | null
 }
 
 /** Результат проверки одного задания в режиме тренажёра. */
@@ -962,6 +964,8 @@ export interface AttemptSummary {
   review_status?: AttemptReviewStatus | null
   started_at: string
   finished_at: string | null
+  /** Контрольная сумма (КЕГЭ), формат xx-xx-xx-xx-xx. */
+  checksum?: string | null
 }
 
 /** Строка очереди проверки: Часть 2 и ответы Части 1 для комментария (ТЗ, раздел 10.1). */
