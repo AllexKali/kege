@@ -83,7 +83,10 @@ let expiredAttemptId: string | null = null
 const stationRoot = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
 const helpOpen = ref(false)
+const instructionOpen = ref(false)
+const helpSlide = ref(0)
 const paletteRef = ref<HTMLElement | null>(null)
+const taskPaletteRef = ref<HTMLElement | null>(null)
 
 const canUseStation = computed(() => !auth.isTeacher.value)
 
@@ -546,8 +549,23 @@ async function toggleFullscreen(): Promise<void> {
 }
 
 function scrollPalette(delta: number): void {
-  paletteRef.value?.scrollBy({ top: delta, behavior: 'smooth' })
+  taskPaletteRef.value?.scrollBy({ top: delta, behavior: 'smooth' })
 }
+
+const helpSlides = [
+  {
+    title: 'Инструкция к заданиям КИМ',
+    body: 'В экзаменационных заданиях используются следующие соглашения: логические связки «и», «или», «если…, то…», «тогда и только тогда»; приоритеты арифметических операций; единицы измерения и обозначения. Перед началом работы ознакомьтесь с регламентом и справочными материалами.'
+  },
+  {
+    title: 'Интерфейс станции КЕГЭ',
+    body: 'В шапке отображается таймер, номер КИМ и номер бланка. Слева — список заданий и счётчик «Дано ответов». В центре — условие задания и файлы. Справа внизу — поле ввода ответа и кнопки «Очистить» и «Сохранить ответ».'
+  },
+  {
+    title: 'Ввод ответов',
+    body: 'Краткий ответ вводится в однострочное поле. Табличный ответ (задания 25–27) вводится в сетку; поддерживается вставка из буфера обмена. Недопустимые символы не сохраняются.'
+  }
+]
 
 function applyStarted(started: StartedAttempt): void {
   attempt.value = started
@@ -868,14 +886,13 @@ onBeforeUnmount(() => {
           class="station-timer"
           :class="`station-timer--${timerTone}`"
         >
-          <span class="station-timer__icon">⏳</span>
           <span class="station-timer__value">{{ timerLabel }}</span>
         </div>
         <button
           type="button"
           class="help-btn"
           aria-label="Справка по интерфейсу"
-          @click="helpOpen = true"
+          @click="helpSlide = 0; helpOpen = true"
         >
           ?
         </button>
@@ -898,6 +915,7 @@ onBeforeUnmount(() => {
 
       <div class="station-main">
         <aside
+          ref="taskPaletteRef"
           class="task-palette"
           aria-label="Навигация по заданиям"
         >
@@ -1308,15 +1326,67 @@ onBeforeUnmount(() => {
     </div>
 
     <div
+      v-if="instructionOpen"
+      class="help-modal"
+      @click.self="instructionOpen = false"
+    >
+      <div class="help-card instruction-card">
+        <h3>Инструкция к заданиям КИМ</h3>
+        <p>Перед началом работы. В заданиях используются следующие соглашения.</p>
+        <ol class="instruction-list">
+          <li>
+            <strong>Обозначения для логических связок (операций):</strong>
+            <ul>
+              <li>а) отрицание (инверсия, логическое НЕ) обозначается ¬ (например, ¬А);</li>
+              <li>б) конъюнкция (логическое умножение, логическое И) обозначается ∧ (например, А ∧ В) либо & (например, А & В);</li>
+              <li>в) дизъюнкция (логическое сложение, логическое ИЛИ) обозначается ∨ (например, А ∨ В) либо | (например, А | В);</li>
+              <li>г) следование (импликация) обозначается → (например, А → В);</li>
+              <li>д) тождество обозначается ≡ (например, A ≡ B); выражение A ≡ B истинно тогда и только тогда, когда значения A и B совпадают (либо они оба истинны, либо они оба ложны);</li>
+              <li>е) символ 1 используется для обозначения истины (истинного высказывания); символ 0 – для обозначения лжи (ложного высказывания).</li>
+            </ul>
+          </li>
+          <li>Два логических выражения, содержащие переменные, называются равносильными (эквивалентными), если значения этих выражений совпадают при любых значениях переменных. Так, выражения А → В и (¬А) ∨ В равносильны, а А ∨ В и А ∧ В неравносильны (значения выражений разные, например, при А = 1, В = 0).</li>
+          <li>Приоритеты логических операций: инверсия (отрицание), конъюнкция (логическое умножение), дизъюнкция (логическое сложение), импликация (следование), тождество. Таким образом, ¬А ∧ В ∨ С ∧ D означает то же, что и ((¬А) ∧ В) ∨ (С ∧ D). Возможна запись А ∧ В ∧ С вместо (А ∧ В) ∧ С. То же относится и к дизъюнкции: возможна запись А ∨ В ∨ С вместо (А ∨ В) ∨ С.</li>
+          <li>Обозначения Мбайт и Кбайт используются в традиционном для информатики смысле – как обозначения единиц измерения, соотношение которых с единицей «байт» выражается степенью двойки.</li>
+        </ol>
+        <button
+          type="button"
+          class="help-close"
+          @click="instructionOpen = false"
+        >
+          Закрыть
+        </button>
+      </div>
+    </div>
+
+    <div
       v-if="helpOpen"
       class="help-modal"
       @click.self="helpOpen = false"
     >
       <div class="help-card">
-        <h3>Справка по интерфейсу станции КЕГЭ</h3>
-        <p>Используйте список заданий слева для навигации, стрелки для перехода между заданиями, кнопку «Завершить экзамен досрочно» для сдачи. Таймер показывает оставшееся время.</p>
+        <h3>{{ helpSlides[helpSlide].title }}</h3>
+        <p>{{ helpSlides[helpSlide].body }}</p>
+        <div class="help-nav">
+          <button
+            type="button"
+            :disabled="helpSlide === 0"
+            @click="helpSlide -= 1"
+          >
+            ←
+          </button>
+          <span>{{ helpSlide + 1 }} / {{ helpSlides.length }}</span>
+          <button
+            type="button"
+            :disabled="helpSlide === helpSlides.length - 1"
+            @click="helpSlide += 1"
+          >
+            →
+          </button>
+        </div>
         <button
           type="button"
+          class="help-close"
           @click="helpOpen = false"
         >
           Закрыть
