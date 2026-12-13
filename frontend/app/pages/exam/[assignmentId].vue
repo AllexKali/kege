@@ -503,7 +503,7 @@ async function saveActiveAnswer(): Promise<void> {
   }
   markDraftPending(task.task_id)
   persistDraftNow()
-  await syncDraft(true)
+  await syncDraft(false)
 }
 
 /** Есть ли что очищать в текущем ответе. */
