@@ -83,7 +83,6 @@ let expiredAttemptId: string | null = null
 const stationRoot = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
 const helpOpen = ref(false)
-const focusWarning = ref(false)
 const paletteRef = ref<HTMLElement | null>(null)
 
 const canUseStation = computed(() => !auth.isTeacher.value)
@@ -546,16 +545,6 @@ async function toggleFullscreen(): Promise<void> {
   }
 }
 
-function onVisibilityChange(): void {
-  if (document.visibilityState === 'hidden') {
-    focusWarning.value = true
-  }
-}
-
-function onFocusLost(): void {
-  focusWarning.value = true
-}
-
 function scrollPalette(delta: number): void {
   paletteRef.value?.scrollBy({ top: delta, behavior: 'smooth' })
 }
@@ -748,8 +737,6 @@ onMounted(() => {
   window.addEventListener('pagehide', persistDraftNow)
   document.addEventListener('visibilitychange', retryPendingDraftWhenVisible)
   document.addEventListener('fullscreenchange', syncFullscreenState)
-  document.addEventListener('visibilitychange', onVisibilityChange)
-  window.addEventListener('blur', onFocusLost)
   syncFullscreenState()
   draftRetryTimer = setInterval(retryPendingDraft, 12_000)
   void load()
@@ -772,8 +759,6 @@ onBeforeUnmount(() => {
   window.removeEventListener('pagehide', persistDraftNow)
   document.removeEventListener('visibilitychange', retryPendingDraftWhenVisible)
   document.removeEventListener('fullscreenchange', syncFullscreenState)
-  document.removeEventListener('visibilitychange', onVisibilityChange)
-  window.removeEventListener('blur', onFocusLost)
   persistDraftNow()
 })
 </script>
@@ -782,6 +767,9 @@ onBeforeUnmount(() => {
   <div
     ref="stationRoot"
     class="exam-station"
+    @copy.prevent
+    @cut.prevent
+    @contextmenu.prevent
   >
     <div
       v-if="loading"
