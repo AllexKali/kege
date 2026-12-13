@@ -83,6 +83,7 @@ let expiredAttemptId: string | null = null
 const stationRoot = ref<HTMLElement | null>(null)
 const isFullscreen = ref(false)
 const helpOpen = ref(false)
+const introOpen = ref(false)
 const instructionOpen = ref(false)
 const helpSlide = ref(0)
 const paletteRef = ref<HTMLElement | null>(null)
@@ -568,6 +569,8 @@ const helpSlides = [
 ]
 
 function applyStarted(started: StartedAttempt): void {
+  introOpen.value = true
+
   attempt.value = started
   activeIndex.value = 0
   const localDraft = readAttemptDraft(started.attempt_id)
@@ -1360,8 +1363,41 @@ onBeforeUnmount(() => {
     </div>
 
     <div
+      v-if="introOpen"
+      class="intro-overlay"
+    >
+      <div class="intro-card">
+        <h2>Инструкция к заданиям КИМ</h2>
+        <p>Перед началом работы. В заданиях используются следующие соглашения.</p>
+        <ol class="instruction-list">
+          <li>
+            <strong>Обозначения для логических связок (операций):</strong>
+            <ul>
+              <li>а) отрицание (инверсия, логическое НЕ) обозначается ¬ (например, ¬А);</li>
+              <li>б) конъюнкция (логическое умножение, логическое И) обозначается ∧ (например, А ∧ В) либо & (например, А & В);</li>
+              <li>в) дизъюнкция (логическое сложение, логическое ИЛИ) обозначается ∨ (например, А ∨ В) либо | (например, А | В);</li>
+              <li>г) следование (импликация) обозначается → (например, А → В);</li>
+              <li>д) тождество обозначается ≡ (например, A ≡ B); выражение A ≡ B истинно тогда и только тогда, когда значения A и B совпадают (либо они оба истинны, либо они оба ложны);</li>
+              <li>е) символ 1 используется для обозначения истины (истинного высказывания); символ 0 – для обозначения лжи (ложного высказывания).</li>
+            </ul>
+          </li>
+          <li>Два логических выражения, содержащие переменные, называются равносильными (эквивалентными), если значения этих выражений совпадают при любых значениях переменных. Так, выражения А → В и (¬А) ∨ В равносильны, а А ∨ В и А ∧ В неравносильны (значения выражений разные, например, при А = 1, В = 0).</li>
+          <li>Приоритеты логических операций: инверсия (отрицание), конъюнкция (логическое умножение), дизъюнкция (логическое сложение), импликация (следование), тождество. Таким образом, ¬А ∧ В ∨ С ∧ D означает то же, что и ((¬А) ∧ В) ∨ (С ∧ D). Возможна запись А ∧ В ∧ С вместо (А ∧ В) ∧ С. То же относится и к дизъюнкции: возможна запись А ∨ В ∨ С вместо (А ∨ В) ∨ С.</li>
+          <li>Обозначения Мбайт и Кбайт используются в традиционном для информатики смысле – как обозначения единиц измерения, соотношение которых с единицей «байт» выражается степенью двойки.</li>
+        </ol>
+        <button
+          type="button"
+          class="intro-close"
+          @click="introOpen = false"
+        >
+          Перейти к заданиям
+        </button>
+      </div>
+    </div>
+
+    <div
       v-if="helpOpen"
-      class="help-modal"
+      class="help-modal help-modal--fullscreen"
       @click.self="helpOpen = false"
     >
       <div class="help-card">
@@ -2391,5 +2427,55 @@ onBeforeUnmount(() => {
   font-size: 16px;
   font-weight: 600;
   cursor: pointer;
+}
+.intro-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: #1e325a;
+  color: #fff;
+  overflow-y: auto;
+}
+
+.intro-card {
+  width: min(900px, 95vw);
+  max-height: 90vh;
+  overflow-y: auto;
+  padding: 24px;
+  border-radius: 12px;
+  background: #fff;
+  color: #1e325a;
+}
+
+.intro-card h2 {
+  margin: 0 0 12px;
+  font-size: 22px;
+  font-weight: 700;
+}
+
+.intro-close {
+  margin-top: 12px;
+  padding: 10px 20px;
+  border: 0;
+  border-radius: 8px;
+  background: #2ca1c0;
+  color: #fff;
+  font-size: 16px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.help-modal--fullscreen {
+  padding: 24px;
+}
+
+.help-modal--fullscreen .help-card {
+  width: min(900px, 95vw);
+  max-height: 90vh;
+  overflow-y: auto;
 }
 </style>
