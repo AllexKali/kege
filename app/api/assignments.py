@@ -161,6 +161,7 @@ class AssignmentBulkCreate(BaseModel):
 
 class AssignmentResponse(BaseModel):
     id: int
+    created_at: datetime
     test_template_id: int
     variant_title: Optional[str] = None
     # Номер КИМ (из внешнего источника). Используется станцией КЕГЭ в шапке.
@@ -242,6 +243,7 @@ async def _serialize_assignments(
     return [
         AssignmentResponse(
             id=a.id,
+            created_at=a.created_at,
             test_template_id=a.test_template_id,
             variant_title=title_map.get(a.test_template_id),
             external_kim=kim_map.get(a.test_template_id),

@@ -653,6 +653,7 @@ export interface DeleteVariantResponse {
 
 export interface AssignmentResponse {
   id: number
+  created_at: string
   test_template_id: number
   variant_title: string | null
   /** Номер КИМ (из внешнего источника) — для шапки станции КЕГЭ. */

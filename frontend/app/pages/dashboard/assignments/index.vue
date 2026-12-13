@@ -1,10 +1,23 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, TableColumn } from '@nuxt/ui'
 import type { AssignmentMode, AssignmentResponse, AttemptSummary, GroupResponse } from '~/types/api'
+import { parseUtc } from '~/utils/datetime'
 
 definePageMeta({ title: 'Назначения' })
 
 const auth = useAuth()
+function assignmentDisplayTitle(item: AssignmentResponse): string {
+  const base = item.variant_title ?? `Вариант #${item.test_template_id}`
+  if (auth.isTeacher.value) {
+    return base
+  }
+  const source = item.start_time ?? item.created_at
+  const date = parseUtc(source)
+  const suffix = date
+    ? `${String(date.getDate()).padStart(2, '0')}.${String(date.getMonth() + 1).padStart(2, '0')}.${date.getFullYear()}`
+    : ''
+  return suffix ? `${base}_${suffix}` : base
+}
 const api = useAssignmentsApi()
 const attemptsApi = useAttemptsApi()
 const groupsApi = useGroupsApi()
@@ -47,7 +60,7 @@ const filtered = computed(() => {
     return items.value
   }
   return items.value.filter((item) => {
-    const variant = (item.variant_title ?? `Вариант #${item.test_template_id}`).toLowerCase()
+    const variant = assignmentDisplayTitle(item).toLowerCase()
     const target = (item.group_name ?? item.student_username ?? '').toLowerCase()
     return variant.includes(term) || target.includes(term)
   })
@@ -58,7 +71,7 @@ const columns: TableColumn<AssignmentResponse>[] = [
     id: 'variant',
     header: 'Вариант',
     enableSorting: true,
-    accessorFn: row => row.variant_title ?? `Вариант #${row.test_template_id}`
+    accessorFn: row => assignmentDisplayTitle(row)
   },
   { id: 'mode', header: 'Режим', enableSorting: true, accessorFn: row => modeLabel(row.mode) },
   { id: 'target', header: 'Кому', enableSorting: true, accessorFn: row => targetLabel(row) },
@@ -277,7 +290,7 @@ function menuItems(assignment: AssignmentResponse): DropdownMenuItem[][] {
 }
 
 function variantLabel(assignment: AssignmentResponse): string {
-  return assignment.variant_title ?? `Вариант #${assignment.test_template_id}`
+  return assignmentDisplayTitle(assignment)
 }
 
 function modeLabel(mode: AssignmentMode): string {
