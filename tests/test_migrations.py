@@ -9,8 +9,15 @@ from pathlib import Path
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture(autouse=True)
+def reset_db():
+    """Миграционные проверки читают файлы и не требуют пересоздания БД."""
+    yield
 
 
 def _script_directory() -> ScriptDirectory:

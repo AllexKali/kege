@@ -1324,6 +1324,92 @@ export interface AnalyticsStudentsResponse {
   students: AnalyticsStudentRow[]
 }
 
+/** Индивидуальный журнал ученика (/students/{id}/journal). */
+export interface StudentJournalResult {
+  attempt_id: string
+  assignment_id: number | null
+  date: string
+  subject: string
+  variant: { id: number, title: string | null }
+  score: number | null
+  finished: boolean
+}
+export interface StudentJournalTaskNumber {
+  number: number
+  solved: number
+  correct: number
+  total: number
+  correct_share: number
+}
+export interface StudentJournalDuration {
+  attempt_id: string
+  seconds: number
+}
+export interface StudentJournalHomework {
+  id: number
+  occurrence_start: string
+  assigned: boolean
+  submitted: boolean
+  on_time: boolean
+  score: number | null
+}
+export interface StudentJournalAttendance {
+  calendar_event_id: number
+  occurrence_start: string
+  attendance: 'present' | 'absent' | 'late' | 'excused'
+  grade: number | null
+}
+export interface StudentJournal {
+  results: StudentJournalResult[]
+  task_numbers: StudentJournalTaskNumber[]
+  dynamics: { date: string, score: number | null }[]
+  homework: StudentJournalHomework[]
+  durations: StudentJournalDuration[]
+  attendance: StudentJournalAttendance[]
+  lesson_work: {
+    records: StudentJournalAttendance[]
+    scale: { min: number, max: number }
+  }
+  parent_message: string | null
+}
+export type JournalSection = 'results' | 'task_numbers' | 'dynamics' | 'homework'
+  | 'durations' | 'attendance' | 'lesson_work' | 'parent_message'
+export interface StudentReportListItem {
+  id: string
+  period_from: string
+  period_to: string
+  expires_at: string | null
+  revoked_at: string | null
+}
+export interface StudentReportCreate {
+  period_from?: string
+  period_to?: string
+  expires_at?: string | null
+  sections_visibility: Partial<Record<JournalSection, boolean>>
+}
+export interface StudentReportCreated {
+  id: string
+  token: string
+  expires_at: string | null
+}
+export interface StudentPublicReport {
+  student: { id: string }
+  period: { from: string, to: string }
+  comparison_period: { from: string, to: string }
+  generated_at: string
+  visibility: Record<JournalSection, boolean>
+  comparison?: Partial<StudentJournal>
+  scale?: { min: number, max: number }
+  results?: StudentJournalResult[]
+  task_numbers?: StudentJournalTaskNumber[]
+  dynamics?: { date: string, score: number | null }[]
+  homework?: StudentJournalHomework[]
+  durations?: StudentJournalDuration[]
+  attendance?: StudentJournalAttendance[]
+  lesson_work?: StudentJournal['lesson_work']
+  parent_message?: string | null
+}
+
 /** Агрегат по одному номеру задания в решениях ученика. */
 export interface StudentTaskStat {
   subject: string

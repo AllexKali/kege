@@ -803,6 +803,88 @@ class CalendarHomework(Base):
     )
 
 
+class TeacherGradeScale(Base):
+    """Шкала оценки работы ученика на занятии, принадлежащая учителю."""
+
+    __tablename__ = "teacher_grade_scales"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, unique=True
+    )
+    min_value: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
+    max_value: Mapped[int] = mapped_column(Integer, default=5, server_default="5", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class CalendarLessonRecord(Base):
+    """Посещение и оценка ученика для конкретного вхождения занятия."""
+
+    __tablename__ = "calendar_lesson_records"
+    __table_args__ = (
+        UniqueConstraint("calendar_event_id", "occurrence_start", "student_id",
+                         name="uq_calendar_lesson_record_occurrence_student"),
+        CheckConstraint(
+            "attendance IN ('present', 'absent', 'late', 'excused')",
+            name="ck_calendar_lesson_record_attendance",
+        ),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    calendar_event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("calendar_events.id", ondelete="RESTRICT"), nullable=False, index=True
+    )
+    occurrence_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    attendance: Mapped[str] = mapped_column(String(16), default="present", server_default="present", nullable=False)
+    grade: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class ParentMessage(Base):
+    """Одно актуальное сообщение учителя родителю."""
+
+    __tablename__ = "parent_messages"
+    __table_args__ = (UniqueConstraint("teacher_id", "student_id", name="uq_parent_message_teacher_student"),)
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    content: Mapped[str] = mapped_column(Text, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+
+
+class StudentReport(Base):
+    """Публикация неизменяемого отчёта ученика."""
+
+    __tablename__ = "student_reports"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    student_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    created_by_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False, index=True)
+    period_from: Mapped[date] = mapped_column(Date, nullable=False)
+    period_to: Mapped[date] = mapped_column(Date, nullable=False)
+    sections_visibility: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
+class StudentReportSnapshot(Base):
+    """Снимок отчёта. Изменение и удаление запрещены триггером БД."""
+
+    __tablename__ = "student_report_snapshots"
+    report_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("student_reports.id", ondelete="RESTRICT"), primary_key=True
+    )
+    payload: Mapped[dict] = mapped_column(JSONB, nullable=False)
+    payload_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class TestAttempt(Base):
     __tablename__ = "test_attempts"
     # Индексы под реальные запросы прохождения:

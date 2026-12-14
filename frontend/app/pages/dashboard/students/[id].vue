@@ -6,7 +6,12 @@ import type {
   StudentAnalyticsAttempt,
   StudentTaskStat,
   StudentTasksAnalytics,
-  Subject
+  Subject,
+  StudentJournal,
+  StudentReportCreate,
+  StudentReportListItem,
+  JournalSection,
+  CalendarItem
 } from '~/types/api'
 
 import {
@@ -18,6 +23,7 @@ import {
 } from '~/utils/charts'
 import { parseUtc } from '~/utils/datetime'
 import { subjectName } from '~/utils/subjects'
+import { calendarEndExclusive, previousJournalPeriod } from '~/utils/studentJournal'
 
 definePageMeta({ title: 'Ученик', roles: ['teacher', 'admin'] })
 
@@ -26,6 +32,8 @@ const analyticsApi = useAnalyticsApi()
 const attemptsApi = useAttemptsApi()
 const subjectsApi = useSubjectsApi()
 const toast = useToast()
+const journalApi = useStudentReportsApi()
+const calendarApi = useCalendarApi()
 
 const studentId = computed(() => String(route.params.id ?? ''))
 const student = ref<StudentAnalytics | null>(null)
@@ -42,6 +50,162 @@ const reviewOpen = ref(false)
 const reviewLoading = ref(false)
 const review = ref<AttemptDetail | null>(null)
 const reviewTitle = ref('Разбор попытки')
+
+const journalFrom = ref(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10))
+const journalTo = ref(new Date().toISOString().slice(0, 10))
+const journal = ref<StudentJournal | null>(null)
+const previousJournal = ref<StudentJournal | null>(null)
+const journalLoading = ref(false)
+const journalError = ref('')
+const calendarLessons = ref<CalendarItem[]>([])
+const scaleMin = ref(1)
+const scaleMax = ref(5)
+const messageDraft = ref('')
+const reports = ref<StudentReportListItem[]>([])
+const reportToken = ref('')
+const reportExpiry = ref('')
+const reportSections = ref<Record<JournalSection, boolean>>({
+  results: true, task_numbers: true, dynamics: true, homework: true,
+  durations: true, attendance: true, lesson_work: true, parent_message: true
+})
+const reportBusy = ref(false)
+const reportOrigin = import.meta.client ? window.location.origin : ''
+const journalSections: { key: JournalSection, label: string }[] = [
+  { key: 'results', label: 'Результаты вариантов' },
+  { key: 'task_numbers', label: 'Номера заданий' },
+  { key: 'dynamics', label: 'Динамика' },
+  { key: 'homework', label: 'Домашние задания и сроки' },
+  { key: 'durations', label: 'Длительность попыток' },
+  { key: 'attendance', label: 'Посещение' },
+  { key: 'lesson_work', label: 'Работа на занятиях' },
+  { key: 'parent_message', label: 'Сообщение родителю' }
+]
+
+function previousPeriod() {
+  return previousJournalPeriod(journalFrom.value, journalTo.value)
+}
+
+function formatSeconds(seconds: number): string {
+  const minutes = Math.round(seconds / 60)
+  return minutes < 60 ? `${minutes} мин` : `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`
+}
+
+function lessonRecord(item: CalendarItem) {
+  return journal.value?.attendance.find(record =>
+    record.calendar_event_id === item.event_id && record.occurrence_start === item.occurrence_start
+  )
+}
+
+function parseGrade(value: unknown): number | null {
+  if (value === '' || value == null) {
+    return null
+  }
+  const parsed = Number(value)
+  return Number.isNaN(parsed) ? null : parsed
+}
+
+async function loadJournal() {
+  if (!studentId.value) return
+  journalLoading.value = true
+  journalError.value = ''
+  try {
+    const previous = previousPeriod()
+    const calendarToForApi = calendarEndExclusive(journalTo.value)
+    const [current, old, lessons, reportList] = await Promise.all([
+      journalApi.journal(studentId.value, journalFrom.value, journalTo.value),
+      journalApi.journal(studentId.value, previous.from, previous.to),
+      calendarApi.list(journalFrom.value, calendarToForApi),
+      journalApi.reports(studentId.value)
+    ])
+    journal.value = current
+    previousJournal.value = old
+    scaleMin.value = current.lesson_work.scale.min
+    scaleMax.value = current.lesson_work.scale.max
+    messageDraft.value = current.parent_message ?? ''
+    const groupIds = new Set((student.value?.groups ?? []).map(group => group.id))
+    calendarLessons.value = lessons.filter(item =>
+      item.kind === 'lesson'
+      && item.event_id != null
+      && (item.student_id === studentId.value || (item.group_id != null && groupIds.has(item.group_id)))
+    )
+    reports.value = reportList
+  } catch (err) {
+    journalError.value = apiErrorMessage(err, 'Не удалось загрузить журнал')
+  } finally {
+    journalLoading.value = false
+  }
+}
+
+async function saveScale() {
+  try {
+    await journalApi.scale(studentId.value, scaleMin.value, scaleMax.value)
+    toast.add({ title: 'Шкала сохранена', color: 'success' })
+  } catch (err) { toast.add({ title: 'Не удалось сохранить шкалу', description: apiErrorMessage(err), color: 'error' }) }
+}
+
+async function saveMessage() {
+  try {
+    await journalApi.message(studentId.value, messageDraft.value)
+    if (journal.value) journal.value.parent_message = messageDraft.value
+    toast.add({ title: 'Сообщение обновлено', color: 'success' })
+  } catch (err) { toast.add({ title: 'Не удалось сохранить сообщение', description: apiErrorMessage(err), color: 'error' }) }
+}
+
+async function saveLesson(item: CalendarItem, attendance: string, grade: number | null) {
+  if (!item.event_id || !item.occurrence_start) return
+  try {
+    await journalApi.lesson(studentId.value, item.event_id, {
+      occurrence_start: item.occurrence_start,
+      attendance: attendance as 'present' | 'absent' | 'late' | 'excused',
+      grade
+    })
+    await loadJournal()
+    toast.add({ title: 'Запись занятия сохранена', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось сохранить запись занятия',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  }
+}
+
+async function createReport() {
+  reportBusy.value = true
+  try {
+    const body: StudentReportCreate = {
+      period_from: journalFrom.value,
+      period_to: journalTo.value,
+      expires_at: reportExpiry.value ? new Date(`${reportExpiry.value}T23:59:59`).toISOString() : null,
+      sections_visibility: reportSections.value
+    }
+    const created = await journalApi.createReport(studentId.value, body)
+    reportToken.value = created.token
+    reports.value = await journalApi.reports(studentId.value)
+  } catch (err) {
+    toast.add({ title: 'Не удалось создать отчёт', description: apiErrorMessage(err), color: 'error' })
+  } finally {
+    reportBusy.value = false
+  }
+}
+
+async function revokeReport(report: StudentReportListItem) {
+  try {
+    await journalApi.revokeReport(studentId.value, report.id)
+    reports.value = await journalApi.reports(studentId.value)
+    toast.add({ title: 'Ссылка отозвана', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось отозвать ссылку',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  }
+}
+
+async function copyReportLink() {
+  if (reportToken.value) await navigator.clipboard.writeText(`${window.location.origin}/report/${reportToken.value}`)
+}
 
 const subjectCodes = computed(() => {
   const codes = new Set<string>()
@@ -333,9 +497,10 @@ async function openReview(attempt: StudentAnalyticsAttempt) {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   void loadSubjects()
-  void load()
+  await load()
+  await loadJournal()
   refreshTimer = setInterval(() => {
     void load(true)
   }, 5 * 60 * 1000)
@@ -348,9 +513,10 @@ onBeforeUnmount(() => {
   }
 })
 
-watch(studentId, () => {
+watch(studentId, async () => {
   selectedSubject.value = 'all'
-  void load()
+  await load()
+  await loadJournal()
 })
 </script>
 
@@ -574,6 +740,296 @@ watch(studentId, () => {
         title="Данных для графиков пока нет"
         description="Графики появятся после первой завершённой попытки ученика."
       />
+
+      <section class="space-y-4">
+        <div class="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 class="text-lg font-semibold text-highlighted">
+              Журнал ученика
+            </h2>
+            <p class="text-sm text-muted">
+              Текущий период сравнивается с предыдущим аналогичным периодом.
+            </p>
+          </div>
+          <div class="flex flex-wrap items-end gap-2">
+            <UFormField label="С">
+              <UInput
+                v-model="journalFrom"
+                type="date"
+              />
+            </UFormField>
+            <UFormField label="По">
+              <UInput
+                v-model="journalTo"
+                type="date"
+              />
+            </UFormField>
+            <UButton
+              label="Обновить журнал"
+              icon="i-lucide-calendar-days"
+              :loading="journalLoading"
+              @click="loadJournal"
+            />
+          </div>
+        </div>
+        <UAlert
+          v-if="journalError"
+          color="error"
+          :description="journalError"
+        />
+        <div
+          v-if="journal"
+          class="grid gap-4 md:grid-cols-2"
+        >
+          <UCard>
+            <template #header>
+              <h3 class="font-semibold">
+                Результаты по вариантам
+              </h3>
+            </template>
+            <div
+              v-if="journal.results.length"
+              class="space-y-2"
+            >
+              <div
+                v-for="result in journal.results"
+                :key="result.attempt_id"
+                class="flex justify-between gap-3 text-sm"
+              >
+                <span class="truncate">{{ result.variant.title || `Вариант #${result.variant.id}` }}</span>
+                <UBadge
+                  :label="result.finished ? String(result.score ?? '—') : 'Не завершён'"
+                  :color="result.finished ? 'success' : 'neutral'"
+                />
+              </div>
+            </div>
+            <p
+              v-else
+              class="text-sm text-muted"
+            >
+              Нет данных за период.
+            </p>
+          </UCard>
+          <UCard>
+            <template #header>
+              <h3 class="font-semibold">
+                Динамика
+              </h3>
+            </template>
+            <div
+              v-if="journal.dynamics.length"
+              class="flex h-32 items-end gap-1"
+            >
+              <div
+                v-for="point in journal.dynamics"
+                :key="`${point.date}-${point.score}`"
+                class="flex-1 rounded-t bg-primary/70"
+                :style="{ height: `${Math.max(8, Math.min(100, Number(point.score ?? 0) * 4))}%` }"
+                :title="`${point.date}: ${point.score ?? '—'}`"
+              />
+            </div>
+            <p
+              v-else
+              class="text-sm text-muted"
+            >
+              Нет завершённых попыток.
+            </p>
+            <p class="mt-2 text-xs text-muted">
+              Средний балл сейчас: {{ journal.dynamics.length ? (journal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / journal.dynamics.length).toFixed(1) : '—' }}; ранее: {{ previousJournal?.dynamics.length ? (previousJournal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / previousJournal.dynamics.length).toFixed(1) : '—' }}
+            </p>
+          </UCard>
+          <UCard>
+            <template #header>
+              <h3 class="font-semibold">
+                Номера заданий
+              </h3>
+            </template>
+            <div class="grid grid-cols-2 gap-2 text-sm">
+              <div
+                v-for="task in journal.task_numbers"
+                :key="task.number"
+                class="rounded bg-elevated p-2"
+              >
+                №{{ task.number }} — {{ Math.round(task.correct_share * 100) }}%
+              </div>
+            </div>
+          </UCard>
+          <UCard>
+            <template #header>
+              <h3 class="font-semibold">
+                ДЗ и длительность попыток
+              </h3>
+            </template>
+            <p class="text-sm">
+              Сдано в срок: {{ journal.homework.filter(item => item.submitted && item.on_time).length }} / {{ journal.homework.length || 0 }}
+            </p>
+            <div class="mt-2 space-y-1 text-sm">
+              <div
+                v-for="duration in journal.durations"
+                :key="duration.attempt_id"
+                class="flex justify-between"
+              >
+                <span>Попытка</span><span>{{ formatSeconds(duration.seconds) }}</span>
+              </div>
+            </div>
+            <p
+              v-if="!journal.durations.length"
+              class="mt-2 text-sm text-muted"
+            >
+              Длительность завершённых попыток не измерена.
+            </p>
+          </UCard>
+        </div>
+      </section>
+
+      <UCard v-if="journal">
+        <template #header>
+          <div class="flex items-center justify-between">
+            <h3 class="font-semibold">
+              Занятия и ручные записи
+            </h3><span class="text-sm text-muted">Шкала {{ scaleMin }}–{{ scaleMax }}</span>
+          </div>
+        </template>
+        <div class="mb-4 flex flex-wrap items-end gap-2">
+          <UFormField label="Мин. шкалы">
+            <UInput
+              v-model.number="scaleMin"
+              type="number"
+              min="0"
+              max="100"
+            />
+          </UFormField>
+          <UFormField label="Макс. шкалы">
+            <UInput
+              v-model.number="scaleMax"
+              type="number"
+              min="1"
+              max="100"
+            />
+          </UFormField>
+          <UButton
+            label="Сохранить шкалу"
+            variant="soft"
+            @click="saveScale"
+          />
+        </div>
+        <div
+          v-if="calendarLessons.length"
+          class="space-y-3"
+        >
+          <div
+            v-for="lesson in calendarLessons"
+            :key="`${lesson.event_id}-${lesson.occurrence_start}`"
+            class="flex flex-wrap items-center gap-2 border-t border-default pt-2"
+          >
+            <span class="min-w-40 text-sm">{{ formatDateTime(lesson.occurrence_start) }} · {{ lesson.title }}</span>
+            <USelect
+              :model-value="lessonRecord(lesson)?.attendance ?? 'present'"
+              :items="[{ value: 'present', label: 'Был' }, { value: 'absent', label: 'Отсутствовал' }, { value: 'late', label: 'Опоздал' }, { value: 'excused', label: 'Уважительная причина' }]"
+              value-key="value"
+              class="w-48"
+              @update:model-value="(value) => saveLesson(lesson, String(value), lessonRecord(lesson)?.grade ?? null)"
+            />
+            <UInput
+              :model-value="lessonRecord(lesson)?.grade == null ? '' : String(lessonRecord(lesson)?.grade)"
+              type="number"
+              :min="scaleMin"
+              :max="scaleMax"
+              placeholder="Оценка"
+              class="w-28"
+              @change="(event) => saveLesson(lesson, lessonRecord(lesson)?.attendance ?? 'present', parseGrade((event.target as HTMLInputElement).value))"
+            />
+          </div>
+        </div>
+        <p
+          v-else
+          class="text-sm text-muted"
+        >
+          Календарных занятий за период нет.
+        </p>
+        <div class="mt-4">
+          <UFormField label="Актуальное сообщение родителю">
+            <UTextarea
+              v-model="messageDraft"
+              :rows="3"
+              placeholder="Сообщение будет заменять предыдущее"
+              class="w-full"
+            />
+          </UFormField>
+          <UButton
+            class="mt-2"
+            label="Сохранить сообщение"
+            variant="soft"
+            @click="saveMessage"
+          />
+        </div>
+      </UCard>
+
+      <UCard>
+        <template #header>
+          <h3 class="font-semibold">
+            Отчёт для родителя
+          </h3>
+        </template>
+        <div class="grid gap-2 sm:grid-cols-2">
+          <label
+            v-for="section in journalSections"
+            :key="section.key"
+            class="flex items-center gap-2 text-sm"
+          ><UCheckbox v-model="reportSections[section.key]" />{{ section.label }}</label>
+        </div>
+        <div class="mt-4 flex flex-wrap items-end gap-2">
+          <UFormField label="Действует до (пусто — бессрочно)">
+            <UInput
+              v-model="reportExpiry"
+              type="date"
+            />
+          </UFormField>
+          <UButton
+            label="Создать ссылку"
+            icon="i-lucide-link"
+            :loading="reportBusy"
+            @click="createReport"
+          />
+        </div>
+        <UAlert
+          v-if="reportToken"
+          class="mt-4"
+          color="success"
+          title="Ссылка создана. Токен показывается только сейчас."
+        >
+          <template #description>
+            <div class="flex flex-wrap items-center gap-2">
+              <code class="break-all">{{ `${reportOrigin}/report/${reportToken}` }}</code><UButton
+                label="Копировать"
+                size="xs"
+                variant="soft"
+                @click="copyReportLink"
+              />
+            </div>
+          </template>
+        </UAlert>
+        <div
+          v-if="reports.length"
+          class="mt-4 space-y-2"
+        >
+          <div
+            v-for="report in reports"
+            :key="report.id"
+            class="flex flex-wrap items-center justify-between gap-2 rounded border border-default p-2 text-sm"
+          >
+            <span>{{ report.revoked_at ? 'Отозван' : 'Активен' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}</span>
+            <UButton
+              v-if="!report.revoked_at"
+              label="Отозвать"
+              color="error"
+              variant="ghost"
+              size="xs"
+              @click="revokeReport(report)"
+            />
+          </div>
+        </div>
+      </UCard>
 
       <UCard>
         <template #header>

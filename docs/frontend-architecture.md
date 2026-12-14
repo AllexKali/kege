@@ -50,7 +50,7 @@ frontend/
 │   ├── composables/      # useApi, useAuth, use*Api, useNavigation, ...
 │   ├── layouts/          # default.vue (публичный), dashboard.vue (кабинет)
 │   ├── middleware/       # auth.global.ts
-│   ├── pages/            # index, login, dashboard/*, exam/[assignmentId]
+│   ├── pages/            # index, login, dashboard/*, exam/[assignmentId], report/[token]
 │   ├── plugins/          # клиентские плагины
 │   ├── types/api.ts      # типы DTO backend
 │   └── utils/            # чистая логика (см. §7)
@@ -67,6 +67,14 @@ frontend/
 - `pages/dashboard.vue` + `pages/dashboard/**` — кабинет в `layout: dashboard`.
 - `pages/exam/[assignmentId].vue` — станция КЕГЭ, `layout: false`
   (полноэкранный режим).
+- `pages/report/[token].vue` — публичный snapshot-отчёт для родителя, `layout: false`
+  и `public: true`; страница не требует JWT и показывает только разделы,
+  включённые в снимок.
+
+В `pages/dashboard/students/[id].vue` расположен индивидуальный журнал:
+настраиваемый период с предыдущим сравнением, результаты, динамика, домашние
+задания, длительность попыток, календарные записи посещения и оценок, шкала,
+сообщение родителю и управление публичными snapshot-ссылками.
 
 Guard — `middleware/auth.global.ts`:
 
@@ -113,7 +121,9 @@ Guard — `middleware/auth.global.ts`:
 По одному на домен: `useUsersApi`, `useGroupsApi`, `useVariantsApi`,
 `useAssignmentsApi`, `useAttemptsApi`, `useAnalyticsApi`, `useConstructorApi`,
 `useKnowledgeApi`, `useReviewsApi`, `useScoreScalesApi`, `useSubjectsApi`,
-`useCalendarApi`, `useNotificationsApi`. Они не хранят глобальное состояние, а
+`useCalendarApi`, `useNotificationsApi`, `useStudentReportsApi`. Последний
+объединяет API индивидуального журнала ученика, ручных записей, шкалы,
+сообщения родителю и создания/отзыва публичных отчётов. Они не хранят глобальное состояние, а
 возвращают функции запросов; состояние страницы остаётся в `ref`/`reactive`
 самой страницы.
 
@@ -175,6 +185,7 @@ Guard — `middleware/auth.global.ts`:
 | `richText.ts` | Нормализация HTML редактора |
 | `mathFormula.ts` | LaTeX ↔ MathLive |
 | `datetime.ts` | Naive UTC ↔ локальное время |
+| `studentJournal.ts` | Границы текущего/предыдущего периода журнала и exclusive end календаря |
 | `examTimer.ts` | Расчёт оставшегося времени и границ экзамена |
 | `attemptDraftStorage.ts` | Черновики ответов в localStorage |
 | `httpRetry.ts` | Политика повторов для `useApi` |
