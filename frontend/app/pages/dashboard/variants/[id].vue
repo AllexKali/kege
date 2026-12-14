@@ -810,9 +810,15 @@ async function duplicateTask(task: TaskPreview) {
             @click="toggle(task.task_id)"
           >
             <UBadge
-              :label="String(task.number)"
+              :label="`№${task.order}`"
               color="primary"
               variant="solid"
+              size="sm"
+            />
+            <UBadge
+              :label="`ЕГЭ №${task.exam_number ?? task.number}`"
+              color="neutral"
+              variant="subtle"
               size="sm"
             />
             <span class="flex-1 min-w-0 truncate text-sm text-toned">
@@ -1035,9 +1041,15 @@ async function duplicateTask(task: TaskPreview) {
           >
             <div class="flex items-center gap-2">
               <UBadge
-                :label="String(task.number)"
+                :label="`№${task.order}`"
                 color="primary"
                 variant="solid"
+                size="sm"
+              />
+              <UBadge
+                :label="`ЕГЭ №${task.exam_number ?? task.number}`"
+                color="neutral"
+                variant="subtle"
                 size="sm"
               />
               <UBadge
