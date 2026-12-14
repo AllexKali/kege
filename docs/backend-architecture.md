@@ -1,6 +1,6 @@
 # Архитектура backend KEGE Platform
 
-Статус: **актуально для основной ветки `main` (тег `v0.13.0`, head миграций `e1f2a3b4c5d6`)**.  
+Статус: **актуально для основной ветки `main` (тег `v0.20.0`, head миграций `a1b2c3d4e5f7`)**.  
 Документ описывает backend как он есть в коде, а не проектное видение. Кабинет репетитора в `main` отсутствует: его код живёт в ветке `tutor-cabinet-phase-1`.
 
 Аудитория: разработчики, системные аналитики, тестировщики, девопсы.  
@@ -20,7 +20,7 @@
 - как устроены тесты и что они покрывают;
 - какие есть ограничения и технический долг.
 
-Frontend описан отдельно (планируется `frontend-architecture.md`); здесь — только точки интеграции.
+Frontend описан отдельно в [`frontend-architecture.md`](frontend-architecture.md); здесь — только точки интеграции.
 
 ---
 
@@ -39,6 +39,7 @@ Frontend описан отдельно (планируется `frontend-archite
 | JWT | python-jose[cryptography] | Подпись и проверка токенов |
 | Пароли | passlib[bcrypt], bcrypt 4.0.x | Хеширование |
 | HTTP-клиент | httpx ≥ 0.27 | Запросы к kompege.ru |
+| S3 | boto3 ≥ 1.36 | Объектное хранилище медиа (опционально) |
 | Формы/файлы | python-multipart | Загрузка файлов |
 | Тесты | pytest ≥ 8, pytest-asyncio ≥ 0.23 | Автотесты |
 | Логи | JSON-форматтер + uvicorn `--log-config` | Структурированные логи |
@@ -89,16 +90,19 @@ app/
 │   ├── groups.py               # группы и инвайт-коды
 │   ├── assignments.py          # назначения (одиночные и массовые)
 │   ├── attempts.py             # старт, черновик, сдача, проверка, разбор
+│   ├── answer_attachments.py   # вложения сдачи ученика (файлы к ответу)
 │   ├── analytics.py            # аналитика по всем срезам
+│   ├── analytics_mastery.py    # успешность по номерам заданий
 │   ├── tasks.py                # импорт КИМ, варианты, вложения, правка задания
 │   ├── constructor.py          # конструктор вариантов
-│   ├── knowledge.py            # база знаний заданий
+│   ├── knowledge.py            # база знаний заданий, импорт ФИПИ/kompege
 │   ├── subjects.py             # справочник предметов и переопределения
 │   ├── stimuli.py              # общие условия
 │   ├── media.py                # загрузка/раздача/удаление медиа
 │   ├── files.py                # файлы заданий и архив варианта
 │   ├── rubrics.py              # рубрики заданий
 │   ├── reviews.py              # ручная проверка Части 2
+│   ├── notifications.py        # лента уведомлений
 │   ├── score_scales.py         # шкалы перевода
 │   └── calendar.py             # календарь и повторения
 ├── core/
@@ -106,14 +110,18 @@ app/
 │   ├── database.py             # engine, AsyncSessionLocal, get_db
 │   ├── security.py             # bcrypt, JWT, генерация паролей
 │   ├── grading.py              # легаси-проверка + реестр стратегий
+│   ├── mastery.py              # математика отчёта «успешность по номерам»
+│   ├── checksum.py             # контрольная сумма ответов попытки
 │   ├── business_log.py         # log_event()
 │   ├── logging.py              # JsonFormatter
 │   ├── logging_config.json     # конфиг uvicorn
 │   └── login_throttle.py       # защита от перебора
 ├── models/
-│   └── models.py               # все SQLAlchemy-модели (~930 строк)
+│   └── models.py               # все SQLAlchemy-модели (~1130 строк)
 ├── schemas/
 │   ├── answer_spec.py          # answer_spec, scoring_config, валидация
+│   ├── submission.py           # submission_config (доп. каналы сдачи)
+│   ├── notification.py         # уведомления
 │   ├── user.py                 # пользователи, токены, предметы
 │   ├── student_profile.py      # профиль ученика
 │   ├── review.py               # проверка Части 2
@@ -121,8 +129,11 @@ app/
 │   └── score_scale.py          # шкалы
 ├── services/
 │   ├── kege_importer.py        # импорт КИМ с kompege.ru
+│   ├── fipi_importer.py        # импорт заданий ФИПИ (дедупликация, черновики)
+│   ├── fipi_source.py          # источник ФИПИ (парсер банка)
 │   ├── file_service.py         # скачивание/кэш файлов, архив варианта
 │   ├── media_service.py        # хранилище медиа: local / S3
+│   ├── submission_config.py    # слияние и нормализация конфига сдачи
 │   ├── attempt_finalizer.py    # закрытие просроченных попыток
 │   └── numbering.py            # номера в базе знаний
 └── subjects/
@@ -133,7 +144,7 @@ app/
     └── social_studies/         # профиль обществознания
 
 migrations/versions/            # Alembic-миграции (линейная цепочка)
-tests/                          # pytest (37 файлов + conftest.py)
+tests/                          # pytest (46 файлов + conftest.py)
 frontend/                       # Nuxt 4 SPA
 monitoring/                     # Alloy, Grafana, Loki
 nginx/                          # reverse proxy (prod)
@@ -149,10 +160,10 @@ nginx/                          # reverse proxy (prod)
 
 - `create_app(*, docs_enabled=None)` собирает FastAPI-приложение;
 - `app = create_app()` — экземпляр для uvicorn (`app.main:app`);
-- версия OpenAPI — `1.0.0` (не путать с релизным тегом `v0.13.0`);
+- версия OpenAPI — `1.0.0` (не путать с релизным тегом `v0.20.0`);
 - `docs_enabled` управляет `/docs`, `/redoc`, `/openapi.json`; в проде `DOCS_ENABLED=false`;
 - CORS настраивается из `settings.cors_origins_list`;
-- подключены 19 роутеров (см. раздел 9);
+- подключены 21 роутер (см. раздел 9);
 - `GET /` — приветствие;
 - `GET /health` — проверка БД (`SELECT 1`), при ошибке `503`.
 
@@ -226,7 +237,7 @@ nginx/                          # reverse proxy (prod)
 | `REMOTE_FILE_CACHE_TTL_SECONDS` | `604800` (7 дней) | TTL кэша |
 | `LOGIN_PROTECTION_ENABLED` | `True` | Защита от перебора |
 | `LOGIN_MAX_ATTEMPTS` | `5` | Неудач на логин |
-| `LOGIN_IP_MAX_ATTEMPTS` | `20` | Неудач на IP |
+| `LOGIN_IP_MAX_ATTEMPTS` | `20` (в коде/dev); `200` в `docker-compose.prod.yml` | Неудач на IP |
 | `LOGIN_WINDOW_SECONDS` | `300` | Окно |
 | `LOGIN_LOCKOUT_SECONDS` | `300` | Блокировка |
 | `WEB_CONCURRENCY` | `2` (в Dockerfile) | Число воркеров uvicorn |
@@ -272,13 +283,13 @@ AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, expire_
 
 | Группа | Модели |
 |--------|--------|
-| Пользователи | `Role`, `User`, `user_roles` |
+| Пользователи | `Role`, `User`, `user_roles`, `Notification` |
 | Предметы | `Subject`, `SubjectProfileRecord`, `SubjectTaskSetting`, `UserSubject` |
 | Группы | `Group`, `group_students`, `StudentSource`, `StudentProfile` |
 | Задания | `Task`, `TaskFile`, `MediaAsset`, `Stimulus` |
 | Варианты | `TestTemplate`, `TestTemplateTask` |
 | Назначения | `Assignment` |
-| Попытки | `TestAttempt`, `StudentAnswer` |
+| Попытки | `TestAttempt`, `AttemptTaskConfig`, `StudentAnswer`, `AnswerAttachment` |
 | Проверка | `Rubric`, `RubricCriterion`, `Review`, `ReviewCriterionScore`, `ReviewAnnotation` |
 | Шкалы | `ScoreScale`, `ScoreScaleSetting` |
 | Календарь | `CalendarEvent`, `CalendarEventOverride`, `CalendarHomework` |
@@ -289,8 +300,8 @@ AsyncSessionLocal = async_sessionmaker(bind=engine, class_=AsyncSession, expire_
 
 - Скрипты — `migrations/versions/`.
 - Цепочка линейная, один head.
-- На `main` head — `e1f2a3b4c5d6`.
-- На `tutor-cabinet-phase-1` head — `d1a2b3c4e5f6`.
+- На `main` head — `a1b2c3d4e5f7` (цепочка: `… → c1d2e3f4a5b6 → c9d0e1f2a3b4 → d0e1f2a3b4c5 → a1b2c3d4e5f7`).
+- На `tutor-cabinet-phase-1` head — `d1a2b3c4e5f6` (в `main` отсутствует).
 - Контейнер `web` при старте выполняет `alembic upgrade head` (см. `Dockerfile` CMD).
 - Новая миграция:
 
@@ -371,6 +382,7 @@ def require_role(required_role: str):
 | `can_access_student(session, user, student_id)` | Админ — любой; сам ученик; создатель; участник группы учителя |
 | `can_manage_stimulus(user, stimulus)` | Автор стимула или админ |
 | `can_manage_task(session, user, task)` | Автор задания с доступом к предмету или админ |
+| `can_edit_task(session, user, task)` | Правка задания: автор, админ или учитель предмета для задания ФИПИ |
 
 Ключевое правило `can_access_student`:
 
@@ -389,7 +401,7 @@ User.created_by_id == current_user.id → True
 `app/core/login_throttle.py`:
 
 - `login_throttle` — по логину: 5 неудач за 300 с → блокировка 300 с;
-- `ip_throttle` — по IP: 20 неудач за 300 с → блокировка 300 с;
+- `ip_throttle` — по IP: 20 неудач за 300 с → блокировка 300 с (в продакшн-стеке `LOGIN_IP_MAX_ATTEMPTS` по умолчанию 200, чтобы за одним NAT не блокировалась вся школа; в коде/dev — 20);
 - состояние в памяти процесса, не переживает перезапуск;
 - при нескольких воркерах лимиты не общие — известное ограничение;
 - `client_key(request)` учитывает `X-Forwarded-For` (nginx перезаписывает заголовок).
@@ -418,6 +430,7 @@ User.created_by_id == current_user.id → True
 | `groups` | `/api/v1/groups` | Groups | Группы и инвайт-коды | Авторизованные / teacher |
 | `assignments` | `/api/v1/assignments` | Assignments | Назначения | teacher/admin |
 | `attempts` | `/api/v1/attempts` | Attempts & Solving | Прохождение и разбор | Авторизованные |
+| `answer_attachments` | `/api/v1/attempts` | Attempts & Solving | Вложения сдачи ученика | Владелец попытки / staff с доступом |
 | `analytics` | `/api/v1/analytics` | Analytics | Аналитика | teacher/admin, ученик — себя |
 | `analytics_mastery` | `/api/v1/analytics` | Analytics | Успешность по номерам (mastery) | teacher/admin |
 | `tasks` | `/api/v1/tasks` | Tasks / Import | Импорт КИМ, варианты, вложения | teacher/admin |
@@ -430,6 +443,7 @@ User.created_by_id == current_user.id → True
 | `rubrics` | `/api/v1/tasks` | Rubrics | Рубрики заданий | teacher/admin |
 | `reviews` | `/api/v1/reviews` | Reviews | Ручная проверка Части 2 | teacher/admin |
 | `score_scales` | `/api/v1/score-scales` | Score scales | Шкалы перевода | teacher/admin |
+| `notifications` | `/api/v1/notifications` | Notifications | Лента уведомлений | Авторизованные |
 | `calendar` | `/api/v1/calendar` | Calendar | Календарь | teacher/admin / участники |
 
 Несколько роутеров делят префикс: `tasks`, `constructor`, `rubrics` — `/api/v1/tasks`; `analytics`, `analytics_mastery` — `/api/v1/analytics`. FastAPI объединяет их по путям, конфликтов нет.
@@ -455,8 +469,8 @@ User.created_by_id == current_user.id → True
 | POST | `/api/v1/users/bulk` | teacher/admin |
 | PATCH | `/api/v1/users/{user_id}` | teacher/admin |
 | DELETE | `/api/v1/users/{user_id}` | teacher/admin |
-| GET | `/api/v1/users/{user_id}/subjects` | teacher/admin |
-| PUT | `/api/v1/users/{user_id}/subjects` | teacher/admin |
+| GET | `/api/v1/users/{user_id}/subjects` | admin |
+| PUT | `/api/v1/users/{user_id}/subjects` | admin |
 
 #### Student profiles
 
@@ -499,6 +513,8 @@ User.created_by_id == current_user.id → True
 | POST | `/api/v1/attempts/{attempt_id}/submit` | Владелец попытки |
 | PUT | `/api/v1/attempts/{attempt_id}/answers` | Владелец попытки |
 | POST | `/api/v1/attempts/{attempt_id}/check` | Владелец попытки |
+| POST | `/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments` | Владелец попытки |
+| DELETE | `/api/v1/attempts/{attempt_id}/answers/{task_id}/attachments/{attachment_id}` | Владелец попытки |
 | GET | `/api/v1/attempts/` | Авторизованные (свои) |
 | GET | `/api/v1/attempts/{attempt_id}` | Владелец после сдачи / teacher / admin |
 
@@ -516,6 +532,7 @@ User.created_by_id == current_user.id → True
 | GET | `/api/v1/analytics/variants/{test_template_id}` | teacher/admin |
 | GET | `/api/v1/analytics/groups/{group_id}/tasks-stats` | teacher/admin |
 | GET | `/api/v1/analytics/attempts/{attempt_id}/details` | teacher/admin |
+| GET | `/api/v1/analytics/task-mastery` | teacher/admin |
 
 #### Tasks / Import
 
@@ -526,7 +543,7 @@ User.created_by_id == current_user.id → True
 | GET | `/api/v1/tasks/variants/{variant_id}` | Автор / публичный / admin |
 | PATCH | `/api/v1/tasks/variants/{variant_id}` | Автор / admin |
 | DELETE | `/api/v1/tasks/variants/{variant_id}` | Автор / admin |
-| PATCH | `/api/v1/tasks/{task_id}` | teacher/admin + автор задания |
+| PATCH | `/api/v1/tasks/{task_id}` | Автор с доступом к предмету; ФИПИ — учитель предмета; admin |
 | POST | `/api/v1/tasks/{task_id}/files` | Автор задания / admin |
 | DELETE | `/api/v1/tasks/{task_id}/files/{file_id}` | Автор задания / admin |
 
@@ -540,6 +557,8 @@ User.created_by_id == current_user.id → True
 | POST | `/api/v1/tasks/variants/{variant_id}/reorder` | Автор варианта |
 | GET | `/api/v1/tasks/variants/{variant_id}/export` | Автор / публичный / admin |
 | POST | `/api/v1/tasks/variants/import-json` | teacher/admin |
+| POST | `/api/v1/tasks/variants/import-fipi` | teacher/admin |
+| POST | `/api/v1/tasks/variants/{variant_id}/publish` | Автор варианта / admin |
 | POST | `/api/v1/tasks/variants/{variant_id}/duplicate` | Автор / admin |
 | POST | `/api/v1/tasks/variants/{variant_id}/tasks/{task_id}/duplicate` | Автор варианта |
 
@@ -554,6 +573,9 @@ User.created_by_id == current_user.id → True
 | DELETE | `/api/v1/knowledge/tasks/{task_id}` | Автор задания / admin |
 | POST | `/api/v1/knowledge/variants/from-tasks` | teacher/admin |
 | POST | `/api/v1/knowledge/variants/{variant_id}/tasks/bulk` | Автор варианта |
+| GET | `/api/v1/knowledge/fipi/options` | teacher/admin |
+| POST | `/api/v1/knowledge/fipi/import` | teacher/admin |
+| POST | `/api/v1/knowledge/kompege-task/import` | teacher/admin |
 
 #### Subjects / Stimuli / Rubrics
 
@@ -605,6 +627,14 @@ User.created_by_id == current_user.id → True
 | GET | `/api/v1/files/variant/{template_id}/archive` | Админ / автор или публичный вариант / ученик с попыткой |
 | GET | `/api/v1/files/{file_id}` | Без авторизации (непредсказуемый UUID; нужен для `<img src>`) |
 
+#### Notifications
+
+| Метод | Путь | Доступ |
+|-------|------|--------|
+| GET | `/api/v1/notifications` | Авторизованные (свои) |
+| POST | `/api/v1/notifications/{notification_id}/read` | Владелец уведомления |
+| POST | `/api/v1/notifications/read-all` | Авторизованные (свои) |
+
 > Некоторые роутеры (`media`, `stimuli`, `subjects`, `score_scales`) дублируют пути с завершающим слэшем и без него; дубли скрыты из OpenAPI (`include_in_schema=False`) для совместимости клиентов.
 
 ### 9.3. Соглашения по ответам
@@ -630,6 +660,8 @@ User.created_by_id == current_user.id → True
 | `answer_spec.py` | `MatchingSpec`, `GapTableSpec`, `SequenceOrderSpec`, `MultiSelectSpec`, `ShortTextSpec`, `ExtendedSpec`, `validate_task_config` |
 | `user.py` | `UserCreate`, `UserUpdate`, `Token`, `UserResponse`, `PasswordPolicy`, `SubjectResponse` |
 | `student_profile.py` | `StudentProfileUpdate`, `StudentSourceCreate/Response` |
+| `submission.py` | `submission_config`: секции `comment`/`files`/`code`, `review_policy`, нормализация |
+| `notification.py` | Уведомление: элементы ленты и счётчик непрочитанных |
 | `review.py` | Очередь, детали, сохранение, аннотации |
 | `rubric.py` | Рубрика и критерии |
 | `score_scale.py` | Шкала, строки, конвертация |
@@ -656,7 +688,8 @@ User.created_by_id == current_user.id → True
 - ровно одна цель (`group_id` XOR `student_id`) для одиночного;
 - хотя бы одна цель для массового;
 - `start_time < deadline`;
-- `start_time < soft_deadline < deadline`.
+- `start_time < soft_deadline < deadline`;
+- `duration_minutes` (если задана) — от 1 до 10080 минут.
 
 `CalendarEventCreate`:
 
@@ -710,10 +743,10 @@ User.created_by_id == current_user.id → True
 
 `finalize_expired_attempts(session, assignment_ids=None, student_ids=None, limit=None)`:
 
-- ищет незавершённые попытки по назначениям с `deadline <= now`;
-- удаляет пустые ответы;
+- ищет незавершённые попытки, у которых истёк `deadline` **или** `started_at + duration_minutes` (если длительность задана);
+- удаляет пустые ответы (учитываются `user_answer`, `payload`, `comment`, `code` и вложения — `answer_has_content`);
 - проверяет сохранённые ответы;
-- ставит `finished_at = deadline` (а не текущее время);
+- ставит `finished_at = min(deadline, started_at + duration_minutes)` (а не текущее время; если длительность не задана — `deadline`);
 - обрабатывает не более `limit` (по умолчанию 50) за вызов;
 - пишет событие `attempt_auto_submitted`.
 
@@ -970,12 +1003,12 @@ log_event("attempt_submitted", "попытка сдана", score=..., max_score
 - остальные ключи попадают в JSON;
 - уровень: `INFO` — действие, `WARNING` — отказ, `ERROR` — сбой.
 
-Полный список событий — в [`business-domain.md`](business-domain.md), раздел 11.2. Ключевые:
+Полный каталог событий — в [`business-events.md`](business-events.md); сводка — в [`business-domain.md`](business-domain.md), раздел 11.2. Ключевые:
 
 - вход/пароль: `login_success`, `login_failure`, `login_locked`, `login_blocked`, `password_changed`;
 - попытки: `attempt_started`, `attempt_resumed`, `attempt_submitted`, `attempt_auto_submitted`, `answer_checked`;
-- импорт/варианты: `kim_imported`, `kim_import_failed`, `variant_created`, `variant_duplicated`, `variant_imported_json`;
-- база знаний: `knowledge_task_created/updated/deleted`, `variant_created_from_kb`, `variant_tasks_added_from_kb`;
+- импорт/варианты: `kim_imported`, `kim_import_failed`, `variant_created`, `variant_published`, `variant_duplicated`, `variant_imported_json`, `fipi_variant_imported`;
+- база знаний: `knowledge_task_created/updated/deleted`, `variant_created_from_kb`, `variant_tasks_added_from_kb`, `fipi_knowledge_imported`;
 - проверка: `review_started/completed/reopened`, `annotation_added`;
 - медиа/файлы: `media_uploaded`, `media_rejected`, `file_fetch_failed`, `file_archive_failed`;
 - прочее: `rubric_saved`, `score_scale_updated`, `stimulus_created/deleted`, `student_profile_updated`, `subject_created`, `teacher_subjects_changed`.
@@ -1051,25 +1084,28 @@ testpaths = tests
 
 ### 16.3. Покрытие
 
-37 файлов (плюс `conftest.py`):
+46 файлов (плюс `conftest.py`):
 
 | Область | Файлы |
 |---------|-------|
-| Аутентификация | `test_auth.py`, `test_login_throttle.py`, `test_credentials.py` |
-| Пользователи | `test_users.py`, `test_management.py`, `test_create_superuser.py` |
+| Аутентификация и доступ | `test_auth.py`, `test_login_throttle.py`, `test_credentials.py`, `test_users.py`, `test_management.py`, `test_create_superuser.py` |
 | Профили учеников | `test_student_profiles.py` |
 | Группы | `test_groups.py` |
 | Назначения | `test_assignments.py`, `test_assignment_settings.py` |
-| Попытки | `test_attempts.py`, `test_attempts_concurrency.py`, `test_trainer_mode.py`, `test_resubmit_part2.py` |
+| Попытки | `test_attempts.py`, `test_attempts_concurrency.py`, `test_trainer_mode.py`, `test_resubmit_part2.py`, `test_simulation_mode.py` |
 | Оценивание | `test_grading.py`, `test_grading_strategies.py`, `test_extended_answers.py` |
-| Проверка | `test_reviews.py`, `test_rubrics.py` |
-| Аналитика | `test_analytics.py`, `test_analytics_criteria.py`, `test_test_score.py` |
-| Варианты/задания | `test_constructor.py`, `test_tasks.py`, `test_knowledge.py` |
+| Доп. каналы сдачи | `test_submission_config.py`, `test_answer_attachments.py` |
+| Проверка Части 2 и рубрики | `test_reviews.py`, `test_rubrics.py` |
+| Аналитика | `test_analytics.py`, `test_analytics_criteria.py`, `test_test_score.py`, `test_mastery.py`, `test_analytics_mastery.py` |
+| Варианты/задания/база знаний | `test_constructor.py`, `test_tasks.py`, `test_knowledge.py` |
 | Предметы | `test_subjects_isolation.py`, `test_subject_profiles.py`, `test_subject_profiles_api.py`, `test_profile_plugin.py` |
-| Медиа/файлы | `test_media.py` |
+| Медиа/файлы | `test_media.py`, `test_media_s3.py` |
 | Шкалы | `test_score_scales.py` |
-| Календарь | `test_management.py` |
+| Календарь | `test_calendar_events.py` |
+| Импорт ФИПИ | `test_fipi_bank_api.py`, `test_fipi_import.py` |
 | Инфраструктура | `test_health.py`, `test_docs.py`, `test_logging.py`, `test_business_log.py`, `test_stage2_events.py`, `test_migrations.py` |
+
+Подробное описание фикстур и правил добавления тестов — [`testing.md`](testing.md).
 
 ### 16.4. Запуск
 
@@ -1211,11 +1247,11 @@ docker compose exec -T web python -m pytest tests/test_attempts.py -k test_submi
 3. **Нет фоновой очереди.** Импорт КИМ и тяжёлая аналитика выполняются в HTTP-запросе.
 4. **`kb_number` — счётчик.** При конкурентном создании возможна коллизия (защищена индексом).
 5. **Дубли путей с/без слэша.** Скрыты из OpenAPI, но остаются в коде.
-6. **Модели в одном файле.** `models.py` ~930 строк; при росте стоит разнести по модулям.
+6. **Модели в одном файле.** `models.py` ~1130 строк; при росте стоит разнести по модулям.
 7. **Нет версионирования заданий.** История изменений текста/ключа не хранится.
 8. **Нет кэша аналитики.** Каждый запрос считает агрегаты заново.
 9. **Нет rate limit на остальные эндпоинты.** Только на логин.
-10. **Нет фоновых уведомлений.** Ученик узнаёт о назначении, только зайдя в систему.
+10. **Нет внешних уведомлений.** Уведомления только в приложении (`notifications`); push/email/Telegram не реализованы.
 11. **Кабинет репетитора не в `main`.** Ветка `tutor-cabinet-phase-1` содержит API, схемы и миграцию, но не влита.
 12. **Тесты не запускаются без PostgreSQL.** Нужен Docker/локальный PostgreSQL.
 13. **`requirements.txt` без фиксации версий.** Воспроизводимость зависит от момента установки.
@@ -1230,6 +1266,9 @@ docker compose exec -T web python -m pytest tests/test_attempts.py -k test_submi
 | [`business-domain.md`](business-domain.md) | Акторы, сущности, процессы, бизнес-правила, кабинет репетитора как следующий этап |
 | [`data-model.md`](data-model.md) | Схема БД, поля, типы, FK, индексы, миграции |
 | [`answer-types.md`](answer-types.md) | Типы ответов, `answer_spec`, `key`, `scoring_config`, стратегии |
+| [`business-events.md`](business-events.md) | Каталог бизнес-событий и LogQL |
+| [`frontend-architecture.md`](frontend-architecture.md) | Устройство frontend |
+| [`testing.md`](testing.md) | Тесты backend и frontend, CI |
 | [`documentation-index.md`](documentation-index.md) | Индекс документации и дорожная карта |
 | [`../README.md`](../README.md) | Запуск, эндпоинты, роли, режимы, тесты |
 | [`../DEPLOY.md`](../DEPLOY.md) | CI/CD и продакшн |
@@ -1238,4 +1277,4 @@ docker compose exec -T web python -m pytest tests/test_attempts.py -k test_submi
 
 ---
 
-*Документ актуален для `v0.13.0` (ветка `main`, head миграций `e1f2a3b4c5d6`). При расхождении документа и кода приоритет у кода.*
+*Документ актуален для `v0.20.0` (ветка `main`, head миграций `a1b2c3d4e5f7`). При расхождении документа и кода приоритет у кода.*

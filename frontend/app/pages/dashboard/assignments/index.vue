@@ -122,7 +122,7 @@ const teacherFiltered = computed(() => filtered.value.filter((item) => {
 
 // Завершённые попытки и истёкший дедлайн относятся к законченным; остальные
 // делятся на назначенные (без попыток) и те, что уже в процессе.
-function studentBucket(assignment: AssignmentResponse): Exclude<StudentTab, 'all'> {
+function studentBucket(assignment: AssignmentResponse): Exclude<StudentTab, 'all' | 'active'> {
   const assignmentAttempts = attempts.value.filter(item => item.assignment_id === assignment.id)
   const deadline = parseUtc(assignment.deadline)?.getTime()
   if (assignmentAttempts.some(item => item.is_finished) || (deadline != null && now.value > deadline)) {

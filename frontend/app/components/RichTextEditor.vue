@@ -78,8 +78,6 @@ const FULL_TOOLBAR: EditorToolbarItem[][] = [
     { kind: 'mark', mark: 'italic', icon: 'i-lucide-italic', tooltip: { text: 'Курсив' } },
     { kind: 'mark', mark: 'underline', icon: 'i-lucide-underline', tooltip: { text: 'Подчёркнутый' } },
     { kind: 'mark', mark: 'strike', icon: 'i-lucide-strikethrough', tooltip: { text: 'Зачёркнутый' } },
-    { kind: 'mark', mark: 'subscript', icon: 'i-lucide-subscript', tooltip: { text: 'Нижний индекс' } },
-    { kind: 'mark', mark: 'superscript', icon: 'i-lucide-superscript', tooltip: { text: 'Верхний индекс' } },
     { kind: 'mark', mark: 'code', icon: 'i-lucide-code', tooltip: { text: 'Моноширинный' } }
   ],
   [

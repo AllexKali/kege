@@ -17,7 +17,8 @@ from fastapi import status
 from sqlalchemy.future import select
 
 from app.core.database import AsyncSessionLocal
-from app.models.models import Review, StudentAnswer, Task, TestTemplateTask
+from app.api.reviews import _normalise_part1_answer, _normalise_quote
+from app.models.models import Notification, Review, StudentAnswer, Task, TestTemplateTask
 
 EXT_PAYLOAD = {"Обоснование": "Потому что", "Примеры": ["раз", "два"]}
 
@@ -30,6 +31,13 @@ RUBRIC = {
         {"code": "24.2", "title": "Второй критерий", "max_points": 1.0, "mode": "deduction"},
     ],
 }
+
+
+def test_quote_normalisation_matches_multiline_answer_representation():
+    """Цитата из formatAnswerLines не становится stale на backend."""
+    formatted = _normalise_part1_answer(r"первая\tстрока\nвторая")
+    assert formatted == "первая\nстрока\nвторая"
+    assert _normalise_quote("первая<br>строка") == "первая\nстрока"
 
 
 async def _make_extended(template_id: int, max_score: float = 3.0) -> str:
@@ -204,6 +212,14 @@ async def test_save_draft_then_complete(
         score for score in draft.json()["criterion_scores"] if score["criterion_code"] == "24.1"
     )
     assert first_score["checked_elements"] == [0, 1]
+    annotation_id = draft.json()["annotations"][0]["id"]
+    preserved = await client.put(
+        f"/api/v1/reviews/{answer_id}",
+        headers=teacher_headers,
+        json={"comment": "Только общий комментарий"},
+    )
+    assert preserved.status_code == status.HTTP_200_OK, preserved.text
+    assert preserved.json()["annotations"][0]["id"] == annotation_id
 
     done = await client.post(
         f"/api/v1/reviews/{answer_id}/complete", headers=teacher_headers, json=body
@@ -241,6 +257,125 @@ async def test_save_draft_then_complete(
         f"/api/v1/attempts/{started['attempt_id']}", headers=teacher_headers
     )
     assert detail.json()["review_status"] == "reviewed"
+
+
+@pytest.mark.asyncio
+async def test_complete_without_annotations_preserves_draft_journal(
+    client, admin_headers, teacher_headers, student_headers, enrolled_assignment
+):
+    """Завершение без поля annotations не стирает журнал и не падает с 500."""
+    task_id, criteria, _started = await _setup_reviewable(
+        client, admin_headers, student_headers, enrolled_assignment
+    )
+    item = await _queue_item(client, teacher_headers, task_id)
+    body = _score_body(criteria)
+    draft = await client.put(
+        f"/api/v1/reviews/{item['answer_id']}", headers=teacher_headers, json=body
+    )
+    assert draft.status_code == status.HTTP_200_OK, draft.text
+    annotation_id = draft.json()["annotations"][0]["id"]
+
+    done = await client.post(
+        f"/api/v1/reviews/{item['answer_id']}/complete",
+        headers=teacher_headers,
+        json={"comment": "Завершено без повторной отправки журнала"},
+    )
+    assert done.status_code == status.HTTP_200_OK, done.text
+    assert done.json()["annotations"][0]["id"] == annotation_id
+
+
+@pytest.mark.asyncio
+async def test_complete_done_is_idempotent_with_stale_version_and_history_contract(
+    client, admin_headers, teacher_headers, student_headers, enrolled_assignment
+):
+    """Повтор complete не блокируется старой версией и история имеет UI-поля."""
+    task_id, criteria, _started = await _setup_reviewable(
+        client, admin_headers, student_headers, enrolled_assignment
+    )
+    item = await _queue_item(client, teacher_headers, task_id)
+    done = await client.post(
+        f"/api/v1/reviews/{item['answer_id']}/complete",
+        headers=teacher_headers,
+        json=_score_body(criteria),
+    )
+    assert done.status_code == status.HTTP_200_OK, done.text
+    repeated = await client.post(
+        f"/api/v1/reviews/{item['answer_id']}/complete",
+        headers=teacher_headers,
+        json={"version": 1},
+    )
+    assert repeated.status_code == status.HTTP_200_OK, repeated.text
+    assert repeated.json()["version"] == done.json()["version"]
+
+    history = await client.get(
+        f"/api/v1/reviews/{item['answer_id']}/history", headers=teacher_headers
+    )
+    assert history.status_code == status.HTTP_200_OK, history.text
+    assert history.json()["items"]
+    assert history.json()["items"][0]["actor_username"]
+    assert "details" in history.json()["items"][0]
+
+
+@pytest.mark.asyncio
+async def test_complete_reuses_legacy_answer_notification(
+    client, admin_headers, teacher_headers, student_headers, enrolled_assignment
+):
+    """Старое answer-уведомление не дублируется после повторной проверки."""
+    task_id, criteria, started = await _setup_reviewable(
+        client, admin_headers, student_headers, enrolled_assignment
+    )
+    item = await _queue_item(client, teacher_headers, task_id)
+    answer_id = uuid.UUID(item["answer_id"])
+    attempt_id = uuid.UUID(started["attempt_id"])
+    body = _score_body(criteria)
+
+    done = await client.post(
+        f"/api/v1/reviews/{answer_id}/complete",
+        headers=teacher_headers,
+        json=body,
+    )
+    assert done.status_code == status.HTTP_200_OK, done.text
+    reopened = await client.post(
+        f"/api/v1/reviews/{answer_id}/reopen",
+        headers=teacher_headers,
+        json={"version": done.json()["version"]},
+    )
+    assert reopened.status_code == status.HTTP_200_OK, reopened.text
+
+    # Имитируем запись, созданную старой версией backend до перехода
+    # уведомлений на entity_type=attempt.
+    async with AsyncSessionLocal() as session:
+        notification = (
+            await session.execute(
+                select(Notification).where(
+                    Notification.kind == "review_completed",
+                    Notification.entity_id == str(attempt_id),
+                )
+            )
+        ).scalar_one()
+        notification.entity_type = "answer"
+        notification.entity_id = str(answer_id)
+        await session.commit()
+
+    completed_again = await client.post(
+        f"/api/v1/reviews/{answer_id}/complete",
+        headers=teacher_headers,
+        json=body,
+    )
+    assert completed_again.status_code == status.HTTP_200_OK, completed_again.text
+
+    async with AsyncSessionLocal() as session:
+        notifications = (
+            await session.execute(
+                select(Notification).where(
+                    Notification.kind == "review_completed",
+                    Notification.entity_id.in_([str(answer_id), str(attempt_id)]),
+                )
+            )
+        ).scalars().all()
+    assert len(notifications) == 1
+    assert notifications[0].entity_type == "attempt"
+    assert notifications[0].entity_id == str(attempt_id)
 
 
 @pytest.mark.asyncio
@@ -370,6 +505,7 @@ async def test_annotation_crud(
     assert created.status_code == status.HTTP_201_CREATED, created.text
     annotation_id = created.json()["id"]
     assert created.json()["points_delta"] == 1.0
+    assert created.json()["review_version"] == 2
 
     payload["reason"] = "повтор факта"
     updated = await client.patch(
@@ -379,11 +515,13 @@ async def test_annotation_crud(
     )
     assert updated.status_code == status.HTTP_200_OK, updated.text
     assert updated.json()["reason"] == "повтор факта"
+    assert updated.json()["review_version"] == 3
 
     removed = await client.delete(
         f"/api/v1/reviews/{answer_id}/annotations/{annotation_id}", headers=teacher_headers
     )
     assert removed.status_code == status.HTTP_200_OK, removed.text
+    assert removed.json()["review_version"] == 4
 
     # Замечание без критерия отклоняется.
     bad = await client.post(

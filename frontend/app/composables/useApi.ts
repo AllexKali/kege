@@ -115,3 +115,22 @@ export function apiErrorMessage(err: unknown, fallback = 'Произошла о�
   }
   return error?.message || fallback
 }
+
+/** Машиночитаемый код ошибки API, если сервер его возвращает. */
+export function apiErrorCode(err: unknown): string | null {
+  const error = err as {
+    code?: unknown
+    data?: { code?: unknown, detail?: unknown }
+  }
+  const detail = error?.data?.detail
+  if (detail && typeof detail === 'object' && !Array.isArray(detail)) {
+    const code = (detail as { code?: unknown }).code
+    if (typeof code === 'string') {
+      return code
+    }
+  }
+  if (typeof error?.data?.code === 'string') {
+    return error.data.code
+  }
+  return typeof error?.code === 'string' ? error.code : null
+}

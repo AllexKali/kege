@@ -12,9 +12,11 @@ import {
   initialCheckedElements,
   initialCriterionPoints,
   reviewAnswerFields,
+  reviewQuote,
   scoreOptions,
   sumScores
 } from '../app/utils/review'
+import { apiErrorCode } from '../app/composables/useApi'
 
 describe('scoreOptions', () => {
   it('строит шкалу с шагом 0.5 и включает максимум', () => {
@@ -264,5 +266,51 @@ describe('annotationSpans', () => {
       { id: 'b', criterion_id: 'c', points_delta: 1, field: 'Примеры', start: 0, end: 2 }
     ]
     expect(annotationSpans(annotations as never, 'Примеры')).toEqual([{ id: 'b', start: 0, end: 2 }])
+  })
+
+  it('подсвечивает замечание по сохранённому диапазону', () => {
+    expect(annotationSpans([
+      { id: 'fresh', criterion_id: null, points_delta: 0, field: 'Ответ', start: 2, end: 4 }
+    ] as never, 'Ответ')).toEqual([{ id: 'fresh', start: 2, end: 4 }])
+  })
+
+  it('не подсвечивает устаревшую цитату', () => {
+    expect(annotationSpans([
+      { id: 'stale', criterion_id: null, points_delta: 0, field: 'Ответ', start: 0, end: 2, quote_stale: true }
+    ] as never, 'Ответ')).toEqual([])
+  })
+
+  it('подсвечивает устаревшую цитату с валидным multiline диапазоном', () => {
+    expect(annotationSpans([
+      { id: 'multiline', criterion_id: null, points_delta: 0, field: 'Ответ', start: 0, end: 5, quote_stale: true }
+    ] as never, 'Ответ', 'первая\nвторая')).toEqual([
+      { id: 'multiline', start: 0, end: 5 }
+    ])
+  })
+})
+
+describe('apiErrorCode', () => {
+  it('читает код из структурированной ошибки API', () => {
+    expect(apiErrorCode({ data: { detail: { code: 'review_mismatch' } } })).toBe('review_mismatch')
+  })
+
+  it('читает код из структурированного поля data.code', () => {
+    expect(apiErrorCode({ data: { code: 'review_mismatch' } })).toBe('review_mismatch')
+  })
+
+  it('не распознаёт код по фрагменту человекочитаемого сообщения', () => {
+    expect(apiErrorCode({
+      data: { detail: 'подтвердите allow_mismatch' }
+    })).toBeNull()
+  })
+})
+
+describe('reviewQuote', () => {
+  it('не отправляет очищенную цитату rich-text', () => {
+    expect(reviewQuote('<p>Текст</p>', 'Текст')).toBeNull()
+  })
+
+  it('сохраняет цитату обычного ответа', () => {
+    expect(reviewQuote('Текст', 'Текст')).toBe('Текст')
   })
 })

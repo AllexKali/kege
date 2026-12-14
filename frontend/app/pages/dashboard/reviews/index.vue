@@ -32,6 +32,11 @@ const items = ref<ReviewQueueItem[]>([])
 const total = ref(0)
 const pending = ref(0)
 const reviewed = ref(0)
+const pendingPart2 = ref(0)
+const reviewedPart2 = ref(0)
+const part1Comments = ref(0)
+const offset = ref(0)
+const pageSize = 25
 
 const groups = ref<GroupResponse[]>([])
 const subjects = ref<Subject[]>([])
@@ -46,7 +51,13 @@ const reviewState = ref<'active' | 'done' | 'all'>('active')
 const hasAttachments = ref<boolean | undefined>(undefined)
 const hasCode = ref<boolean | undefined>(undefined)
 const hasComment = ref<boolean | undefined>(undefined)
+const taskNumber = ref<number | undefined>(undefined)
 const search = ref('')
+
+function setTaskNumber(value: string | number | undefined) {
+  const parsed = Number(value)
+  taskNumber.value = Number.isFinite(parsed) && parsed > 0 ? parsed : undefined
+}
 
 // Переход из аналитики: сразу показываем ответы конкретного ученика по
 // выбранному варианту, чтобы не искать их в общей очереди вручную.
@@ -175,12 +186,18 @@ async function load() {
       review_state: reviewState.value,
       has_attachments: hasAttachments.value,
       has_code: hasCode.value,
-      has_comment: hasComment.value
+      has_comment: hasComment.value,
+      task_number: taskNumber.value || undefined,
+      limit: pageSize,
+      offset: offset.value
     })
     items.value = response.items
     total.value = response.total
     pending.value = response.pending
     reviewed.value = response.reviewed
+    pendingPart2.value = response.pending_part2 ?? response.pending
+    reviewedPart2.value = response.reviewed_part2 ?? response.reviewed
+    part1Comments.value = response.part1_comments ?? response.items.filter(item => item.part === 1 && item.review_status === 'done').length
   } catch (err) {
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить очередь проверки')
   } finally {
@@ -226,9 +243,19 @@ onMounted(() => {
 })
 
 watch(
-  [subject, groupId, studentId, variantId, reviewState, hasAttachments, hasCode, hasComment],
-  load
+  [subject, groupId, studentId, variantId, taskNumber, reviewState, hasAttachments, hasCode, hasComment],
+  () => {
+    offset.value = 0
+    load()
+  }
 )
+
+const page = computed(() => Math.floor(offset.value / pageSize) + 1)
+const pageCount = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+function changePage(next: number) {
+  offset.value = Math.min(Math.max(0, next * pageSize), Math.max(0, (pageCount.value - 1) * pageSize))
+  load()
+}
 </script>
 
 <template>
@@ -251,7 +278,7 @@ watch(
       />
     </div>
 
-    <div class="grid gap-4 sm:grid-cols-3">
+    <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <UCard>
         <p class="text-3xl font-semibold text-highlighted">
           {{ total }}
@@ -262,7 +289,7 @@ watch(
       </UCard>
       <UCard>
         <p class="text-3xl font-semibold text-warning">
-          {{ pending }}
+          {{ pendingPart2 }}
         </p>
         <p class="text-sm text-muted">
           Ждут ручной проверки
@@ -270,12 +297,44 @@ watch(
       </UCard>
       <UCard>
         <p class="text-3xl font-semibold text-success">
-          {{ reviewed }}
+          {{ reviewedPart2 }}
         </p>
         <p class="text-sm text-muted">
-          Завершено в списке
+          Завершено Части 2
         </p>
       </UCard>
+      <UCard>
+        <p class="text-3xl font-semibold text-primary">
+          {{ part1Comments }}
+        </p>
+        <p class="text-sm text-muted">
+          Комментарии Части 1
+        </p>
+      </UCard>
+    </div>
+
+    <div class="flex items-center justify-between gap-3 text-sm text-muted">
+      <span>Страница {{ page }} из {{ pageCount }}</span>
+      <div class="flex gap-2">
+        <UButton
+          label="Назад"
+          icon="i-lucide-chevron-left"
+          color="neutral"
+          variant="outline"
+          :disabled="page <= 1"
+          aria-label="Предыдущая страница"
+          @click="changePage(page - 2)"
+        />
+        <UButton
+          label="Вперёд"
+          trailing-icon="i-lucide-chevron-right"
+          color="neutral"
+          variant="outline"
+          :disabled="page >= pageCount"
+          aria-label="Следующая страница"
+          @click="changePage(page)"
+        />
+      </div>
     </div>
 
     <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -303,6 +362,14 @@ watch(
         :items="subjectItems"
         icon="i-lucide-book-open"
         class="w-full"
+      />
+      <UInput
+        :model-value="taskNumber == null ? '' : String(taskNumber)"
+        type="number"
+        min="1"
+        placeholder="№ задания"
+        aria-label="Номер задания"
+        @update:model-value="setTaskNumber"
       />
       <USelect
         v-model="groupId"

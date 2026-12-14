@@ -1,7 +1,7 @@
 # RUNBOOK: пересборка, запуск и остановка
 
-Краткий справочник по контейнерам KEGE. Все команды — из корня репозитория
-(`C:\Users\...\Documents\my\kege`) в PowerShell. Нужен запущенный Docker Desktop.
+Краткий справочник по контейнерам KEGE. Все команды выполняются из корня
+репозитория в PowerShell. Нужен запущенный Docker Desktop.
 
 ## 1. Что где живёт
 
@@ -49,10 +49,9 @@ docker compose --profile frontend build --pull
 **Когда пересборка обязательна**
 
 - **frontend** — всегда после правок в `frontend/`: код компилируется в образ
-  (`npm run build`), исходники в контейнер не монтируются. Сюда же относится
-  обновление версий TinyMCE и KaTeX (`frontend/package.json`) — их файлы
-  копируются в образ скриптами `frontend/scripts/copy-tinymce.mjs` и
-  `frontend/scripts/copy-katex.mjs`.
+  (`npm run build`), исходники в контейнер не монтируются. Редактор (`@nuxt/ui`
+  UEditor), MathLive и KaTeX собираются Nuxt'ом в общий бандл — отдельных
+  скриптов синхронизации статики нет.
 - **backend** — только если менялись `requirements*.txt`, `Dockerfile` или
   системные зависимости. Python-код смонтирован (`./app` → `/app/app`) и
   подхватывается `uvicorn --reload` без пересборки.
@@ -258,12 +257,9 @@ docker compose exec -T web python import_kim_manual.py 25221507
 docker compose exec web sh
 docker compose exec frontend sh
 
-# Проверить, что TinyMCE отдаётся своим сервером (не CDN)
-Invoke-WebRequest http://localhost:3000/tinymce/tinymce.min.js -UseBasicParsing |
-  Select-Object StatusCode, @{n='Type';e={$_.Headers['Content-Type']}}
-
-# Проверить стили KaTeX для редактора формул
-Invoke-WebRequest http://localhost:3000/katex/katex.min.css -UseBasicParsing |
+# Проверить, что фронтенд отдаёт собранную статику
+Invoke-WebRequest http://localhost:3000/ -UseBasicParsing | Select-Object StatusCode
+Invoke-WebRequest http://localhost:3000/_nuxt/builds/latest.json -UseBasicParsing |
   Select-Object StatusCode, @{n='Type';e={$_.Headers['Content-Type']}}
 
 # Полная очистка проекта (ОПАСНО: удалит образы и тома)

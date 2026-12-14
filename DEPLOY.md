@@ -19,7 +19,7 @@
 |------|------------|
 | `.github/workflows/ci.yml` | на каждый push/PR: тесты backend (pytest + PostgreSQL) и проверки frontend (lint, типы, сборка) |
 | `.github/workflows/deploy.yml` | по тегу `v*` или вручную: сборка и перезапуск на интернет-сервере |
-| `docker-compose.prod.yml` | продакшн-стек: PostgreSQL + backend + frontend + nginx (HTTPS) + мониторинг (Loki/Grafana/Alloy) + бэкапы БД и медиа |
+| `docker-compose.prod.yml` | продакшн-стек: PostgreSQL + backend + frontend + nginx (HTTPS) + мониторинг (Loki/Grafana/Alloy/Prometheus/cAdvisor) + бэкапы БД и медиа |
 | `.env.prod.example` | образец файла с секретами и адресами |
 | `frontend/Dockerfile` | сборка фронтенда в отдельный образ |
 
@@ -36,9 +36,7 @@
 - Установлены **Docker** и **Docker Compose v2** (команда `docker compose ...`).
 - Установлен **git**.
 - Доступ в интернет для `git pull` и загрузки пакетов/образов (либо внутренние зеркала).
-- Открыты порты **80** и **443** (nginx: HTTPS и редирект на него) и порт
-  **3001** (Grafana). Backend и frontend наружу не публикуются — они доступны
-  только через nginx и с самого сервера (localhost).
+- Открыты порты **80** и **443** (nginx: HTTPS и редирект на него). Backend и frontend наружу не публикуются — они доступны только через nginx и с самого сервера (localhost). Порт **3001** (Grafana) наружу открывать не обязательно и не рекомендуется: используйте SSH-туннель или nginx с basic-auth на отдельном домене (см. [`DEVOPS.md`](DEVOPS.md), раздел 4.3).
 
 Установка Docker (одной командой на Ubuntu):
 ```bash
@@ -169,7 +167,7 @@ git push origin v1.0.0
 3. перезапустит контейнеры,
 4. дождётся, что backend отвечает на `/health`.
 
-CI also validates every Grafana dashboard and the Alloy config. After the app deploy, CD force-recreates only Alloy and validates the config inside the running container. Grafana reloads provisioned dashboards on its 30-second refresh interval.
+CI проверяет конфигурацию Grafana-дашбордов и Alloy. После деплоя CD принудительно пересоздаёт только Alloy и валидирует конфиг внутри запущенного контейнера. Grafana подхватывает provisioned-дашборды по своему 30-секундному интервалу обновления.
 
 Кнопкой **Run workflow** на вкладке Actions можно выложить и без тега.
 

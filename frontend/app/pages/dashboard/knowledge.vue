@@ -929,14 +929,34 @@ function openGroupEdit(stimulusId: string) {
     </UModal>
 
     <!-- Import task by number from Kompege -->
-    <UModal v-model:open="kompegeImportOpen" title="Импорт задачи из Kompege">
+    <UModal
+      v-model:open="kompegeImportOpen"
+      title="Импорт задачи из Kompege"
+    >
       <template #body>
         <div class="space-y-4">
-          <UFormField label="Номер задачи (например, 31498)" name="kompege_id">
-            <UInput v-model.number="kompegeTaskId" type="number" min="1" placeholder="31498" class="w-full" />
+          <UFormField
+            label="Номер задачи (например, 31498)"
+            name="kompege_id"
+          >
+            <UInput
+              v-model.number="kompegeTaskId"
+              type="number"
+              min="1"
+              placeholder="31498"
+              class="w-full"
+            />
           </UFormField>
-          <UFormField label="Предмет" name="kompege_subject">
-            <USelect v-model="kompegeImportSubject" :items="subjectOptions" placeholder="Предмет" class="w-full" />
+          <UFormField
+            label="Предмет"
+            name="kompege_subject"
+          >
+            <USelect
+              v-model="kompegeImportSubject"
+              :items="subjectOptions"
+              placeholder="Предмет"
+              class="w-full"
+            />
           </UFormField>
           <p class="text-xs text-muted">
             Если предмет не выбран, используется текущий фильтр предмета.
@@ -945,8 +965,19 @@ function openGroupEdit(stimulusId: string) {
       </template>
       <template #footer>
         <div class="flex w-full items-center justify-end gap-2">
-          <UButton label="Отмена" color="neutral" variant="ghost" @click="kompegeImportOpen = false" />
-          <UButton label="Импортировать" color="primary" :loading="kompegeImporting" :disabled="!kompegeTaskId" @click="importKompegeTask" />
+          <UButton
+            label="Отмена"
+            color="neutral"
+            variant="ghost"
+            @click="kompegeImportOpen = false"
+          />
+          <UButton
+            label="Импортировать"
+            color="primary"
+            :loading="kompegeImporting"
+            :disabled="!kompegeTaskId"
+            @click="importKompegeTask"
+          />
         </div>
       </template>
     </UModal>

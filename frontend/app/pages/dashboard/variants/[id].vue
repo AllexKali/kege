@@ -669,13 +669,19 @@ async function duplicateTask(task: TaskPreview) {
       </div>
 
       <!-- Настройки сдачи по умолчанию: задания без своего конфига их наследуют. -->
-      <div v-if="canManage" class="rounded-xl border border-default bg-default">
+      <div
+        v-if="canManage"
+        class="rounded-xl border border-default bg-default"
+      >
         <button
           type="button"
           class="w-full flex flex-wrap items-center gap-3 px-4 py-3 text-left"
           @click="submissionOpen = !submissionOpen"
         >
-          <UIcon name="i-lucide-paperclip" class="size-4 text-muted" />
+          <UIcon
+            name="i-lucide-paperclip"
+            class="size-4 text-muted"
+          />
           <span class="flex-1 min-w-0 text-sm font-medium text-highlighted">
             Каналы сдачи по умолчанию
           </span>
@@ -691,7 +697,10 @@ async function duplicateTask(task: TaskPreview) {
           />
         </button>
 
-        <div v-if="submissionOpen" class="border-t border-default px-4 py-4 space-y-4">
+        <div
+          v-if="submissionOpen"
+          class="border-t border-default px-4 py-4 space-y-4"
+        >
           <p class="text-xs text-muted">
             Ученик сможет приложить фото решения, файл или код, а также оставить комментарий.
             Настройки действуют на все задания варианта; задание может переопределить их.
@@ -714,7 +723,10 @@ async function duplicateTask(task: TaskPreview) {
               />
             </div>
 
-            <div v-if="submissionCommentEnabled" class="space-y-2">
+            <div
+              v-if="submissionCommentEnabled"
+              class="space-y-2"
+            >
               <UFormField label="Подпись поля комментария">
                 <UInput
                   v-model="submissionCommentPrompt"
@@ -725,7 +737,10 @@ async function duplicateTask(task: TaskPreview) {
               </UFormField>
             </div>
 
-            <div v-if="submissionFilesEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div
+              v-if="submissionFilesEnabled"
+              class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            >
               <UFormField label="Максимум файлов">
                 <UInput
                   v-model.number="submissionFilesMaxCount"
@@ -742,7 +757,10 @@ async function duplicateTask(task: TaskPreview) {
               label="Код решения (сохраняется и проверяется преподавателем)"
             />
 
-            <div v-if="submissionCodeEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div
+              v-if="submissionCodeEnabled"
+              class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            >
               <UFormField label="Язык по умолчанию">
                 <UInput
                   v-model="submissionCodeLanguage"

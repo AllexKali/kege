@@ -6,7 +6,7 @@
  * мышью — компонент отдаёт событие ``fragment`` с диапазоном в тексте подполя.
  * Фрагменты, по которым уже есть замечания, подсвечиваются.
  */
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 
 import type { ReviewAnnotation } from '~/types/api'
 import type { ReviewAnswerField } from '~/utils/review'
@@ -43,6 +43,7 @@ const emit = defineEmits<{
 
 const { request, downloadFile } = useApi()
 const imageUrls = ref<Record<string, string>>({})
+const pinnedAnnotationId = ref<string | null>(null)
 
 /** Заголовки замечаний по ID — для подсказки при наведении. */
 const annotationTitles = computed<Record<string, string>>(() => {
@@ -56,7 +57,7 @@ const annotationTitles = computed<Record<string, string>>(() => {
 })
 
 function segments(field: ReviewAnswerField) {
-  return highlightSegments(field.text, annotationSpans(props.annotations, field.label))
+  return highlightSegments(field.text, annotationSpans(props.annotations, field.label, field.text))
 }
 
 function titleFor(ids: string[]): string | undefined {
@@ -69,31 +70,32 @@ function titleFor(ids: string[]): string | undefined {
 function codeSegments() {
   return highlightSegments(
     props.code ?? '',
-    annotationSpans(props.annotations, '__code__')
+    annotationSpans(props.annotations, '__code__', props.code ?? '')
   )
 }
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll('\'', '&#039;')
+function codeTokens(value: string): Array<{ text: string, kind: 'plain' | 'string' | 'keyword' }> {
+  const token = /(["'`])(?:\\.|(?!\1)[^\\\n])*\1|\b(def|class|return|if|else|elif|for|while|in|import|from|as|try|except|finally|with|async|await|function|const|let|var|new|true|false|null|None|True|False)\b/g
+  const result: Array<{ text: string, kind: 'plain' | 'string' | 'keyword' }> = []
+  let last = 0
+  for (const match of value.matchAll(token)) {
+    const index = match.index ?? 0
+    if (index > last) result.push({ text: value.slice(last, index), kind: 'plain' })
+    result.push({ text: match[0], kind: match[1] ? 'string' : 'keyword' })
+    last = index + match[0].length
+  }
+  if (last < value.length) result.push({ text: value.slice(last), kind: 'plain' })
+  return result
 }
 
-/** Небольшая подсветка без выполнения пользовательского кода в браузере. */
-function highlightCode(value: string): string {
-  let html = escapeHtml(value)
-  html = html.replace(
-    /(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g,
-    '<span class="text-amber-400">$&</span>'
-  )
-  html = html.replace(
-    /\b(def|class|return|if|else|elif|for|while|in|import|from|as|try|except|finally|with|async|await|function|const|let|var|new|true|false|null|None|True|False)\b/g,
-    '<span class="text-sky-400">$1</span>'
-  )
-  return html
+function hoverAnnotation(id: string | null) {
+  if (id && pinnedAnnotationId.value !== id) emit('hover', id)
+  else if (!pinnedAnnotationId.value) emit('hover', null)
+}
+
+function toggleAnnotation(id: string) {
+  pinnedAnnotationId.value = pinnedAnnotationId.value === id ? null : id
+  emit('hover', pinnedAnnotationId.value)
 }
 
 function onCodeMouseUp(event: MouseEvent) {
@@ -218,9 +220,14 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
               : ''"
             :title="titleFor(segment.ids)"
             :data-annotation-id="segment.ids[0] ?? null"
-            @mouseenter="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
-            @mouseleave="segment.ids.length ? emit('hover', null) : null"
-            @click="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
+            :tabindex="segment.ids.length ? 0 : undefined"
+            :role="segment.ids.length ? 'button' : undefined"
+            :aria-label="segment.ids.length ? titleFor(segment.ids) : undefined"
+            @mouseenter="segment.ids.length ? hoverAnnotation(segment.ids[0] ?? null) : null"
+            @mouseleave="segment.ids.length && !pinnedAnnotationId ? emit('hover', null) : null"
+            @click="segment.ids.length ? toggleAnnotation(segment.ids[0]!) : null"
+            @keydown.enter.prevent="segment.ids.length ? toggleAnnotation(segment.ids[0]!) : null"
+            @keydown.space.prevent="segment.ids.length ? toggleAnnotation(segment.ids[0]!) : null"
           >{{ segment.text }}</span>
         </template>
         <span
@@ -272,17 +279,24 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
       ><code><template
         v-for="(segment, index) in codeSegments()"
         :key="index"
+      ><template
+        v-for="(token, tokenIndex) in codeTokens(segment.text)"
+        :key="`${index}-${tokenIndex}`"
       ><span
-        :class="segment.ids.length
+        :class="[segment.ids.length
           ? 'rounded bg-warning/25 decoration-warning/60 underline decoration-wavy underline-offset-2'
-          : ''"
+          : '', token.kind === 'string' ? 'text-amber-400' : token.kind === 'keyword' ? 'text-sky-400' : '']"
         :title="titleFor(segment.ids)"
         :data-annotation-id="segment.ids[0] ?? null"
-        @mouseenter="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
-        @mouseleave="segment.ids.length ? emit('hover', null) : null"
-        @click="segment.ids.length ? emit('hover', segment.ids[0] ?? null) : null"
-        v-html="highlightCode(segment.text)"
-      /></template></code></pre>
+        :tabindex="segment.ids.length ? 0 : undefined"
+        :role="segment.ids.length ? 'button' : undefined"
+        :aria-label="segment.ids.length ? titleFor(segment.ids) : undefined"
+        @mouseenter="segment.ids.length ? hoverAnnotation(segment.ids[0] ?? null) : null"
+        @mouseleave="segment.ids.length && !pinnedAnnotationId ? emit('hover', null) : null"
+        @click="segment.ids.length ? toggleAnnotation(segment.ids[0]!) : null"
+        @keydown.enter.prevent="segment.ids.length ? toggleAnnotation(segment.ids[0]!) : null"
+        @keydown.space.prevent="segment.ids.length ? toggleAnnotation(segment.ids[0]!) : null"
+      >{{ token.text }}</span></template></template></code></pre>
     </div>
 
     <div
@@ -312,7 +326,7 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
         <ReviewImageViewer
           v-for="attachment in attachments.filter(item => item.content_type.startsWith('image/'))"
           :key="`img-${attachment.id}`"
-          :src="imageUrls[attachment.id]"
+          :src="imageUrls[attachment.id] ?? ''"
           :filename="attachment.filename"
           :attachment-id="attachment.id"
           :annotations="annotations"

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { NotificationItem } from '~/types/api'
 import { richTextToText } from '~/utils/richText'
+import { notificationTarget } from '~/utils/notifications'
 
 definePageMeta({ title: 'Уведомления', roles: ['student', 'teacher', 'admin'] })
 
@@ -47,8 +48,9 @@ async function markAllRead() {
 }
 
 async function openNotification(item: NotificationItem) {
-  if (item.entity_type === 'attempt' && item.entity_id) {
-    window.open(`/dashboard/results/${item.entity_id}`, '_blank')
+  const target = notificationTarget(item)
+  if (target) {
+    window.open(target, '_blank')
   }
   await markRead(item)
 }
@@ -99,8 +101,13 @@ onMounted(load)
         v-for="item in items"
         :key="item.id"
         :class="item.read_at ? '' : 'border-primary/50 bg-primary/5'"
-        class="cursor-pointer transition-colors hover:border-primary/50"
+        class="cursor-pointer transition-colors hover:border-primary/50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary"
+        tabindex="0"
+        role="button"
+        :aria-label="`${item.title}. Открыть уведомление`"
         @click="openNotification(item)"
+        @keydown.enter.prevent="openNotification(item)"
+        @keydown.space.prevent="openNotification(item)"
       >
         <div class="flex gap-3">
           <UIcon

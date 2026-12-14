@@ -984,12 +984,17 @@ class Review(Base):
         Integer, default=0, server_default="0", nullable=False
     )
     last_reopened_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    version: Mapped[int] = mapped_column(Integer, default=1, server_default="1", nullable=False)
 
     criterion_scores: Mapped[List["ReviewCriterionScore"]] = relationship(
         "ReviewCriterionScore", back_populates="review", cascade="all, delete-orphan"
     )
     annotations: Mapped[List["ReviewAnnotation"]] = relationship(
         "ReviewAnnotation", back_populates="review", cascade="all, delete-orphan"
+    )
+    events: Mapped[List["ReviewEvent"]] = relationship(
+        "ReviewEvent", back_populates="review", cascade="all, delete-orphan",
+        order_by="ReviewEvent.created_at",
     )
 
 
@@ -1054,6 +1059,7 @@ class ReviewAnnotation(Base):
     start: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     end: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     quote: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    quote_stale: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     # Привязка к вложению (фото/скриншот ответа): область рамки в
     # нормализованных координатах [0..1] внутри изображения.
     attachment_id: Mapped[Optional[uuid.UUID]] = mapped_column(
@@ -1072,6 +1078,30 @@ class ReviewAnnotation(Base):
     )
 
     review: Mapped["Review"] = relationship("Review", back_populates="annotations")
+
+
+class ReviewEvent(Base):
+    """Неизменяемая история действий над проверкой и её замечаниями."""
+
+    __tablename__ = "review_events"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    review_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("reviews.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    actor_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    event_type: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    annotation_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("review_annotations.id", ondelete="SET NULL"), nullable=True
+    )
+    payload: Mapped[Optional[dict]] = mapped_column(JSONB, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False, index=True
+    )
+
+    review: Mapped["Review"] = relationship("Review", back_populates="events")
 
 
 # ----------------------------------------------------------------------

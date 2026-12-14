@@ -446,7 +446,10 @@ async def test_unfinished_part1_question_is_visible_filterable_and_archived(
     archive = archive_resp.json()
     archived = next(entry for entry in archive["items"] if entry["attempt_id"] == attempt_id)
     assert archived["review_status"] == "done"
-    assert archive["reviewed"] == archive["total"] == len(archive["items"])
+    # D10: проверенные ответы считаются отдельно от комментариев к Части 1.
+    assert archive["reviewed_part2"] == 0
+    assert archive["part1_comments"] == 1
+    assert archive["total"] == len(archive["items"])
     all_items = (
         await client.get(
             "/api/v1/reviews/queue", params={"review_state": "all"}, headers=teacher_headers

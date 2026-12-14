@@ -42,6 +42,8 @@ class AnnotationIn(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    id: Optional[uuid.UUID] = Field(None, description="ID существующего замечания при обновлении")
+    version: Optional[int] = Field(None, ge=1, description="Версия проверки")
     criterion_id: Optional[uuid.UUID] = Field(None, description="Критерий снятия баллов")
     criterion_title: Optional[str] = Field(None, max_length=255)
     element_index: Optional[int] = Field(None, ge=0, description="Индекс элемента эталона")
@@ -53,6 +55,10 @@ class AnnotationIn(BaseModel):
     start: Optional[int] = Field(None, ge=0, description="Начало фрагмента в тексте подполя")
     end: Optional[int] = Field(None, ge=0, description="Конец фрагмента (не включительно)")
     quote: Optional[str] = Field(None, description="Сохранённая цитата фрагмента")
+    # Клиент может прислать этот флаг для цитаты, которая устарела после
+    # редактирования ответа.  Сервер также принимает такие цитаты по
+    # нормализованному сравнению текста.
+    quote_stale: bool = False
     # Привязка к изображению-вложению ответа (рамка в нормализованных координатах).
     attachment_id: Optional[uuid.UUID] = Field(None, description="ID вложения-изображения ответа")
     image_x: Optional[float] = Field(None, ge=0, le=1, description="Левый край рамки (0..1)")
@@ -68,11 +74,14 @@ class ReviewSaveIn(BaseModel):
 
     comment: Optional[str] = Field(None, description="Общий комментарий преподавателя")
     criterion_scores: list[CriterionScoreIn] = Field(default_factory=list)
-    annotations: list[AnnotationIn] = Field(default_factory=list)
+    # Отсутствие поля означает «не менять журнал». Пустой список — явная очистка.
+    annotations: Optional[list[AnnotationIn]] = None
     # Для короткого ответа без рубрики преподаватель может изменить
     # автоматический результат после просмотра комментария/файла/кода.
     answer_status: Optional[Literal["correct", "partial", "incorrect"]] = None
     answer_points: Optional[float] = Field(None, ge=0)
+    allow_mismatch: bool = False
+    version: Optional[int] = Field(None, ge=1, description="Версия состояния проверки")
 
 
 class ReviewCompleteIn(BaseModel):
@@ -82,7 +91,8 @@ class ReviewCompleteIn(BaseModel):
 
     comment: Optional[str] = None
     criterion_scores: list[CriterionScoreIn] = Field(default_factory=list)
-    annotations: list[AnnotationIn] = Field(default_factory=list)
+    annotations: Optional[list[AnnotationIn]] = None
+    allow_mismatch: bool = False
 
 
 class CriterionScoreOut(BaseModel):
@@ -95,6 +105,8 @@ class CriterionScoreOut(BaseModel):
     max_points: float = 0.0
     points: float = 0.0
     checked_elements: list[int] = Field(default_factory=list)
+    deducted: float = 0.0
+    reconciled: bool = True
 
 
 class AnnotationOut(BaseModel):
@@ -112,11 +124,15 @@ class AnnotationOut(BaseModel):
     start: Optional[int] = None
     end: Optional[int] = None
     quote: Optional[str] = None
+    quote_stale: bool = False
     attachment_id: Optional[uuid.UUID] = None
     image_x: Optional[float] = None
     image_y: Optional[float] = None
     image_width: Optional[float] = None
     image_height: Optional[float] = None
+    # Актуальная версия родительской проверки после CRUD операции.
+    version: Optional[int] = None
+    review_version: Optional[int] = None
 
 
 class ReviewOut(BaseModel):
@@ -131,8 +147,10 @@ class ReviewOut(BaseModel):
     reviewer_id: Optional[uuid.UUID] = None
     completed_at: Optional[datetime] = None
     reopen_count: int = 0
+    version: int = 1
     criterion_scores: list[CriterionScoreOut] = Field(default_factory=list)
     annotations: list[AnnotationOut] = Field(default_factory=list)
+    events: list["ReviewEventOut"] = Field(default_factory=list)
 
 
 class ReviewQueueItem(BaseModel):
@@ -168,6 +186,9 @@ class ReviewQueueResponse(BaseModel):
     total: int
     pending: int
     reviewed: int
+    pending_part2: int = 0
+    reviewed_part2: int = 0
+    part1_comments: int = 0
     items: list[ReviewQueueItem] = Field(default_factory=list)
 
 
@@ -220,6 +241,29 @@ class ReviewDetailResponse(BaseModel):
     answer: ReviewAnswerInfo
     rubric: RubricResponse
     review: Optional[ReviewOut] = None
+
+
+class ReviewEventOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: uuid.UUID
+    event_type: str
+    actor_id: Optional[uuid.UUID] = None
+    actor_username: Optional[str] = None
+    annotation_id: Optional[uuid.UUID] = None
+    payload: Optional[dict] = None
+    details: Optional[dict] = None
+    created_at: datetime
+
+
+class ReviewHistoryResponse(BaseModel):
+    total: int
+    limit: int
+    offset: int
+    items: list[ReviewEventOut] = Field(default_factory=list)
+
+
+class ReviewVersionIn(BaseModel):
+    version: Optional[int] = Field(None, ge=1)
 
 
 class ReviewQueueFilters(BaseModel):

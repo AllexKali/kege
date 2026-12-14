@@ -25,6 +25,7 @@ const emit = defineEmits<{
 
 const zoom = ref(1)
 const rotation = ref(0)
+const pinnedId = ref<string | null>(null)
 const baseWidth = 640
 const natural = ref({ w: 1, h: 1 })
 
@@ -136,6 +137,11 @@ function resetView() {
   rotation.value = 0
 }
 
+function toggleRegion(id: string) {
+  pinnedId.value = pinnedId.value === id ? null : id
+  emit('hover', pinnedId.value)
+}
+
 const regions = computed(() => props.annotations.filter(item => item.attachment_id === props.attachmentId))
 </script>
 
@@ -149,6 +155,7 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
           color="neutral"
           variant="ghost"
           icon="i-lucide-zoom-out"
+          aria-label="Уменьшить изображение"
           :disabled="zoom <= 0.5"
           @click="zoomOut"
         />
@@ -158,6 +165,7 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
           color="neutral"
           variant="ghost"
           icon="i-lucide-zoom-in"
+          aria-label="Увеличить изображение"
           :disabled="zoom >= 4"
           @click="zoomIn"
         />
@@ -166,6 +174,7 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
           color="neutral"
           variant="ghost"
           icon="i-lucide-rotate-cw"
+          aria-label="Повернуть изображение"
           @click="rotate"
         />
         <UButton
@@ -173,6 +182,7 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
           color="neutral"
           variant="ghost"
           icon="i-lucide-refresh-cw"
+          aria-label="Сбросить масштаб и поворот"
           @click="resetView"
         />
       </div>
@@ -214,9 +224,14 @@ const regions = computed(() => props.annotations.filter(item => item.attachment_
               height: `${(annotation.image_height ?? 0) * 100}%`
             }"
             :data-annotation-id="annotation.id"
-            @mouseenter="emit('hover', annotation.id)"
-            @mouseleave="emit('hover', null)"
-            @click="emit('hover', annotation.id)"
+            :tabindex="0"
+            role="button"
+            :aria-label="`Область замечания: ${annotation.comment || annotation.reason || 'замечание'}`"
+            @mouseenter="pinnedId !== annotation.id && emit('hover', annotation.id)"
+            @mouseleave="pinnedId === null && emit('hover', null)"
+            @click="toggleRegion(annotation.id)"
+            @keydown.enter.prevent="toggleRegion(annotation.id)"
+            @keydown.space.prevent="toggleRegion(annotation.id)"
           />
 
           <div

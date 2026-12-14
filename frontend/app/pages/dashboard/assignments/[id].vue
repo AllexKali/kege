@@ -1342,7 +1342,10 @@ async function finishExpiredModal() {
               Дополнительные материалы
             </p>
 
-            <div v-if="activeSubmissionConfig.comment.enabled" class="space-y-2">
+            <div
+              v-if="activeSubmissionConfig.comment.enabled"
+              class="space-y-2"
+            >
               <label class="text-sm font-medium text-toned">
                 {{ activeSubmissionConfig.comment.prompt || 'Комментарий или вопрос преподавателю' }}
               </label>
@@ -1360,7 +1363,10 @@ async function finishExpiredModal() {
               </p>
             </div>
 
-            <div v-if="activeSubmissionConfig.code.enabled" class="space-y-2">
+            <div
+              v-if="activeSubmissionConfig.code.enabled"
+              class="space-y-2"
+            >
               <div class="flex flex-wrap items-center gap-3">
                 <label class="text-sm font-medium text-toned">Код решения</label>
                 <UInput
@@ -1383,7 +1389,10 @@ async function finishExpiredModal() {
               </p>
             </div>
 
-            <div v-if="activeSubmissionConfig.files.enabled" class="space-y-3">
+            <div
+              v-if="activeSubmissionConfig.files.enabled"
+              class="space-y-3"
+            >
               <div class="flex flex-wrap items-center gap-3">
                 <label class="text-sm font-medium text-toned">Фото или файлы решения</label>
                 <input

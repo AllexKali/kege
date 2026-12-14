@@ -2,6 +2,7 @@ import type {
   ReviewAnnotation,
   ReviewAnnotationPayload,
   ReviewDetail,
+  ReviewHistoryResponse,
   ReviewQueueResponse,
   ReviewResult,
   ReviewSavePayload
@@ -25,6 +26,8 @@ export interface ReviewQueueParams {
   has_attachments?: boolean
   has_code?: boolean
   has_comment?: boolean
+  limit?: number
+  offset?: number
 }
 
 export function useReviewsApi() {
@@ -36,13 +39,17 @@ export function useReviewsApi() {
     if (params.assignment_id != null) query.set('assignment_id', String(params.assignment_id))
     if (params.test_template_id != null) query.set('test_template_id', String(params.test_template_id))
     if (params.student_id) query.set('student_id', params.student_id)
-    if (params.task_number != null) query.set('task_number', String(params.task_number))
+    if (params.task_number != null && Number.isFinite(params.task_number) && params.task_number > 0) {
+      query.set('task_number', String(params.task_number))
+    }
     if (params.subject) query.set('subject', params.subject)
     if (params.only_pending != null) query.set('only_pending', String(params.only_pending))
     if (params.review_state) query.set('review_state', params.review_state)
     if (params.has_attachments != null) query.set('has_attachments', String(params.has_attachments))
     if (params.has_code != null) query.set('has_code', String(params.has_code))
     if (params.has_comment != null) query.set('has_comment', String(params.has_comment))
+    if (params.limit != null) query.set('limit', String(params.limit))
+    if (params.offset != null) query.set('offset', String(params.offset))
     const qs = query.toString()
     return qs ? `?${qs}` : ''
   }
@@ -54,8 +61,15 @@ export function useReviewsApi() {
 
     /** Состояние экрана проверки: условие, ответ ученика, рубрика, черновик. */
     get: (answerId: string) => request<ReviewDetail>(`/api/v1/reviews/${answerId}`),
+    history: (answerId: string, params: { limit?: number, offset?: number } = {}) => {
+      const query = new URLSearchParams()
+      if (params.limit != null) query.set('limit', String(params.limit))
+      if (params.offset != null) query.set('offset', String(params.offset))
+      const suffix = query.toString() ? `?${query.toString()}` : ''
+      return request<ReviewHistoryResponse>(`/api/v1/reviews/${answerId}/history${suffix}`)
+    },
 
-    /** Сохранить черновик проверки (баллы по критериям и журнал замечаний целиком). */
+    /** Сохранить черновик проверки (ID замечаний передаются для upsert). */
     saveDraft: (answerId: string, body: ReviewSavePayload) =>
       request<ReviewResult>(`/api/v1/reviews/${answerId}`, { method: 'PUT', body }),
 
@@ -64,8 +78,11 @@ export function useReviewsApi() {
       request<ReviewResult>(`/api/v1/reviews/${answerId}/complete`, { method: 'POST', body }),
 
     /** Открыть завершённую проверку заново. */
-    reopen: (answerId: string) =>
-      request<ReviewResult>(`/api/v1/reviews/${answerId}/reopen`, { method: 'POST' }),
+    reopen: (answerId: string, version?: number) =>
+      request<ReviewResult>(`/api/v1/reviews/${answerId}/reopen`, {
+        method: 'POST',
+        ...(version == null ? {} : { body: { version } })
+      }),
 
     /** Добавить замечание в журнал. */
     addAnnotation: (answerId: string, body: ReviewAnnotationPayload) =>
@@ -82,8 +99,8 @@ export function useReviewsApi() {
       }),
 
     /** Удалить замечание до завершения проверки. */
-    deleteAnnotation: (answerId: string, annotationId: string) =>
-      request<{ deleted: boolean }>(`/api/v1/reviews/${answerId}/annotations/${annotationId}`, {
+    deleteAnnotation: (answerId: string, annotationId: string, version?: number) =>
+      request<{ deleted: boolean }>(`/api/v1/reviews/${answerId}/annotations/${annotationId}${version == null ? '' : `?version=${version}`}`, {
         method: 'DELETE'
       })
   }

@@ -1,8 +1,23 @@
 # Дополнительные поля ответа, вложения и код
 
-Статус: **этап 1 реализован**. Документ описывает, как добавить в задания необязательные каналы сдачи: комментарий-вопрос ученика, файлы/картинки решения и код. Он не заменяет `docs/answer-types.md`: типы ответов остаются как есть, речь о **надстройке над ответом**.
+Статус: **реализованы конфиг сдачи, вложения, сохранение кода и проверка**. Документ описывает, как добавить в задания необязательные каналы сдачи: комментарий-вопрос ученика, файлы/картинки решения и код. Он не заменяет `docs/answer-types.md`: типы ответов остаются как есть, речь о **надстройке над ответом**.
 
-Актуально для `main` (тег `v0.13.0`, head миграций `e1f2a3b4c5d6`). Реализованы схема БД, конфиг задания, загрузка файлов (local и S3), сохранение кода и отображение в проверке; запуск кода и запись процесса остаются следующими этапами.
+Актуально для `main` (тег `v0.20.0`, head миграций `a1b2c3d4e5f7`). Реализованы схема БД, конфиг варианта и задания, загрузка файлов (local и S3), сохранение кода и отображение в проверке; запуск кода и запись процесса остаются следующими этапами.
+
+Что реализовано на `v0.20.0`:
+
+| Возможность | Статус |
+|-------------|--------|
+| `test_templates.submission_config`, `tasks.submission_config`, снимок `attempt_task_configs` | ✅ |
+| Поля ответа `comment`, `code`, `code_language` | ✅ |
+| Вложения сдачи `answer_attachments` + `media_assets.scope=answer` | ✅ |
+| Загрузка/удаление файлов ответа, раздача через `/api/v1/media/{id}` | ✅ |
+| Флаги и фильтры очереди проверки (`has_attachments`, `has_code`, `has_comment`) | ✅ |
+| Хранение медиа `local` и `s3` | ✅ |
+| Запуск кода, автотесты, запись процесса | ❌ (этапы 2–4) |
+| Квоты, EXIF-очистка, magic-bytes, превью, антивирус, очистка сирот | ❌ (см. §9.3) |
+
+Разделы ниже описывают и текущее поведение, и целевую модель; где поведение ещё не реализовано, это отмечено явно.
 
 Связанные документы: [`answer-types.md`](answer-types.md), [`data-model.md`](data-model.md), [`backend-architecture.md`](backend-architecture.md), [`api-overview.md`](api-overview.md), [`business-events.md`](business-events.md).
 
@@ -104,9 +119,7 @@
 
 ### 3.2. Снимок конфига на попытке
 
-Задание можно отредактировать, пока ученик ещё пишет. Если учитель выключит файлы, поле исчезнет на середине попытки; если включит — у уже сданной работы поменяются правила.
-
-Рекомендуется таблица-снимок:
+Задание можно отредактировать, пока ученик ещё пишет. Снимок конфига **уже реализован** таблицей `attempt_task_configs`:
 
 ```
 attempt_task_configs
@@ -117,9 +130,7 @@ attempt_task_configs
   PRIMARY KEY (attempt_id, task_id)
 ```
 
-Заполняется при `POST /api/v1/attempts/start` для всех заданий варианта уже с учётом наследования (вариант → задание → умолчания). Чтение конфига при сохранении ответа, загрузке файла, авто-завершении и на экране проверки идёт из снимка; при его отсутствии — из живых конфигов варианта и задания (легаси-попытки).
-
-Минимальный вариант без новой таблицы — читать живой конфиг «лояльно»: уже загруженные артефакты не прятать и не удалять. Это допустимо на первом этапе, но снимок лучше сделать сразу: он закрывает и будущие изменения `max_score`/рубрик.
+Он заполняется при `POST /api/v1/attempts/start` для всех заданий варианта уже с учётом наследования (вариант → задание → умолчания). Чтение конфига при сохранении ответа, загрузке файла, авто-завершении и на экране проверки идёт из снимка; при его отсутствии (легаси-попытки) — из живых конфигов варианта и задания.
 
 ---
 
@@ -156,20 +167,20 @@ answer_attachments
 
 ### 4.3. `media_assets`
 
-Дополнить:
+Реализованные поля:
 
 | Поле | Тип | Зачем |
 |------|-----|-------|
 | `answer_id` | `UUID NULL` FK `student_answers` `ON DELETE SET NULL`, index | быстрая проверка доступа «файл принадлежит ответу» |
 | `scope` | `VARCHAR(16) NOT NULL DEFAULT 'content'` | `content` (задание/вариант) или `answer` (сдача) |
 | `checksum` | `VARCHAR(64) NULL` | sha256, дедупликация и проверка целостности |
-| `storage_backend` | `VARCHAR(16) NOT NULL DEFAULT 'local'` | постепенная миграция local → S3 |
+| `storage_backend` | `VARCHAR(16) NOT NULL DEFAULT 'local'` | `local` или `s3`; старые файлы читаются своим бэкендом |
 
-`size` сейчас `Integer`; для будущих больших файлов лучше сразу `BigInteger` (20 МБ в лимите, но запас не мешает).
+`size` уже переведён в `BigInteger` (запас на будущие файлы сверх лимита 20 МБ).
 
 ### 4.4. Миграция
 
-Одна миграция (например, `e1f2a3b4c5d6`) после `b4d5e6f7a8b9`:
+Одна миграция (`e1f2a3b4c5d6`, уже применена) после `b4d5e6f7a8b9`:
 
 1. `tasks.submission_config JSONB NULL`;
 2. `student_answers.comment/code/code_language`;
@@ -197,13 +208,22 @@ start attempt
 
 ### 5.1. Пустой ответ и сироты
 
-`answer_has_content()` в `app/services/attempt_finalizer.py` сейчас смотрит только на `user_answer`/`payload`. Если его не расширить, при сдаче строка ответа удалится, а `media_assets` останутся без владельца.
+`answer_has_content()` в `app/services/attempt_finalizer.py` учитывает `user_answer`, содержательный `payload`, `comment`, `code` и количество вложений:
 
-Правило после изменений:
+```python
+answer_has_content(
+    user_answer, payload,
+    comment=None, code=None, attachments=0,
+) -> bool
+```
 
-- ответ не удаляется, если есть `comment`, `code` или хотя бы одно вложение;
-- при удалении `StudentAnswer` каскад удаляет `answer_attachments` (FK), но **объекты в хранилище нужно удалять отдельно** — либо обработчиком, либо периодической очисткой сирот;
-- удаление последнего вложения не удаляет ответ сразу: строка исчезнет при следующей сдаче, если других каналов нет.
+Проверка используется при сдаче (`app/api/attempts.py`) и при авто-завершении (`attempt_finalizer`), поэтому строка ответа с комментарием, кодом или файлом не удаляется. Очередь проверки использует эквивалентный SQL-фильтр (`app/api/reviews.py`): текст, содержательный `payload`, код, комментарий или `EXISTS` по вложениям.
+
+Текущее поведение:
+
+- при удалении `StudentAnswer` каскад удаляет `answer_attachments` (FK), но **объекты в хранилище удаляются отдельно** — сейчас при удалении вложения через API (`delete_media_file`), а периодической очистки сирот нет;
+- удаление последнего вложения не удаляет ответ сразу: строка исчезнет при следующей сдаче, если других каналов нет;
+- пустые строки из пробелов и пустые структуры (`{}`, `[]`, `{"field": ""}`) считаются пустыми.
 
 ### 5.2. Черновик и завершённая попытка
 
@@ -227,17 +247,20 @@ kind=solution
 caption=Фото решения
 ```
 
-Проверки на backend:
+Проверки на backend (реализовано):
 
-1. `attempt.student_id == current_user.id` (иначе 403/404);
+1. `attempt.student_id == current_user.id` (иначе 403);
 2. попытка не завершена, либо разрешён resubmit Части 2;
 3. `task_id` входит в вариант попытки;
 4. `submission_config.files.enabled` из снимка конфига;
 5. количество файлов по заданию не превышает `max_count`;
-6. тип/расширение/размер по конфигу и глобальному `MEDIA_MAX_BYTES`;
-7. квота ученика (см. §9);
-8. MIME проверяется по сигнатуре файла, а не только по заголовку клиента;
-9. для изображений вырезается EXIF (геолокация), генерируется превью.
+6. тип/расширение/размер по конфигу; дополнительно `store_media` применяет глобальные `MEDIA_MAX_BYTES`, белый список MIME и расширений.
+
+Запланировано, но **не реализовано**:
+
+7. отдельная квота ученика (см. §9.3);
+8. проверка MIME по сигнатуре файла (magic bytes), а не только по заголовку клиента;
+9. вырезание EXIF и генерация превью для изображений.
 
 Ответ — метаданные вложения и `url` для скачивания.
 
@@ -249,12 +272,12 @@ DELETE /api/v1/attempts/{attempt_id}/answers/{task_id}/attachments/{attachment_i
 
 ### 6.2. Сохранение ответа
 
-`SubmitAnswerItem` (`app/api/attempts.py`) расширяется:
+`SubmitAnswerItem` (`app/api/attempts.py`) уже расширен — поля реализованы:
 
 ```python
 class SubmitAnswerItem(BaseModel):
     task_id: uuid.UUID
-    user_answer: str
+    user_answer: str = ""
     payload: Optional[dict] = None
     comment: Optional[str] = None
     code: Optional[str] = None
@@ -265,7 +288,7 @@ class SubmitAnswerItem(BaseModel):
 
 ### 6.3. Раздача файлов
 
-`GET /api/v1/media/{media_id}` (`app/api/media.py`) получает новую ветку доступа:
+`GET /api/v1/media/{media_id}` (`app/api/media.py`) реализует ветку доступа:
 
 ```text
 admin                          -> разрешено
@@ -280,13 +303,13 @@ media.answer_id задан:
 
 Другой ученик не получает файл никогда, даже если у него есть попытка по тому же варианту.
 
-Заголовки: `X-Content-Type-Options: nosniff`, `Content-Disposition` с корректным RFC 5987 именем; SVG/HTML/XML — только `attachment`. Для пользовательских файлов желательно отдавать их с отдельного origin (`media.*`), чтобы stored-XSS не доставал до основного приложения.
+Заголовки (реализовано): `X-Content-Type-Options: nosniff`, `Content-Disposition` с корректным RFC 5987 именем; SVG отдаётся только как `attachment`. Рекомендация на будущее: отдавать пользовательские файлы с отдельного origin (`media.*`), чтобы stored-XSS не доставал до основного приложения.
 
 ### 6.4. Очередь проверки
 
-`GET /api/v1/reviews/queue` расширяется, контракт не ломается:
+`GET /api/v1/reviews/queue` уже поддерживает расширенный контракт (старый не сломан):
 
-- в `ReviewQueueItem` добавить `has_attachments: bool`, `has_code: bool`, `has_comment: bool`, `waiting_hours: int`;
+- в `ReviewQueueItem` есть `has_attachments: bool`, `has_code: bool`, `has_comment: bool`, `waiting_hours: int`;
 - фильтры `has_attachments`, `has_code`, `has_comment` (`bool | None`);
 - `only_pending=true` означает «учитель ещё не завершил реакцию»; счётчик
   `pending` учитывает только Часть 2 (она реально ждёт проверки), а ответы
@@ -310,7 +333,7 @@ media.answer_id задан:
 
 ### 6.5. Экран проверки
 
-`GET /api/v1/reviews/{answer_id}`: в `ReviewAnswerInfo` добавить
+`GET /api/v1/reviews/{answer_id}`: `ReviewAnswerInfo` содержит
 
 ```python
 comment: Optional[str]
@@ -491,23 +514,30 @@ web (FastAPI) --enqueue--> code_runs (PostgreSQL SKIP LOCKED или Redis)
 
 ## 11. Бизнес-события
 
-Добавить в `log_event` (см. `docs/business-events.md`):
+Реализованы в `log_event` (см. `docs/business-events.md`):
+
+| Событие | Когда | Поля |
+|---------|-------|------|
+| `answer_attachment_uploaded` | файл принят | `attempt_id`, `task_id`, `answer_id`, `attachment_id`, `size`, `content_type`, `student_id` |
+| `answer_attachment_deleted` | файл удалён | `attempt_id`, `task_id`, `attachment_id`, `student_id` |
+
+Запланированы (после соответствующих этапов):
 
 | Событие | Когда |
 |---------|-------|
-| `answer_attachment_uploaded` | файл принят |
 | `answer_attachment_rejected` | файл отклонён (тип/размер/квота) |
-| `answer_attachment_deleted` | файл удалён |
 | `answer_comment_saved` | сохранён комментарий-вопрос |
 | `code_submitted` | сохранён код |
 | `code_run_queued` / `code_run_finished` | запуск кода (после ступени 2) |
 | `submission_replay_viewed` | учитель открыл запись процесса (после ступени 4) |
 
-Поля: `attempt_id`, `task_id`, `student_id`, `subject`, `media_id`, `size`, `content_type`, `language`, `status`, `duration_ms`. Без содержимого файлов и кода в логах.
+Без содержимого файлов и кода в логах.
 
 ---
 
 ## 12. План внедрения
+
+На `v0.20.0` этапы 0–4 в основном выполнены (конфиг, вложения, проверка, хранилище, код как текст); этапы 5–6 (запуск кода, запись процесса) остаются впереди. Оценки ниже сохранены как исходный план.
 
 | Этап | Содержание | Оценка |
 |------|------------|--------|
@@ -527,7 +557,7 @@ web (FastAPI) --enqueue--> code_runs (PostgreSQL SKIP LOCKED или Redis)
 
 ## 13. Риски и ограничения
 
-- **Безопасность загрузок.** SVG/HTML — активное содержимое; отдавать только `attachment`, лучше с отдельного origin, проверять сигнатуры, по возможности сканировать антивирусом.
+- **Безопасность загрузок.** SVG (и любой потенциально активный тип) — активное содержимое; отдавать только `attachment`, лучше с отдельного origin, проверять сигнатуры, по возможности сканировать антивирусом.
 - **Изоляция кода.** Docker-лимитов недостаточно для враждебного кода; нужен nsjail/gVisor/Firecracker и отдельный хост.
 - **Рост хранилища.** Фото решений тяжёлые; без квот и очистки сирот бакет растёт быстрее БД.
 - **Персональные данные.** EXIF, согласие на запись процесса, сроки хранения, несовершеннолетние.
@@ -557,18 +587,18 @@ web (FastAPI) --enqueue--> code_runs (PostgreSQL SKIP LOCKED или Redis)
 - `app/api/attempts.py` — старт, сохранение, сдача, разбор, `answer_has_content` (в `app/services/attempt_finalizer.py`).
 - `app/api/media.py` — загрузка и раздача медиа.
 - `app/api/reviews.py` — очередь и экран проверки.
-- `app/services/media_service.py` — текущее локальное хранилище.
+- `app/services/media_service.py` — хранилище медиа (`local` и S3, см. [`media-storage.md`](media-storage.md)).
 - `app/core/grading.py` — стратегии проверки, будущий `code_tests`.
 - `frontend/app/components/AnswerWidget.vue` — точка подключения панели дополнительных полей.
 - `frontend/app/components/TaskForm.vue` — настройка `submission_config`.
 - `frontend/app/components/ReviewAnswerView.vue` — отображение вложений и кода.
 - `frontend/app/pages/dashboard/reviews/` — очередь и экран проверки.
 
-Тесты после реализации:
+Существующие тесты (на `v0.20.0`):
 
 - `tests/test_submission_config.py` — валидация конфига и снимка;
-- `tests/test_answer_attachments.py` — загрузка, лимиты, удаление, сироты;
-- `tests/test_media_access.py` — ученик/учитель/чужой ученик;
+- `tests/test_answer_attachments.py` — загрузка, лимиты, удаление, права доступа;
 - `tests/test_attempts.py` — `answer_has_content`, `review_policy`, сдача с вложениями;
-- `tests/test_reviews_queue.py` — флаги и фильтры;
-- frontend — тесты рядом с компонентами (`AnswerSubmissionPanel`, `ReviewAnswerView`).
+- `tests/test_reviews.py` — очередь, флаги и фильтры, завершение проверки;
+- `tests/test_media.py` / `tests/test_media_s3.py` — раздача файлов ответа и хранилище;
+- frontend — `frontend/tests/review.spec.ts` и `frontend/tests/answerExtended.spec.ts`.

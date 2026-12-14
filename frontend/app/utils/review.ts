@@ -100,6 +100,11 @@ export function answerFieldText(value: unknown): string {
   return String(value)
 }
 
+/** Цитата для backend: rich-text выделяется после очистки HTML. */
+export function reviewQuote(rawValue: unknown, quote: string | null | undefined): string | null | undefined {
+  return typeof rawValue === 'string' && looksLikeHtml(rawValue) ? null : quote
+}
+
 /**
  * Подполя ответа ученика для экрана проверки. Порядок берём из ``answer_spec``
  * задания; если его нет — по ключам сохранённого ответа.
@@ -274,10 +279,20 @@ export function criterionScoresPayload(
 /** Замечания одного подполя ответа в виде диапазонов для подсветки. */
 export function annotationSpans(
   annotations: ReviewAnnotation[],
-  field: string
+  field: string,
+  text?: string
 ): HighlightSpan[] {
   return annotations
-    .filter(annotation => annotation.field === field)
+    .filter((annotation) => {
+      if (annotation.field !== field) return false
+      if (!annotation.quote_stale) return true
+      return text != null
+        && annotation.start != null
+        && annotation.end != null
+        && annotation.start >= 0
+        && annotation.end <= text.length
+        && annotation.end > annotation.start
+    })
     .map(annotation => ({
       id: annotation.id,
       start: annotation.start ?? -1,

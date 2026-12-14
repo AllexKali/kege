@@ -681,7 +681,6 @@ export interface AssignmentResponse {
   mode: AssignmentMode
   /** Показывать ли вводный слайд с соглашениями. */
   show_intro: boolean
-  created_at: string | null
   /** Предмет варианта — для цветовой индикации в аналитике. */
   subject?: string | null
 }
@@ -848,6 +847,10 @@ export interface ReviewCriterionScore {
   criterion_title?: string | null
   max_points: number
   points: number
+  /** Сумма снятых баллов по замечаниям совпадает с максимумом минус балл. */
+  deducted?: number
+  /** Признак согласованности журнала замечаний с баллами критерия. */
+  reconciled?: boolean
   /** Отмеченные элементы эталона (checklist): индексы в `elements`. */
   checked_elements?: number[]
 }
@@ -868,6 +871,8 @@ export interface ReviewAnnotation {
   start?: number | null
   end?: number | null
   quote?: string | null
+  /** Цитата больше не совпадает с текущим текстом ответа. Не подсвечивается. */
+  quote_stale?: boolean
   /** Привязка к изображению-вложению ответа (рамка в нормализованных координатах). */
   attachment_id?: string | null
   image_x?: number | null
@@ -885,14 +890,34 @@ export interface ReviewResult {
   reviewer_id?: string | null
   completed_at?: string | null
   reopen_count?: number
+  /** Optimistic-locking версия проверки. */
+  version?: number
   criterion_scores: ReviewCriterionScore[]
   annotations: ReviewAnnotation[]
+  events?: ReviewEvent[]
+}
+
+export interface ReviewEvent {
+  id: string
+  event_type: string
+  actor_id?: string | null
+  annotation_id?: string | null
+  payload?: Record<string, unknown> | null
+  created_at: string
+}
+
+export interface ReviewHistoryResponse {
+  total: number
+  limit: number
+  offset: number
+  items: ReviewEvent[]
 }
 
 export interface AttemptTaskDetail {
   task_id: string
   order: number
   number: number
+  exam_number?: number | null
   text: string
   key: string | null
   user_answer: string | null
@@ -999,6 +1024,9 @@ export interface ReviewQueueResponse {
   total: number
   pending: number
   reviewed: number
+  pending_part2?: number
+  reviewed_part2?: number
+  part1_comments?: number
   items: ReviewQueueItem[]
 }
 
@@ -1061,6 +1089,8 @@ export interface ReviewCriterionScorePayload {
 }
 
 export interface ReviewAnnotationPayload {
+  /** ID существующего замечания: backend обновляет его, не создавая дубль. */
+  id?: string | null
   criterion_id?: string | null
   criterion_title?: string | null
   element_index?: number | null
@@ -1072,19 +1102,23 @@ export interface ReviewAnnotationPayload {
   start?: number | null
   end?: number | null
   quote?: string | null
+  quote_stale?: boolean
   attachment_id?: string | null
   image_x?: number | null
   image_y?: number | null
   image_width?: number | null
   image_height?: number | null
+  version?: number
 }
 
 export interface ReviewSavePayload {
   comment?: string | null
   criterion_scores: ReviewCriterionScorePayload[]
-  annotations: ReviewAnnotationPayload[]
+  annotations?: ReviewAnnotationPayload[]
   answer_status?: 'correct' | 'partial' | 'incorrect' | null
   answer_points?: number | null
+  allow_mismatch?: boolean
+  version?: number
 }
 
 export interface NotificationItem {

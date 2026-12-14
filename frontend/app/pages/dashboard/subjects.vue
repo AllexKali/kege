@@ -252,7 +252,10 @@ async function createSubject() {
             class="w-full"
           />
         </UFormField>
-        <div v-if="profile" class="text-sm text-muted">
+        <div
+          v-if="profile"
+          class="text-sm text-muted"
+        >
           Максимум за вариант:
           <span class="font-semibold text-highlighted">{{ profile.max_primary_score }}</span>
         </div>
@@ -290,7 +293,10 @@ async function createSubject() {
         />
       </div>
 
-      <div v-else class="space-y-2">
+      <div
+        v-else
+        class="space-y-2"
+      >
         <p class="text-xs text-muted">
           Максимум применяется к новым заданиям и импорту, а также к уже существующим
           заданиям этого номера. Пустое значение — использовать значение профиля.
@@ -367,14 +373,20 @@ async function createSubject() {
           />
 
           <div class="grid gap-4 sm:grid-cols-2">
-            <UFormField label="Код" required>
+            <UFormField
+              label="Код"
+              required
+            >
               <UInput
                 v-model="createForm.code"
                 placeholder="e.g. physics"
                 class="w-full"
               />
             </UFormField>
-            <UFormField label="Название" required>
+            <UFormField
+              label="Название"
+              required
+            >
               <UInput
                 v-model="createForm.name"
                 placeholder="Физика"
@@ -416,7 +428,10 @@ async function createSubject() {
             />
           </UFormField>
 
-          <div v-else class="grid gap-4 sm:grid-cols-2">
+          <div
+            v-else
+            class="grid gap-4 sm:grid-cols-2"
+          >
             <UFormField label="Всего заданий">
               <UInputNumber
                 v-model="createForm.taskCount"

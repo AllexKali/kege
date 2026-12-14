@@ -3,18 +3,25 @@ import { computed, ref, watch } from 'vue'
 import type { AnswerStatus, AttemptDetail, ReviewResult } from '~/types/api'
 import { isImageFile, fileDownloadUrl } from '~/utils/files'
 import { formatAnswerLines } from '~/utils/answers'
-import { answerFields } from '~/utils/review'
+import { reviewAnswerFields } from '~/utils/review'
 
 const props = defineProps<{ detail: AttemptDetail }>()
 
 const activeIndex = ref(0)
 const activeHoverId = ref<string | null>(null)
+const pinnedAnnotationId = ref<string | null>(null)
 
 const palette = computed(() => props.detail.tasks.map((task, index) => ({
   index,
   label: task.order,
   status: task.status,
-  answered: Boolean(task.user_answer && task.user_answer.trim() !== '')
+  answered: Boolean(
+    task.user_answer?.trim()
+    || Object.values(task.payload ?? {}).some(value => String(value ?? '').trim())
+    || task.code?.trim()
+    || task.comment?.trim()
+    || task.attachments?.length
+  )
 })))
 
 const activeTask = computed(() => props.detail.tasks[activeIndex.value] ?? null)
@@ -27,6 +34,17 @@ watch(activeHoverId, (id) => {
 })
 
 const activeReview = computed<ReviewResult | null>(() => activeTask.value?.review ?? null)
+const activeExamNumber = computed(() => activeTask.value?.exam_number ?? activeTask.value?.number ?? null)
+function toggleAnnotation(annotationId: string) {
+  pinnedAnnotationId.value = pinnedAnnotationId.value === annotationId ? null : annotationId
+  activeHoverId.value = pinnedAnnotationId.value
+}
+
+function onAnnotationKeydown(event: KeyboardEvent, annotationId: string) {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  event.preventDefault()
+  toggleAnnotation(annotationId)
+}
 
 /**
  * Табличная форма ответа для заданий 25, 26, 27 (легаси-информатика): и ответ
@@ -41,18 +59,33 @@ const answerTable = computed(() => {
   if (type !== 'text' && type !== 'table') {
     return null
   }
-  return answerTableConfig(task.number)
+  return answerTableConfig(task.exam_number ?? task.number)
 })
 
 // Подполя ответа для подсветки фрагментов, отмеченных замечаниями.
-const reviewFields = computed(() => answerFields(
+const reviewFields = computed(() => reviewAnswerFields(
+  activeTask.value?.part ?? 2,
   activeTask.value?.answer_spec ?? null,
-  activeTask.value?.payload ?? null
+  activeTask.value?.payload ?? null,
+  activeTask.value?.user_answer
 ))
 
 const reviewMax = computed(() =>
   (activeReview.value?.criterion_scores ?? []).reduce((sum, score) => sum + score.max_points, 0)
 )
+
+const showPointsBadge = computed(() => {
+  const task = activeTask.value
+  if (!task) {
+    return false
+  }
+  // Автобалл Части 1 нужен для заданий 26/27 даже без ручной проверки.
+  if (task.part === 1 && (activeExamNumber.value === 26 || activeExamNumber.value === 27)) {
+    return true
+  }
+  // Для Части 2 без рубрики балл хранится непосредственно в ответе.
+  return task.part === 2 && !(activeReview.value?.criterion_scores.length)
+})
 
 interface StatusMeta {
   label: string
@@ -70,7 +103,14 @@ function statusMeta(status: AnswerStatus | null | undefined): StatusMeta {
   if (status === 'на_проверке') {
     return { label: 'На проверке', color: 'warning', icon: 'i-lucide-clock' }
   }
+  if (status === 'incorrect') {
+    return { label: 'Неверно', color: 'error', icon: 'i-lucide-x' }
+  }
   return { label: 'Нет ответа', color: 'neutral', icon: 'i-lucide-circle' }
+}
+
+function moveTask(delta: number) {
+  activeIndex.value = Math.min(Math.max(activeIndex.value + delta, 0), palette.value.length - 1)
 }
 
 function paletteColor(status: AnswerStatus | null | undefined, answered: boolean): 'primary' | 'success' | 'warning' | 'error' | 'neutral' {
@@ -101,6 +141,10 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
         :variant="item.index === activeIndex ? 'solid' : 'subtle'"
         size="sm"
         :aria-label="`Задание ${item.label}`"
+        @keydown.right.prevent="moveTask(1)"
+        @keydown.down.prevent="moveTask(1)"
+        @keydown.left.prevent="moveTask(-1)"
+        @keydown.up.prevent="moveTask(-1)"
         @click="activeIndex = item.index"
       />
     </div>
@@ -120,7 +164,7 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
             variant="subtle"
           />
           <UBadge
-            v-if="activeTask.max_points > 1"
+            v-if="showPointsBadge"
             :label="`${activeTask.points ?? 0} из ${activeTask.max_points} баллов`"
             color="neutral"
             variant="subtle"
@@ -168,8 +212,27 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
           disabled
           @hover="activeHoverId = $event"
         />
+        <div
+          v-if="activeTask.part === 1 && activeTask.key != null"
+          class="mt-3 rounded-lg border border-success/30 bg-success/5 px-3 py-2 text-sm"
+        >
+          <p class="mb-1 text-xs uppercase tracking-wide text-muted">
+            Правильный ответ
+          </p>
+          <AnswerTable
+            v-if="answerTable"
+            :model-value="activeTask.key"
+            :rows="answerTable.rows"
+            :cols="answerTable.cols"
+            readonly
+          />
+          <span
+            v-else
+            class="font-mono whitespace-pre-line text-success"
+          >{{ formatAnswerLines(activeTask.key) }}</span>
+        </div>
         <AnswerExtended
-          v-else
+          v-if="!activeReview && activeTask.answer_type === 'extended'"
           :spec="activeTask.answer_spec"
           :model-value="activeTask.payload ?? {}"
           readonly
@@ -217,7 +280,7 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
 
       <!-- Дополнительные каналы сдачи: комментарий ученика и код решения. -->
       <div
-        v-if="activeTask.comment"
+        v-if="activeTask.comment && !activeReview"
         class="mt-4 rounded-xl border border-default p-3"
       >
         <p class="mb-1 text-xs uppercase tracking-wide text-muted">
@@ -229,7 +292,7 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
       </div>
 
       <div
-        v-if="activeTask.code"
+        v-if="activeTask.code && !activeReview"
         class="mt-4"
       >
         <p class="mb-1 text-xs uppercase tracking-wide text-muted">
@@ -239,7 +302,7 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
       </div>
 
       <div
-        v-if="activeTask.attachments?.length"
+        v-if="activeTask.attachments?.length && !activeReview"
         class="mt-4 space-y-2"
       >
         <p class="text-xs uppercase tracking-wide text-muted">
@@ -270,7 +333,7 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
         <div class="flex flex-wrap items-center justify-between gap-2">
           <span class="text-sm font-medium text-highlighted">Проверка преподавателя</span>
           <UBadge
-            :label="`${activeReview.total_score ?? 0} / ${reviewMax}`"
+            :label="reviewMax > 0 ? `${activeReview.total_score ?? 0} / ${reviewMax}` : 'Комментарий преподавателя'"
             color="success"
             variant="subtle"
           />
@@ -303,8 +366,14 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
               class="rounded px-1 text-toned transition-colors"
               :class="activeHoverId === annotation.id ? 'bg-yellow-400/20' : ''"
               :data-comment-id="annotation.id"
+              tabindex="0"
+              role="button"
+              :aria-label="annotation.comment || annotation.quote || 'Замечание преподавателя'"
+              :aria-pressed="pinnedAnnotationId === annotation.id"
               @mouseenter="activeHoverId = annotation.id"
-              @mouseleave="activeHoverId = null"
+              @mouseleave="pinnedAnnotationId !== annotation.id && (activeHoverId = null)"
+              @click="pinnedAnnotationId = pinnedAnnotationId === annotation.id ? null : annotation.id; activeHoverId = pinnedAnnotationId"
+              @keydown="onAnnotationKeydown($event, annotation.id)"
             >
               <span
                 v-if="annotation.points_delta"
@@ -314,6 +383,10 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
                 v-if="annotation.quote"
                 class="italic"
               >«{{ annotation.quote }}» — </span>
+              <span
+                v-if="annotation.quote_stale"
+                class="text-warning"
+              >Цитата устарела, подсветка отключена — </span>
               {{ annotation.reason || 'замечание' }}
               <span
                 v-if="annotation.comment"

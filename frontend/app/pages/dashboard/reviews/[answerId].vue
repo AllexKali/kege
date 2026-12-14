@@ -5,6 +5,7 @@ import type {
   ReviewAnnotation,
   ReviewAnnotationPayload,
   ReviewDetail,
+  ReviewEvent,
   ReviewResult
 } from '~/types/api'
 import {
@@ -13,10 +14,13 @@ import {
   initialCheckedElements,
   initialCriterionPoints,
   reviewAnswerFields,
+  reviewQuote,
   sumScores
 } from '~/utils/review'
 import { formatAnswerLines } from '~/utils/answers'
 import { fileDownloadUrl, isImageFile } from '~/utils/files'
+import { apiErrorCode } from '~/composables/useApi'
+import { httpStatus } from '~/utils/httpRetry'
 
 /**
  * Экран проверки ответа (ТЗ, разделы 10.2–10.4).
@@ -39,11 +43,13 @@ const detail = ref<ReviewDetail | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
 const saving = ref(false)
+const conflictMessage = ref('')
 
 const points = ref<number[]>([])
 const checked = ref<number[][]>([])
 const comment = ref('')
 const annotations = ref<ReviewAnnotation[]>([])
+const history = ref<ReviewEvent[]>([])
 const answerStatus = ref<'correct' | 'partial' | 'incorrect' | 'на_проверке'>('incorrect')
 const answerPoints = ref(0)
 
@@ -55,6 +61,7 @@ const pending = ref<{
   region?: { attachmentId: string, x: number, y: number, width: number, height: number } | null
 } | null>(null)
 const activeHoverId = ref<string | null>(null)
+const pinnedAnnotationId = ref<string | null>(null)
 const editingCommentId = ref<string | null>(null)
 const editingCommentText = ref('')
 const editingRegionId = ref<string | null>(null)
@@ -83,6 +90,9 @@ const maxTotal = computed(() =>
   criteria.value.reduce((sum, criterion) => sum + (Number(criterion.max_points) || 0), 0)
 )
 const total = computed(() => sumScores(points.value.map(value => ({ points: value }))))
+const hasMismatch = computed(() =>
+  detail.value?.review?.criterion_scores.some(score => score.reconciled === false) ?? false
+)
 
 /** Часть 1 проверяется автопроверкой: учитель может только комментировать. */
 const isPart1 = computed(() => detail.value?.task.part === 1)
@@ -118,10 +128,12 @@ async function load() {
   try {
     const data = await reviewsApi.get(answerId.value)
     detail.value = data
+    conflictMessage.value = ''
     points.value = initialCriterionPoints(data.rubric.criteria, data.review)
     checked.value = initialCheckedElements(data.rubric.criteria, data.review)
     comment.value = data.review?.comment ?? ''
     annotations.value = data.review?.annotations ?? []
+    await loadHistory()
     answerStatus.value = data.answer.status ?? 'incorrect'
     answerPoints.value = data.answer.points ?? 0
   } catch (err) {
@@ -151,7 +163,15 @@ function applyReview(review: ReviewResult) {
 }
 
 function annotationPayload(annotation: ReviewAnnotation): ReviewAnnotationPayload {
+  const rawValue = annotation.field && detail.value?.answer.payload
+    ? detail.value.answer.payload[annotation.field]
+    : null
+  // Backend validates quote against the stored value. Rich-text is displayed
+  // as plain text in the selector, so its DOM offsets cannot produce a
+  // reliable HTML quote; omit it while retaining the validated range.
+  const quote = reviewQuote(rawValue, annotation.quote)
   return {
+    id: annotation.id,
     criterion_id: annotation.criterion_id,
     criterion_title: annotation.criterion_title,
     element_index: annotation.element_index,
@@ -162,12 +182,22 @@ function annotationPayload(annotation: ReviewAnnotation): ReviewAnnotationPayloa
     field: annotation.field,
     start: annotation.start,
     end: annotation.end,
-    quote: annotation.quote,
+    quote,
+    quote_stale: annotation.quote_stale ?? false,
     attachment_id: annotation.attachment_id,
     image_x: annotation.image_x,
     image_y: annotation.image_y,
     image_width: annotation.image_width,
-    image_height: annotation.image_height
+    image_height: annotation.image_height,
+    version: detail.value?.review?.version
+  }
+}
+
+async function loadHistory() {
+  try {
+    history.value = (await reviewsApi.history(answerId.value)).items
+  } catch {
+    history.value = []
   }
 }
 
@@ -181,16 +211,41 @@ function buildPayload() {
       criterion_scores: [],
       annotations: annotations.value.map(annotationPayload),
       answer_status: null,
-      answer_points: null
+      answer_points: null,
+      version: detail.value?.review?.version
     }
   }
   return {
     comment: comment.value || null,
     criterion_scores: criterionScoresPayload(criteria.value, points.value, checked.value),
     annotations: annotations.value.map(annotationPayload),
-    answer_status: answerStatus.value === 'на_проверке' ? null : answerStatus.value,
-    answer_points: answerStatus.value === 'partial' ? Number(answerPoints.value) || 0 : null
+    answer_status: criteria.value.length ? null : (answerStatus.value === 'на_проверке' ? null : answerStatus.value),
+    answer_points: answerStatus.value === 'partial' ? Number(answerPoints.value) || 0 : null,
+    version: detail.value?.review?.version
   }
+}
+
+function isConflict(err: unknown): boolean {
+  return httpStatus(err) === 409
+    || ['review_conflict', 'review_version_stale'].includes(apiErrorCode(err) ?? '')
+}
+
+function handleConflict() {
+  conflictMessage.value = 'Проверка уже изменена другим преподавателем. Ваши данные не отправлены — загрузите актуальную версию и повторите правки.'
+}
+
+function eventLabel(event: { event_type: string }): string {
+  const labels: Record<string, string> = {
+    review_created: 'Проверка создана',
+    review_saved: 'Черновик сохранён',
+    review_completed: 'Проверка завершена',
+    review_reopened: 'Проверка открыта заново',
+    annotation_added: 'Замечание добавлено',
+    annotation_updated: 'Замечание изменено',
+    annotation_deleted: 'Замечание удалено',
+    review_mismatch_confirmed: 'Расхождение подтверждено'
+  }
+  return labels[event.event_type] ?? event.event_type.replaceAll('_', ' ')
 }
 
 function onFragment(fragment: { field: string, start: number, end: number, quote: string }) {
@@ -234,13 +289,33 @@ async function updateRegion(annotation: ReviewAnnotation, region: { attachmentId
       image_height: region.height
     })
     annotations.value = annotations.value.map(item => item.id === annotation.id ? updated : item)
+    if (detail.value?.review) detail.value.review.version = (detail.value.review.version ?? 0) + 1
+    await loadHistory()
   } catch (err) {
+    if (isConflict(err)) handleConflict()
     toast.add({ title: apiErrorMessage(err, 'Не удалось изменить рамку'), color: 'error' })
   }
 }
 
 function cancelPending() {
   pending.value = null
+}
+
+function cancelRegionEdit() {
+  editingRegionId.value = null
+}
+
+function toggleAnnotation(annotation: ReviewAnnotation) {
+  pinnedAnnotationId.value = pinnedAnnotationId.value === annotation.id ? null : annotation.id
+  activeHoverId.value = pinnedAnnotationId.value
+}
+
+function onAnnotationKeydown(event: KeyboardEvent, annotation: ReviewAnnotation) {
+  if (event.key !== 'Enter' && event.key !== ' ') {
+    return
+  }
+  event.preventDefault()
+  toggleAnnotation(annotation)
 }
 
 async function addAnnotation(requested: 'comment' | 'deduction' | 'both') {
@@ -273,27 +348,37 @@ async function addAnnotation(requested: 'comment' | 'deduction' | 'both') {
     field: fragment.field,
     start: fragment.start,
     end: fragment.end,
-    quote: fragment.quote,
+    quote: reviewQuote(
+      fragment.field ? detail.value?.answer.payload?.[fragment.field] : null,
+      fragment.quote
+    ),
     attachment_id: fragment.region?.attachmentId ?? null,
     image_x: fragment.region?.x ?? null,
     image_y: fragment.region?.y ?? null,
     image_width: fragment.region?.width ?? null,
-    image_height: fragment.region?.height ?? null
+    image_height: fragment.region?.height ?? null,
+    version: detail.value?.review?.version
   }
   try {
     const created = await reviewsApi.addAnnotation(answerId.value, payload)
     annotations.value = [...annotations.value, created]
+    if (detail.value?.review) detail.value.review.version = (detail.value.review.version ?? 0) + 1
+    await loadHistory()
     pending.value = null
   } catch (err) {
+    if (isConflict(err)) handleConflict()
     toast.add({ title: apiErrorMessage(err, 'Не удалось сохранить действие'), color: 'error' })
   }
 }
 
 async function removeAnnotation(annotation: ReviewAnnotation) {
   try {
-    await reviewsApi.deleteAnnotation(answerId.value, annotation.id)
+    await reviewsApi.deleteAnnotation(answerId.value, annotation.id, detail.value?.review?.version)
     annotations.value = annotations.value.filter(item => item.id !== annotation.id)
+    if (detail.value?.review) detail.value.review.version = (detail.value.review.version ?? 0) + 1
+    await loadHistory()
   } catch (err) {
+    if (isConflict(err)) handleConflict()
     toast.add({ title: apiErrorMessage(err, 'Не удалось удалить замечание'), color: 'error' })
   }
 }
@@ -312,12 +397,16 @@ async function saveEditComment(annotation: ReviewAnnotation) {
   try {
     const updated = await reviewsApi.updateAnnotation(answerId.value, annotation.id, {
       ...annotationPayload(annotation),
-      comment: editingCommentText.value || null
+      comment: editingCommentText.value || null,
+      version: detail.value?.review?.version
     })
     annotations.value = annotations.value.map(item => item.id === annotation.id ? updated : item)
+    if (detail.value?.review) detail.value.review.version = (detail.value.review.version ?? 0) + 1
+    await loadHistory()
     editingCommentId.value = null
     editingCommentText.value = ''
   } catch (err) {
+    if (isConflict(err)) handleConflict()
     toast.add({ title: apiErrorMessage(err, 'Не удалось сохранить комментарий'), color: 'error' })
   }
 }
@@ -329,6 +418,7 @@ async function saveDraft() {
     applyReview(result)
     toast.add({ title: 'Черновик сохранён', color: 'success' })
   } catch (err) {
+    if (isConflict(err)) handleConflict()
     toast.add({ title: apiErrorMessage(err, 'Не удалось сохранить черновик'), color: 'error' })
   } finally {
     saving.value = false
@@ -338,13 +428,31 @@ async function saveDraft() {
 async function complete() {
   saving.value = true
   try {
-    const result = await reviewsApi.complete(answerId.value, buildPayload())
+    const payload = buildPayload()
+    let result: ReviewResult
+    try {
+      result = await reviewsApi.complete(answerId.value, payload)
+    } catch (err) {
+      // Не анализируем текст сообщения: код является частью контракта ошибки.
+      if (apiErrorCode(err) !== 'review_mismatch') {
+        if (isConflict(err)) handleConflict()
+        throw err
+      }
+      if (!window.confirm('Сумма снятых баллов не совпадает с баллами критериев. Завершить с этим расхождением?')) {
+        return
+      }
+      result = await reviewsApi.complete(answerId.value, {
+        ...payload,
+        allow_mismatch: true
+      })
+    }
     applyReview(result)
     toast.add({
       title: isPart1.value ? 'Комментарий сохранён' : 'Проверка завершена',
       color: 'success'
     })
   } catch (err) {
+    if (isConflict(err)) handleConflict()
     toast.add({ title: apiErrorMessage(err, 'Не удалось завершить проверку'), color: 'error' })
   } finally {
     saving.value = false
@@ -352,12 +460,16 @@ async function complete() {
 }
 
 async function reopen() {
+  if (!window.confirm('Проверка будет скрыта от ученика, а балл ответа снят до повторного завершения. Открыть заново?')) {
+    return
+  }
   saving.value = true
   try {
-    const result = await reviewsApi.reopen(answerId.value)
+    const result = await reviewsApi.reopen(answerId.value, detail.value?.review?.version)
     applyReview(result)
     toast.add({ title: 'Проверка открыта заново', color: 'info' })
   } catch (err) {
+    if (isConflict(err)) handleConflict()
     toast.add({ title: apiErrorMessage(err, 'Не удалось открыть проверку заново'), color: 'error' })
   } finally {
     saving.value = false
@@ -399,6 +511,12 @@ async function reopen() {
           :label="isPart1 ? 'Просмотрено' : 'Проверено'"
           color="success"
           icon="i-lucide-check"
+          variant="subtle"
+        />
+        <UBadge
+          v-if="detail.review?.version != null"
+          :label="`Версия ${detail.review.version}`"
+          color="neutral"
           variant="subtle"
         />
         <UBadge
@@ -456,6 +574,25 @@ async function reopen() {
       icon="i-lucide-triangle-alert"
       :description="errorMessage"
       :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
+    />
+
+    <UAlert
+      v-if="conflictMessage"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-git-compare-arrows"
+      title="Обнаружен конфликт изменений"
+      :description="conflictMessage"
+      :actions="[{ label: 'Загрузить актуальную версию', icon: 'i-lucide-refresh-cw', color: 'warning', variant: 'outline', onClick: load }]"
+    />
+
+    <UAlert
+      v-if="hasMismatch"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      title="Журнал замечаний и баллы расходятся"
+      description="Проверьте снятые баллы по критериям. При завершении потребуется явное подтверждение."
     />
 
     <div
@@ -531,6 +668,43 @@ async function reopen() {
               <span class="max-w-56 truncate">{{ file.name }}</span>
             </a>
           </div>
+        </UCard>
+
+        <UCard v-if="history.length">
+          <template #header>
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-medium text-highlighted">История проверки</span>
+              <UBadge
+                :label="String(history.length)"
+                color="neutral"
+                variant="subtle"
+              />
+            </div>
+          </template>
+          <ol class="space-y-3">
+            <li
+              v-for="event in history"
+              :key="event.id"
+              class="flex gap-2 text-sm"
+            >
+              <UIcon
+                name="i-lucide-history"
+                class="mt-0.5 size-4 shrink-0 text-muted"
+              />
+              <div class="min-w-0">
+                <p class="text-highlighted">
+                  {{ eventLabel(event) }}
+                  <span
+                    v-if="event.actor_id"
+                    class="text-muted"
+                  > · {{ event.actor_id }}</span>
+                </p>
+                <p class="text-xs text-muted">
+                  {{ formatDateTime(event.created_at) }}
+                </p>
+              </div>
+            </li>
+          </ol>
         </UCard>
 
         <UCard>
@@ -617,6 +791,7 @@ async function reopen() {
             :criteria="criteria"
             :checked="checked"
             :annotations="annotations"
+            :criterion-scores="detail.review?.criterion_scores ?? []"
             :disabled="isDone"
             @update:checked="checked = $event"
           />
@@ -801,8 +976,14 @@ async function reopen() {
               class="rounded-lg border border-default p-2 text-sm transition-colors"
               :class="activeHoverId === annotation.id ? 'border-yellow-400 bg-yellow-400/10' : ''"
               :data-comment-id="annotation.id"
+              tabindex="0"
+              role="button"
+              :aria-pressed="pinnedAnnotationId === annotation.id"
+              :aria-label="annotation.comment || annotation.quote || 'Замечание преподавателя'"
               @mouseenter="activeHoverId = annotation.id"
-              @mouseleave="activeHoverId = null"
+              @mouseleave="pinnedAnnotationId !== annotation.id && (activeHoverId = null)"
+              @click="toggleAnnotation(annotation)"
+              @keydown="onAnnotationKeydown($event, annotation)"
             >
               <div class="flex items-start justify-between gap-2">
                 <div class="min-w-0">
@@ -820,6 +1001,12 @@ async function reopen() {
                     class="italic text-muted"
                   >
                     «{{ annotation.quote }}»
+                  </p>
+                  <p
+                    v-if="annotation.quote_stale"
+                    class="text-xs text-warning"
+                  >
+                    Цитата устарела: текст ответа изменён, подсветка отключена.
                   </p>
                   <p
                     v-if="annotation.attachment_id"
@@ -868,8 +1055,19 @@ async function reopen() {
                   placeholder="Комментарий"
                 />
                 <div class="flex gap-2">
-                  <UButton size="xs" color="neutral" variant="ghost" label="Отмена" @click="cancelEditComment" />
-                  <UButton size="xs" color="primary" label="Сохранить" @click="saveEditComment(annotation)" />
+                  <UButton
+                    size="xs"
+                    color="neutral"
+                    variant="ghost"
+                    label="Отмена"
+                    @click="cancelEditComment"
+                  />
+                  <UButton
+                    size="xs"
+                    color="primary"
+                    label="Сохранить"
+                    @click="saveEditComment(annotation)"
+                  />
                 </div>
               </div>
               <UFormField
@@ -890,12 +1088,20 @@ async function reopen() {
               >
                 {{ annotation.reason }}
               </p>
-              <p
+              <div
                 v-if="editingRegionId === annotation.id"
-                class="mt-1 text-xs text-primary"
+                class="mt-1 flex items-center justify-between gap-2 text-xs text-primary"
               >
-                Нарисуйте новую рамку на изображении.
-              </p>
+                <span>Нарисуйте новую рамку на изображении.</span>
+                <UButton
+                  size="xs"
+                  color="neutral"
+                  variant="ghost"
+                  label="Отмена"
+                  aria-label="Отменить редактирование рамки"
+                  @click="cancelRegionEdit"
+                />
+              </div>
             </li>
           </ul>
         </UCard>

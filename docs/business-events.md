@@ -1,6 +1,6 @@
 # Бизнес-события KEGE Platform
 
-Статус: **актуально для основной ветки `main` (тег `v0.13.0`)**.
+Статус: **актуально для основной ветки `main` (тег `v0.20.0`)**.
 
 Документ описывает структурные бизнес-события, которые backend пишет через `app.core.business_log.log_event`. Эти события предназначены для наблюдаемости продукта и операций: по ним можно понять, что произошло в системе (вход, импорт КИМ, старт/сдача попытки, проверка Части 2), кто и какой объект затронут, и быстро найти проблему в Grafana/Loki.
 
@@ -117,92 +117,101 @@ log_event(...)
 
 ## 5. Каталог событий
 
-Всего в `main` зафиксировано **43** уникальных событий (44 точки вызова `log_event`).
+Всего в `main` зафиксировано **48** уникальных событий (49 точек вызова `log_event`; одна точка старта попытки пишет либо `attempt_started`, либо `attempt_resumed`).
 
 ### 5.1. Аутентификация и пароль
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `login_success` | `info` | вход выполнен | `username`, `user_id`, `roles` | `app\api\auth.py:97` |
-| `login_failure` | `warning` | неудачный вход: неверный логин или пароль | `username`, `reason` | `app\api\auth.py:68` |
-| `login_blocked` | `warning` | вход отклонён: учётная запись деактивирована | `username`, `user_id`, `reason` | `app\api\auth.py:82` |
-| `login_locked` | `warning` | вход заблокирован: слишком много неудачных попыток | `username`, `reason`, `retry_after` | `app\api\auth.py:43` |
-| `password_changed` | `info` | пароль изменён | `username`, `user_id` | `app\api\auth.py:135` |
-| `password_change_failed` | `warning` | смена пароля: неверный текущий пароль | `username`, `user_id`, `reason` | `app\api\auth.py:121` |
+| `login_success` | `info` | вход выполнен | `username`, `user_id`, `roles` | `app\api\auth.py` |
+| `login_failure` | `warning` | неудачный вход: неверный логин или пароль | `username`, `reason` | `app\api\auth.py` |
+| `login_blocked` | `warning` | вход отклонён: учётная запись деактивирована | `username`, `user_id`, `reason` | `app\api\auth.py` |
+| `login_locked` | `warning` | вход заблокирован: слишком много неудачных попыток | `username`, `reason`, `retry_after` | `app\api\auth.py` |
+| `password_changed` | `info` | пароль изменён | `username`, `user_id` | `app\api\auth.py` |
+| `password_change_failed` | `warning` | смена пароля: неверный текущий пароль | `username`, `user_id`, `reason` | `app\api\auth.py` |
 
 ### 5.2. Попытки и проверка ответов ученика
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `attempt_started` | `info` | None | `attempt_id`, `assignment_id`, `test_template_id`, `mode`, `student_id`, `username`, `tasks_total`, `resumed` | `app\api\attempts.py:677` |
-| `attempt_resumed` | `info` | None | `attempt_id`, `assignment_id`, `test_template_id`, `mode`, `student_id`, `username`, `tasks_total`, `resumed` | `app\api\attempts.py:677` |
-| `attempt_submitted` | `info` | попытка сдана | `attempt_id`, `assignment_id`, `test_template_id`, `student_id`, `username`, `correct_answers`, `partial_answers`, `total_tasks`, `score`, `max_score` | `app\api\attempts.py:808` |
-| `attempt_auto_submitted` | `info` | попытка завершена по времени окончания | `attempt_id`, `assignment_id`, `test_template_id`, `student_id`, `score`, `reason` | `app\services\attempt_finalizer.py:201` |
-| `answer_checked` | `info` | ответ проверен | `attempt_id`, `task_id`, `task_number`, `status`, `points`, `student_id`, `score` | `app\api\attempts.py:1000` |
+| `attempt_started` | `info` | ученик начал новую попытку | `attempt_id`, `assignment_id`, `test_template_id`, `mode`, `student_id`, `username`, `tasks_total`, `resumed` | `app\api\attempts.py` |
+| `attempt_resumed` | `info` | ученик продолжил незавершённую попытку | `attempt_id`, `assignment_id`, `test_template_id`, `mode`, `student_id`, `username`, `tasks_total`, `resumed` | `app\api\attempts.py` |
+| `attempt_submitted` | `info` | попытка сдана | `attempt_id`, `assignment_id`, `test_template_id`, `student_id`, `username`, `correct_answers`, `partial_answers`, `total_tasks`, `score`, `max_score` | `app\api\attempts.py` |
+| `attempt_auto_submitted` | `info` | попытка завершена по времени окончания | `attempt_id`, `assignment_id`, `test_template_id`, `student_id`, `score`, `reason` | `app\services\attempt_finalizer.py` |
+| `answer_checked` | `info` | ответ проверен | `attempt_id`, `task_id`, `task_number`, `status`, `points`, `student_id`, `score` | `app\api\attempts.py` |
 
 ### 5.3. Импорт КИМ и внешние файлы
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `kim_imported` | `info` | КИМ импортирован | `kim_number`, `template_id`, `tasks_count`, `already_existed`, `refreshed`, `is_public`, `user_id` | `app\api\tasks.py:176` |
-| `kim_import_failed` | `warning`, `error` | импорт КИМ не удался | `kim_number`, `user_id`, `reason` | `app\api\tasks.py:154`<br>`app\api\tasks.py:164` |
-| `file_fetch_failed` | `warning`, `error` | не удалось скачать файл задания | `file_id`, `reason` | `app\api\files.py:117`<br>`app\api\files.py:126` |
-| `file_archive_failed` | `warning` | не удалось собрать архив варианта | `template_id`, `user_id`, `reason` | `app\api\files.py:80` |
+| `kim_imported` | `info` | КИМ импортирован | `kim_number`, `template_id`, `tasks_count`, `already_existed`, `refreshed`, `is_public`, `user_id` | `app\api\tasks.py` |
+| `kim_import_failed` | `warning`, `error` | импорт КИМ не удался | `kim_number`, `user_id`, `reason` | `app\api\tasks.py` |
+| `file_fetch_failed` | `warning`, `error` | не удалось скачать файл задания | `file_id`, `reason` | `app\api\files.py` |
+| `file_archive_failed` | `warning` | не удалось собрать архив варианта | `template_id`, `user_id`, `reason` | `app\api\files.py` |
 
 ### 5.4. Конструктор вариантов и заданий
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `variant_created` | `info` | создан вариант вручную | `username`, `template_id`, `subject`, `kind` | `app\api\constructor.py:248` |
-| `task_created` | `info` | задание добавлено в вариант | `username`, `template_id`, `task_id`, `subject`, `answer_type`, `exam_number` | `app\api\constructor.py:336` |
-| `variant_imported_json` | `info` | вариант импортирован из JSON | `username`, `template_id`, `subject`, `tasks_count`, `stimuli_count` | `app\api\constructor.py:619` |
-| `variant_import_failed` | `warning` | импорт варианта из JSON не удался | `username`, `subject`, `reason` | `app\api\constructor.py:508` |
-| `variant_duplicated` | `info` | вариант продублирован | `username`, `source_template_id`, `template_id`, `subject`, `tasks_count` | `app\api\constructor.py:735` |
-| `task_duplicated` | `info` | задание продублировано в варианте | `username`, `template_id`, `source_task_id`, `task_id`, `subject` | `app\api\constructor.py:798` |
+| `variant_created` | `info` | создан вариант вручную | `username`, `template_id`, `subject`, `kind` | `app\api\constructor.py` |
+| `variant_published` | `info` | вариант опубликован после заполнения ответов | `username`, `template_id`, `subject`, `tasks_count` | `app\api\constructor.py` |
+| `fipi_variant_imported` | `info` | подборка ФИПИ импортирована в вариант | `username`, `template_id`, `subject`, `imported`, `reused`, `drafts` | `app\api\constructor.py` |
+| `task_created` | `info` | задание добавлено в вариант | `username`, `template_id`, `task_id`, `subject`, `answer_type`, `exam_number` | `app\api\constructor.py` |
+| `variant_imported_json` | `info` | вариант импортирован из JSON | `username`, `template_id`, `subject`, `tasks_count`, `stimuli_count` | `app\api\constructor.py` |
+| `variant_import_failed` | `warning` | импорт варианта из JSON не удался | `username`, `subject`, `reason` | `app\api\constructor.py` |
+| `variant_duplicated` | `info` | вариант продублирован | `username`, `source_template_id`, `template_id`, `subject`, `tasks_count` | `app\api\constructor.py` |
+| `task_duplicated` | `info` | задание продублировано в варианте | `username`, `template_id`, `source_task_id`, `task_id`, `subject` | `app\api\constructor.py` |
 
 ### 5.5. База знаний, стимулы и предметы
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `knowledge_task_created` | `info` | задание создано в базе знаний | `username`, `task_id`, `subject`, `answer_type`, `exam_number` | `app\api\knowledge.py:380` |
-| `knowledge_task_updated` | `info` | задание изменено в базе знаний | `username`, `task_id`, `subject`, `stimulus_id` | `app\api\knowledge.py:478` |
-| `knowledge_task_deleted` | `info` | задание удалено из базы знаний | `username`, `task_id`, `subject` | `app\api\knowledge.py:530` |
-| `variant_created_from_kb` | `info` | вариант собран из заданий базы знаний | `username`, `template_id`, `subject`, `tasks_count` | `app\api\knowledge.py:621` |
-| `variant_tasks_added_from_kb` | `info` | в вариант добавлены задания из базы знаний | `username`, `template_id`, `subject`, `tasks_count` | `app\api\knowledge.py:669` |
-| `stimulus_created` | `info` | создано общее условие | `username`, `stimulus_id`, `subject`, `kind` | `app\api\stimuli.py:116` |
-| `stimulus_deleted` | `info` | удалено общее условие | `username`, `stimulus_id`, `subject`, `with_tasks`, `removed_tasks` | `app\api\stimuli.py:272` |
-| `subject_created` | `info` | создан новый предмет | `username`, `subject`, `copied_from`, `tasks_count` | `app\api\subjects.py:300` |
-| `subject_task_max_updated` | `info` | изменён максимум баллов за задание | `username`, `subject`, `exam_number`, `max_score` | `app\api\subjects.py:388` |
-| `subject_task_max_reset` | `info` | сброшен максимум баллов за задание | `username`, `subject`, `exam_number` | `app\api\subjects.py:456` |
-| `teacher_subjects_changed` | `info` | изменён набор предметов учителя | `username`, `target_username`, `subjects` | `app\api\users.py:622` |
+| `knowledge_task_created` | `info` | задание создано в базе знаний | `username`, `task_id`, `subject`, `answer_type`, `exam_number` | `app\api\knowledge.py` |
+| `knowledge_task_updated` | `info` | задание изменено в базе знаний | `username`, `task_id`, `subject`, `stimulus_id` | `app\api\knowledge.py` |
+| `knowledge_task_deleted` | `info` | задание удалено из базы знаний | `username`, `task_id`, `subject` | `app\api\knowledge.py` |
+| `variant_created_from_kb` | `info` | вариант собран из заданий базы знаний | `username`, `template_id`, `subject`, `tasks_count` | `app\api\knowledge.py` |
+| `variant_tasks_added_from_kb` | `info` | в вариант добавлены задания из базы знаний | `username`, `template_id`, `subject`, `tasks_count` | `app\api\knowledge.py` |
+| `fipi_knowledge_imported` | `info` | задания ФИПИ импортированы в базу знаний | `username`, `subject`, `theme`, `qkind`, `qid`, `fetched`, `imported`, `reused`, `drafts` | `app\api\knowledge.py` |
+| `stimulus_created` | `info` | создано общее условие | `username`, `stimulus_id`, `subject`, `kind` | `app\api\stimuli.py` |
+| `stimulus_deleted` | `info` | удалено общее условие | `username`, `stimulus_id`, `subject`, `with_tasks`, `removed_tasks` | `app\api\stimuli.py` |
+| `subject_created` | `info` | создан новый предмет | `username`, `subject`, `copied_from`, `tasks_count` | `app\api\subjects.py` |
+| `subject_task_max_updated` | `info` | изменён максимум баллов за задание | `username`, `subject`, `exam_number`, `max_score` | `app\api\subjects.py` |
+| `subject_task_max_reset` | `info` | сброшен максимум баллов за задание | `username`, `subject`, `exam_number` | `app\api\subjects.py` |
+| `teacher_subjects_changed` | `info` | изменён набор предметов учителя | `username`, `target_username`, `subjects` | `app\api\users.py` |
 
 ### 5.6. Медиа и вложения задач
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `media_uploaded` | `info` | медиафайл загружен | `username`, `media_id`, `subject`, `variant_id`, `size`, `content_type` | `app\api\media.py:132` |
-| `media_rejected` | `warning` | файл медиа отклонён | `username`, `file_name`, `reason` | `app\api\media.py:118` |
-| `task_attachment_uploaded` | `info` | к заданию прикреплён файл | `username`, `task_id`, `file_id`, `file_name`, `size` | `app\api\tasks.py:342` |
-| `task_attachment_deleted` | `info` | файл задания удалён | `username`, `task_id`, `file_id` | `app\api\tasks.py:386` |
-| `answer_attachment_uploaded` | `info` | ученик приложил файл к ответу | `attempt_id`, `task_id`, `answer_id`, `attachment_id`, `size`, `content_type`, `student_id` | `app\api\answer_attachments.py:291` |
-| `answer_attachment_deleted` | `info` | ученик удалил вложение ответа | `attempt_id`, `task_id`, `attachment_id`, `student_id` | `app\api\answer_attachments.py:351` |
+| `media_uploaded` | `info` | медиафайл загружен | `username`, `media_id`, `subject`, `variant_id`, `size`, `content_type` | `app\api\media.py` |
+| `media_rejected` | `warning` | файл медиа отклонён | `username`, `file_name`, `reason` | `app\api\media.py` |
+| `task_attachment_uploaded` | `info` | к заданию прикреплён файл | `username`, `task_id`, `file_id`, `file_name`, `size` | `app\api\tasks.py` |
+| `task_attachment_deleted` | `info` | файл задания удалён | `username`, `task_id`, `file_id` | `app\api\tasks.py` |
+| `answer_attachment_uploaded` | `info` | ученик приложил файл к ответу | `attempt_id`, `task_id`, `answer_id`, `attachment_id`, `size`, `content_type`, `student_id` | `app\api\answer_attachments.py` |
+| `answer_attachment_deleted` | `info` | ученик удалил вложение ответа | `attempt_id`, `task_id`, `attachment_id`, `student_id` | `app\api\answer_attachments.py` |
 
 ### 5.7. Проверка Части 2, рубрики, шкалы
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `rubric_saved` | `info` | рубрика задания сохранена | `task_id`, `subject`, `exam_number`, `criteria_count`, `total_points`, `user_id` | `app\api\rubrics.py:180` |
-| `score_scale_updated` | `info` | шкала перевода обновлена | `subject`, `year`, `rows`, `max_primary_score`, `username` | `app\api\score_scales.py:233` |
-| `review_started` | `info` | проверка ответа начата | `answer_id`, `attempt_id`, `user_id` | `app\api\reviews.py:516` |
-| `review_completed` | `info` | проверка ответа завершена | `answer_id`, `attempt_id`, `student_id`, `subject`, `exam_number`, `score`, `max_score`, `annotations`, `user_id` | `app\api\reviews.py:555` |
-| `review_reopened` | `info` | проверка ответа открыта заново | `answer_id`, `attempt_id`, `student_id`, `reopen_count`, `user_id` | `app\api\reviews.py:602` |
-| `annotation_added` | `info` | добавлено замечание к ответу | `answer_id`, `criterion_id`, `points_delta`, `field`, `user_id` | `app\api\reviews.py:668` |
+| `rubric_saved` | `info` | рубрика задания сохранена | `task_id`, `subject`, `exam_number`, `criteria_count`, `total_points`, `user_id` | `app\api\rubrics.py` |
+| `score_scale_updated` | `info` | шкала перевода обновлена | `subject`, `year`, `rows`, `max_primary_score`, `username` | `app\api\score_scales.py` |
+| `review_started` | `info` | проверка ответа начата | `answer_id`, `attempt_id`, `user_id` | `app\api\reviews.py` |
+| `review_completed` | `info` | проверка ответа завершена | `answer_id`, `attempt_id`, `student_id`, `subject`, `exam_number`, `score`, `max_score`, `annotations`, `user_id` | `app\api\reviews.py` |
+| `review_reopened` | `info` | проверка ответа открыта заново | `answer_id`, `attempt_id`, `student_id`, `reopen_count`, `user_id` | `app\api\reviews.py` |
+| `annotation_added` | `info` | добавлено замечание к ответу | `answer_id`, `criterion_id`, `points_delta`, `field`, `user_id` | `app\api\reviews.py` |
+| `annotation_updated` | `info` | изменено замечание до завершения проверки | `answer_id`, `annotation_id`, `points_delta`, `field`, `user_id` | `app\api\reviews.py` |
+| `annotation_deleted` | `info` | удалено замечание до завершения проверки | `answer_id`, `annotation_id`, `user_id` | `app\api\reviews.py` |
+| `review_mismatch_confirmed` | `info` | преподаватель подтвердил расхождение журнала и баллов | `answer_id`, `total_score`, `user_id` | `app\api\reviews.py` |
+
+Каждое перечисленное действие также сохраняется в неизменяемой таблице
+`review_events`; историю можно получить через staff API проверки.
 
 ### 5.8. Профиль ученика
 
 | Event | Уровень | Когда пишется | Ключевые поля | Источник |
 |-------|---------|---------------|---------------|----------|
-| `student_profile_updated` | `info` | обновлён профиль ученика | `username`, `student_username`, `category`, `payment_type` | `app\api\student_profiles.py:269` |
+| `student_profile_updated` | `info` | обновлён профиль ученика | `username`, `student_username`, `category`, `payment_type` | `app\api\student_profiles.py` |
 
 ---
 
@@ -234,7 +243,7 @@ log_event(...)
 |--------|-----|----------------|
 | Ошибки за 1 час | stat | `count_over_time` для `error/fatal/panic/crit/alert/emerg` |
 | Предупреждения за 1 час | stat | `count_over_time` для `warn/warning` |
-| Ошибки по времени | timeseries | Ошибки по сервисам во времени |
+| Ошибки по сервисам | timeseries | Ошибки по сервисам во времени |
 | Ошибки и предупреждения | logs | Поток ошибок и предупреждений |
 | Все логи | logs | Все логи выбранных service/level |
 

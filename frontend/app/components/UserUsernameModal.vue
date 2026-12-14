@@ -61,16 +61,40 @@ function onClose() {
 </script>
 
 <template>
-  <UModal v-model:open="open" title="Изменить логин">
+  <UModal
+    v-model:open="open"
+    title="Изменить логин"
+  >
     <template #body>
-      <UForm :state="form" class="space-y-4" @submit="onSubmit">
-        <UFormField label="Новый логин" name="username" required>
-          <UInput v-model="form.username" autocomplete="off" />
+      <UForm
+        :state="form"
+        class="space-y-4"
+        @submit="onSubmit"
+      >
+        <UFormField
+          label="Новый логин"
+          name="username"
+          required
+        >
+          <UInput
+            v-model="form.username"
+            autocomplete="off"
+          />
         </UFormField>
 
         <div class="flex justify-end gap-2">
-          <UButton label="Отмена" color="neutral" variant="ghost" @click="onClose" />
-          <UButton type="submit" label="Сохранить" color="primary" :loading="loading" />
+          <UButton
+            label="Отмена"
+            color="neutral"
+            variant="ghost"
+            @click="onClose"
+          />
+          <UButton
+            type="submit"
+            label="Сохранить"
+            color="primary"
+            :loading="loading"
+          />
         </div>
       </UForm>
     </template>

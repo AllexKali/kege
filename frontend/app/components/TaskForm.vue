@@ -889,16 +889,33 @@ async function save() {
           </UFormField>
         </div>
 
-        <div v-if="freeResponse" class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <UFormField label="Часть экзамена" name="part" required>
+        <div
+          v-if="freeResponse"
+          class="grid grid-cols-1 gap-4 sm:grid-cols-2"
+        >
+          <UFormField
+            label="Часть экзамена"
+            name="part"
+            required
+          >
             <USelect
               v-model="freeTaskPart"
               :items="[{ label: 'Часть 1 — автоматическая проверка', value: 1 }, { label: 'Часть 2 — проверка по критериям', value: 2 }]"
               class="w-full"
             />
           </UFormField>
-          <UFormField label="Максимальный балл" name="max_score" required>
-            <UInput v-model.number="freeTaskMaxScore" type="number" min="0.1" step="0.1" class="w-full" />
+          <UFormField
+            label="Максимальный балл"
+            name="max_score"
+            required
+          >
+            <UInput
+              v-model.number="freeTaskMaxScore"
+              type="number"
+              min="0.1"
+              step="0.1"
+              class="w-full"
+            />
           </UFormField>
         </div>
 
@@ -1562,7 +1579,10 @@ async function save() {
               />
             </div>
 
-            <div v-if="submissionCommentEnabled" class="space-y-2">
+            <div
+              v-if="submissionCommentEnabled"
+              class="space-y-2"
+            >
               <UFormField label="Подпись поля комментария">
                 <UInput
                   v-model="submissionCommentPrompt"
@@ -1573,7 +1593,10 @@ async function save() {
               </UFormField>
             </div>
 
-            <div v-if="submissionFilesEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div
+              v-if="submissionFilesEnabled"
+              class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            >
               <UFormField label="Максимум файлов">
                 <UInput
                   v-model.number="submissionFilesMaxCount"
@@ -1590,7 +1613,10 @@ async function save() {
               label="Код решения (сохраняется и проверяется преподавателем)"
             />
 
-            <div v-if="submissionCodeEnabled" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div
+              v-if="submissionCodeEnabled"
+              class="grid grid-cols-1 gap-3 sm:grid-cols-2"
+            >
               <UFormField label="Язык по умолчанию">
                 <UInput
                   v-model="submissionCodeLanguage"

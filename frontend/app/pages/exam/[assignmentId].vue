@@ -85,6 +85,7 @@ const isFullscreen = ref(false)
 const helpOpen = ref(false)
 const introOpen = ref(false)
 const helpSlide = ref(0)
+const focusWarning = ref(false)
 const paletteRef = ref<HTMLElement | null>(null)
 const taskPaletteRef = ref<HTMLElement | null>(null)
 
@@ -566,6 +567,7 @@ const helpSlides = [
     body: 'Краткий ответ вводится в однострочное поле. Табличный ответ (задания 25–27) вводится в сетку; поддерживается вставка из буфера обмена. Недопустимые символы не сохраняются.'
   }
 ]
+const currentHelpSlide = computed(() => helpSlides[helpSlide.value] ?? helpSlides[0] ?? { title: '', body: '' })
 
 function applyStarted(started: StartedAttempt): void {
   introOpen.value = true
@@ -1366,8 +1368,8 @@ onBeforeUnmount(() => {
       @click.self="helpOpen = false"
     >
       <div class="help-card">
-        <h3>{{ helpSlides[helpSlide].title }}</h3>
-        <p>{{ helpSlides[helpSlide].body }}</p>
+        <h3>{{ currentHelpSlide.title }}</h3>
+        <p>{{ currentHelpSlide.body }}</p>
         <div class="help-nav">
           <button
             type="button"

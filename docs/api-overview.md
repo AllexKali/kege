@@ -1,6 +1,6 @@
 # Обзор API KEGE Platform
 
-Статус: **актуально для основной ветки `main` (тег `v0.13.0`)**.
+Статус: **актуально для основной ветки `main` (тег `v0.20.0`)**.
 
 Документ даёт смысловую карту HTTP API: не просто список путей, а группировку по доменам, роли эндпоинтов, типовые сценарии и ограничения доступа. Для точных схем запросов/ответов используйте OpenAPI (`/docs`, `/openapi.json`) в dev-среде или код роутеров в `app/api/`.
 
@@ -85,14 +85,14 @@
 | POST | `/api/v1/users/bulk` | teacher/admin | Массово создать учеников |
 | PATCH | `/api/v1/users/{user_id}` | teacher/admin | Изменить роль/активность/сбросить пароль |
 | DELETE | `/api/v1/users/{user_id}` | teacher/admin | Удалить или заблокировать при наличии истории |
-| GET | `/api/v1/users/{user_id}/subjects` | teacher/admin | Предметы, назначенные учителю |
+| GET | `/api/v1/users/{user_id}/subjects` | admin | Предметы, назначенные учителю |
 | PUT | `/api/v1/users/{user_id}/subjects` | admin | Задать набор предметов учителю |
 
 ### 3.2. Группы
 
 **Ключевые правила:**
 
-- Группа принадлежит преподавателю (`owner_id`).
+- Группа принадлежит преподавателю (`teacher_id`).
 - Ученик вступает по инвайт-коду; состав группы ученикам не раскрывается.
 - Удаление группы не удаляет историю попыток.
 
@@ -112,13 +112,13 @@
 **Ключевые правила:**
 
 - Профиль ученика — педагогическая карточка (категория, источник, формат оплаты и т.п.).
-- Доступ к профилю определяется доступом к ученику (`can_access_student` для чтения; редактирование — по правилам API).
+- Доступ к профилю: создатель ученика или администратор (учитель группы ученика профиль не редактирует).
 
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
 | GET | `/api/v1/student-sources` | teacher/admin | Список источников учеников |
 | POST | `/api/v1/student-sources` | teacher/admin | Создать источник |
-| GET | `/api/v1/users/{user_id}/profile` | Создатель/admin/доступ по группе | Получить профиль ученика |
+| GET | `/api/v1/users/{user_id}/profile` | Создатель/admin | Получить профиль ученика |
 | PUT | `/api/v1/users/{user_id}/profile` | Создатель/admin | Обновить профиль ученика |
 
 ---
@@ -175,12 +175,13 @@
 | GET | `/api/v1/knowledge/tasks` | teacher/admin | Поиск/фильтрация заданий базы знаний (в том числе `is_draft=true/false` — черновики или опубликованные) |
 | POST | `/api/v1/knowledge/tasks` | teacher/admin | Создать задание в базе знаний |
 | GET | `/api/v1/knowledge/tasks/{task_id}` | teacher/admin + предмет | Карточка задания |
-| PATCH | `/api/v1/knowledge/tasks/{task_id}` | Автор задания/admin | Обновить задание |
+| PATCH | `/api/v1/knowledge/tasks/{task_id}` | Автор/admin; ФИПИ — учитель предмета | Обновить задание |
 | DELETE | `/api/v1/knowledge/tasks/{task_id}` | Автор задания/admin | Удалить задание, если нет ответов учеников |
 | POST | `/api/v1/knowledge/variants/from-tasks` | teacher/admin | Создать вариант из выбранных заданий |
 | POST | `/api/v1/knowledge/variants/{variant_id}/tasks/bulk` | Автор варианта/admin | Добавить задания из базы в вариант |
 | GET | `/api/v1/knowledge/fipi/options` | teacher/admin | Предметы и типы заданий, доступные для импорта с ege.fipi.ru |
 | POST | `/api/v1/knowledge/fipi/import` | teacher/admin | Скачать подборку с ege.fipi.ru в базу знаний по теме, типу или номеру задания (`qid`) (UI «Импорт из ФИПИ») |
+| POST | `/api/v1/knowledge/kompege-task/import` | teacher/admin | Импортировать одно задание с kompege.ru по его номеру |
 
 ### 5.3. Конструктор вариантов
 
@@ -258,8 +259,8 @@
 | POST | `/api/v1/assignments/bulk` | teacher/admin | Массово создать назначения |
 | GET | `/api/v1/assignments/` | Авторизованный | Список назначений по роли/фильтрам |
 | GET | `/api/v1/assignments/{assignment_id}` | Авторизованный с доступом | Детали назначения |
-| PATCH | `/api/v1/assignments/{assignment_id}` | teacher/admin | Изменить сроки, режим, лимиты, видимость решений |
-| DELETE | `/api/v1/assignments/{assignment_id}` | teacher/admin | Отменить назначение |
+| PATCH | `/api/v1/assignments/{assignment_id}` | Автор/admin | Изменить сроки, режим, лимиты, видимость решений |
+| DELETE | `/api/v1/assignments/{assignment_id}` | Автор/admin | Отменить назначение |
 
 ---
 
@@ -331,7 +332,7 @@
 | Метод | Путь | Доступ | Смысл |
 |-------|------|--------|-------|
 | GET | `/api/v1/score-scales` | teacher/admin | Список шкал |
-| PUT | `/api/v1/score-scales` | admin | Создать/заменить шкалу |
+| PUT | `/api/v1/score-scales` | teacher/admin (по своим предметам) | Создать/заменить шкалу |
 | GET | `/api/v1/score-scales/convert` | teacher/admin | Конвертировать первичный балл в тестовый |
 
 ---
@@ -483,6 +484,16 @@
 | GET | `/openapi.json` | Только при `DOCS_ENABLED=true` | OpenAPI-схема |
 
 В продакшене документация обычно отключена (`DOCS_ENABLED=false`).
+
+### История ручной проверки
+
+`GET /api/v1/reviews/{answer_id}/history?limit=100&offset=0` возвращает
+историю изменений проверки только staff-пользователю с доступом к ответу.
+Ответ содержит `total`, пагинацию и события аннотаций, завершения,
+переоткрытия и подтверждённого расхождения.
+`PUT /api/v1/reviews/{answer_id}` и `POST .../complete` принимают `version`;
+устаревшая версия получает `409 review_version_stale`. Ответ проверки содержит
+актуальную `version`.
 
 ---
 

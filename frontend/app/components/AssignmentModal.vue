@@ -49,7 +49,7 @@ const softDeadline = ref('')
 const deadline = ref('')
 // Длительность экзамена вводится строкой, чтобы пустое поле означало
 // «по предмету / крайней дате», а не 0.
-const durationInput = ref<string | number | null>('')
+const durationInput = ref<string>('')
 const limitAttempts = ref(false)
 const maxAttempts = ref(1)
 const showAnswers = ref(true)

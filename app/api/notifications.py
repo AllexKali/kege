@@ -16,6 +16,25 @@ from app.schemas.notification import NotificationListResponse, NotificationOut
 router = APIRouter(prefix="/api/v1/notifications", tags=["Notifications"])
 
 
+async def _notification_out(session: AsyncSession, notification: Notification) -> NotificationOut:
+    """Возвращает единый entity=attempt и для старых answer-уведомлений."""
+    output = NotificationOut.model_validate(notification)
+    if notification.entity_type == "answer" and notification.entity_id:
+        try:
+            answer_id = uuid.UUID(notification.entity_id)
+        except ValueError:
+            return output
+        attempt_id = (
+            await session.execute(
+                select(StudentAnswer.attempt_id).where(StudentAnswer.id == answer_id)
+            )
+        ).scalar_one_or_none()
+        if attempt_id:
+            output.entity_type = "attempt"
+            output.entity_id = str(attempt_id)
+    return output
+
+
 @router.get("", response_model=NotificationListResponse)
 @router.get("/", response_model=NotificationListResponse, include_in_schema=False)
 async def list_notifications(
@@ -97,7 +116,7 @@ async def mark_notification_read(
     notification.read_at = notification.read_at or datetime.utcnow()
     await session.commit()
     await session.refresh(notification)
-    return NotificationOut.model_validate(notification)
+    return await _notification_out(session, notification)
 
 
 @router.post("/read-all")

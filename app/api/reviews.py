@@ -37,10 +37,12 @@ from app.core.database import get_db
 from app.core.grading import STATUS_AWAITING_REVIEW, STATUS_CORRECT, STATUS_INCORRECT, STATUS_PARTIAL
 from app.models.models import (
     AnswerAttachment,
+    MediaAsset,
     Assignment,
     Group,
     Review,
     ReviewAnnotation,
+    ReviewEvent,
     ReviewCriterionScore,
     StudentAnswer,
     Task,
@@ -62,6 +64,9 @@ from app.schemas.review import (
     ReviewQueueResponse,
     ReviewSaveIn,
     ReviewTaskInfo,
+    ReviewEventOut,
+    ReviewHistoryResponse,
+    ReviewVersionIn,
 )
 
 router = APIRouter(prefix="/api/v1/reviews", tags=["Reviews"])
@@ -112,16 +117,23 @@ async def _assert_annotation_attachment(
 ) -> None:
     if item.attachment_id is None:
         return
-    exists = (
+    row = (
         await session.execute(
-            select(AnswerAttachment.id).where(
+            select(AnswerAttachment.id, MediaAsset.content_type)
+            .join(MediaAsset, MediaAsset.id == AnswerAttachment.media_asset_id)
+            .where(
                 AnswerAttachment.id == item.attachment_id,
                 AnswerAttachment.answer_id == answer.id,
             )
         )
-    ).scalar_one_or_none()
-    if exists is None:
+    ).one_or_none()
+    if row is None:
         raise HTTPException(status_code=422, detail="Вложение не принадлежит ответу")
+    if not (row[1] or "").lower().startswith("image/"):
+        raise HTTPException(
+            status_code=422,
+            detail="Замечание можно привязать только к изображению (MIME image/*)",
+        )
 
 
 def _reject_part1_deduction(task: Task, item: AnnotationIn) -> None:
@@ -164,8 +176,9 @@ async def _review_for_answer(session: AsyncSession, answer_id: uuid.UUID) -> Opt
         await session.execute(
             select(Review)
             .options(
-                selectinload(Review.criterion_scores),
-                selectinload(Review.annotations),
+            selectinload(Review.criterion_scores),
+            selectinload(Review.annotations),
+            selectinload(Review.events),
             )
             .where(Review.student_answer_id == answer_id)
             .execution_options(populate_existing=True)
@@ -181,6 +194,13 @@ def _review_out(review: Optional[Review]) -> Optional[ReviewOut]:
         key=lambda s: ((s.criterion_code or ""), (s.criterion_title or "")),
     )
     annotations = sorted(review.annotations, key=lambda a: (a.created_at, str(a.id)))
+    deducted_by_criterion: dict[uuid.UUID, float] = {}
+    for annotation in annotations:
+        if annotation.criterion_id is not None:
+            deducted_by_criterion[annotation.criterion_id] = (
+                deducted_by_criterion.get(annotation.criterion_id, 0.0)
+                + float(annotation.points_delta or 0.0)
+            )
     return ReviewOut(
         id=review.id,
         status=review.status,
@@ -189,6 +209,7 @@ def _review_out(review: Optional[Review]) -> Optional[ReviewOut]:
         reviewer_id=review.reviewer_id,
         completed_at=review.completed_at,
         reopen_count=review.reopen_count,
+        version=review.version,
         criterion_scores=[
             CriterionScoreOut(
                 id=s.id,
@@ -198,14 +219,126 @@ def _review_out(review: Optional[Review]) -> Optional[ReviewOut]:
                 max_points=s.max_points,
                 points=s.points,
                 checked_elements=[int(x) for x in (s.checked_elements or [])],
+                deducted=deducted_by_criterion.get(s.criterion_id, 0.0),
+                reconciled=abs(
+                    deducted_by_criterion.get(s.criterion_id, 0.0)
+                    - (float(s.max_points) - float(s.points))
+                ) <= 1e-6,
             )
             for s in scores
         ],
-        annotations=[AnnotationOut.model_validate(a) for a in annotations],
+        annotations=[
+            AnnotationOut.model_validate(a).model_copy(
+                update={"version": review.version, "review_version": review.version}
+            )
+            for a in annotations
+        ],
+        events=[
+            ReviewEventOut.model_validate(event).model_copy(
+                update={"details": event.payload}
+            )
+            for event in sorted(review.events, key=lambda e: (e.created_at, str(e.id)))
+        ],
     )
 
 
-def _validate_annotation(item: AnnotationIn) -> None:
+def _answer_field_text(answer: StudentAnswer, field: Optional[str], task: Task) -> Optional[str]:
+    if field is None:
+        return None
+    if field == "Краткий ответ":
+        return answer.user_answer or ""
+    if field == "__code__":
+        return answer.code or ""
+    payload = answer.payload or {}
+    value = payload.get(field)
+    if value is None:
+        return None
+    def flatten(points) -> list[str]:
+        lines: list[str] = []
+        for point in points:
+            if point is None:
+                continue
+            if not isinstance(point, (dict, list, tuple)):
+                raw = str(point)
+                if raw.strip():
+                    lines.append(raw)
+                continue
+            node = point if isinstance(point, dict) else {}
+            text_value = node.get("text") if isinstance(node, dict) else None
+            if isinstance(text_value, str) and text_value.strip():
+                lines.append(text_value)
+            children = node.get("children") if isinstance(node, dict) else None
+            if isinstance(children, list):
+                lines.extend(f"  {child}" for child in flatten(children))
+        return lines
+    if isinstance(value, list):
+        if value and any(isinstance(part, (dict, list, tuple)) for part in value):
+            return "\n".join(flatten(value))
+        return "\n".join(str(part or "") for part in value if str(part or "").strip())
+    if isinstance(value, dict):
+        return "\n".join(flatten([value]))
+    if isinstance(value, tuple):
+        return "\n".join(flatten(list(value)))
+    return str(value)
+
+
+def _normalise_quote(value: str) -> str:
+    """Сравнивает plain text и rich-text одинаково."""
+    value = html.unescape(value or "")
+    value = re.sub(
+        r"<(?:br|hr)[^>]*>|</(?:p|div|h[1-6]|li|blockquote|pre|tr|figcaption)>",
+        "\n", value, flags=re.I,
+    )
+    value = re.sub(r"<[^>]*>", "", value)
+    value = value.replace("\xa0", " ")
+    value = re.sub(r"[ \t]+\n", "\n", value)
+    value = re.sub(r"\n{3,}", "\n\n", value)
+    return value.strip()
+
+
+def _normalise_part1_answer(value: str) -> str:
+    """Повторяет ``formatAnswerLines`` для коротких ответов.
+
+    Позиции аннотаций Части 1 строятся во frontend не по сырой строке, а по
+    отформатированному представлению: буквальные ``\\n``, ``\\r`` и ``\\t``
+    становятся переводами строк, строки схлопываются и пустые строки
+    удаляются. Проверка должна использовать тот же текст.
+    """
+    value = (value or "").replace("\\n", "\n").replace("\\r", "\n").replace("\\t", "\n")
+    return "\n".join(
+        line.strip() for line in value.split("\n") if line.strip()
+    )
+
+
+def _check_review_version(review: Review, expected: Optional[int]) -> None:
+    if expected is not None and expected != review.version:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "review_version_stale",
+                "message": "Проверка уже изменена другим пользователем",
+                "current_version": review.version,
+            },
+        )
+
+
+def _review_event(
+    session: AsyncSession, review: Review, event_type: str, user: User,
+    *, annotation_id: Optional[uuid.UUID] = None, payload: Optional[dict] = None,
+) -> None:
+    session.add(ReviewEvent(
+        review_id=review.id, actor_id=user.id, event_type=event_type,
+        annotation_id=annotation_id, payload=payload,
+    ))
+
+
+def _validate_annotation(
+    item: AnnotationIn,
+    *,
+    answer: Optional[StudentAnswer] = None,
+    task: Optional[Task] = None,
+    rubric=None,
+) -> None:
     has_deduction = item.points_delta > 0
     has_comment = bool((item.comment or "").strip())
     if has_deduction and item.criterion_id is None:
@@ -217,8 +350,43 @@ def _validate_annotation(item: AnnotationIn) -> None:
             status_code=422,
             detail="Укажите комментарий или положительное количество снимаемых баллов",
         )
-    if item.start is not None and item.end is not None and item.end < item.start:
-        raise HTTPException(status_code=422, detail="Конец фрагмента раньше начала")
+    if item.start is not None or item.end is not None or item.quote is not None:
+        if not item.field:
+            raise HTTPException(status_code=422, detail="Для текстового якоря укажите поле ответа")
+        if item.start is None or item.end is None:
+            raise HTTPException(status_code=422, detail="Для текстового якоря укажите начало и конец")
+        if item.start >= item.end:
+            raise HTTPException(status_code=422, detail="Диапазон фрагмента должен быть непустым")
+        if answer is not None and task is not None:
+            text = _answer_field_text(answer, item.field, task)
+            if text is None:
+                raise HTTPException(status_code=422, detail=f"Поле ответа «{item.field}» не существует")
+            if task.part == 1 and item.field == "Краткий ответ":
+                text = _normalise_part1_answer(text)
+            # Rich-text хранится как HTML, а позиции от frontend относятся к
+            # очищенному тексту. Проверяем диапазон в том же представлении,
+            # не считая теги символами ответа.
+            if re.search(r"<[a-z][^>]*>", text, flags=re.I):
+                text = _normalise_quote(text)
+            if item.end > len(text):
+                item.quote_stale = True
+            if item.quote is not None:
+                selected = text[item.start:min(item.end, len(text))]
+                normalised_quote = _normalise_quote(item.quote)
+                normalised_selected = _normalise_quote(selected)
+                # Старые клиенты иногда присылали цитату без последнего
+                # символа выделения. Считаем такой пограничный случай
+                # совместимым; произвольная цитата по-прежнему отклоняется.
+                boundary_compatible = (
+                    normalised_quote.startswith(normalised_selected)
+                    or normalised_selected.startswith(normalised_quote)
+                )
+                if (
+                    item.quote != selected
+                    and normalised_quote != normalised_selected
+                    and not boundary_compatible
+                ):
+                    item.quote_stale = True
 
     # Привязка к изображению и к тексту взаимоисключающи: рамка хранит
     # нормализованные координаты, текстовый фрагмент — позиции в подполе.
@@ -238,6 +406,19 @@ def _validate_annotation(item: AnnotationIn) -> None:
             raise HTTPException(status_code=422, detail="Размеры рамки должны быть больше нуля")
         if item.image_x + item.image_width > 1 + 1e-9 or item.image_y + item.image_height > 1 + 1e-9:  # type: ignore[operator]
             raise HTTPException(status_code=422, detail="Рамка выходит за пределы изображения")
+    elif any(value is not None for value in (item.image_x, item.image_y, item.image_width, item.image_height)):
+        raise HTTPException(status_code=422, detail="Координаты изображения требуют attachment_id")
+
+    if rubric is not None and item.criterion_id is not None:
+        criterion = next((c for c in rubric.criteria if c.id == item.criterion_id), None)
+        if criterion is None:
+            raise HTTPException(status_code=422, detail="Критерий не принадлежит рубрике задания")
+        if item.element_index is not None:
+            elements = criterion.elements or []
+            if item.element_index >= len(elements):
+                raise HTTPException(status_code=422, detail="Индекс элемента критерия не существует")
+        if item.points_delta > float(criterion.max_points) + 1e-9:
+            raise HTTPException(status_code=422, detail="Снятые баллы превышают максимум критерия")
 
 
 def _notification_body(value: Optional[str], fallback: str) -> str:
@@ -249,8 +430,48 @@ def _notification_body(value: Optional[str], fallback: str) -> str:
     return text or fallback
 
 
+async def _review_notification(
+    session: AsyncSession,
+    *,
+    student_id: uuid.UUID,
+    answer_id: uuid.UUID,
+    attempt_id: uuid.UUID,
+) -> Optional[Notification]:
+    """Найти уведомление проверки, включая записи старого формата."""
+    rows = (
+        await session.execute(
+            select(Notification)
+            .where(
+                Notification.user_id == student_id,
+                Notification.kind == "review_completed",
+                or_(
+                    (Notification.entity_type == "answer")
+                    & (Notification.entity_id == str(answer_id)),
+                    (Notification.entity_type == "attempt")
+                    & (Notification.entity_id == str(attempt_id)),
+                ),
+            )
+            .order_by(
+                (Notification.entity_type == "attempt").desc(),
+                Notification.created_at.asc(),
+            )
+        )
+    ).scalars().all()
+    if not rows:
+        return None
+
+    notification = rows[0]
+    notification.entity_type = "attempt"
+    notification.entity_id = str(attempt_id)
+    for duplicate in rows[1:]:
+        await session.delete(duplicate)
+    return notification
+
+
 async def _apply_review_state(
-    session: AsyncSession, review: Review, data: ReviewSaveIn
+    session: AsyncSession, review: Review, data: ReviewSaveIn,
+    *, answer: Optional[StudentAnswer] = None, task: Optional[Task] = None,
+    rubric=None,
 ) -> float:
     """Баллы критериев и журнал замечаний: полная замена переданными значениями.
 
@@ -259,17 +480,27 @@ async def _apply_review_state(
     ``review.criterion_scores``: после массового ``delete()`` она устаревает.
     """
     if data.criterion_scores:
+        max_score = float(_task_max_points(task)) if task is not None else None
+        score_total = 0.0
+        rubric_criteria = {criterion.id: criterion for criterion in (rubric.criteria if rubric else [])}
         await session.execute(
             delete(ReviewCriterionScore).where(ReviewCriterionScore.review_id == review.id)
         )
         await session.flush()
         for score in data.criterion_scores:
-            if score.max_points and score.points > score.max_points + 1e-9:
+            if score.criterion_id is not None and rubric is not None and score.criterion_id not in rubric_criteria:
+                raise HTTPException(status_code=422, detail="Критерий не принадлежит рубрике задания")
+            criterion_max = (
+                float(rubric_criteria[score.criterion_id].max_points)
+                if score.criterion_id in rubric_criteria
+                else float(score.max_points)
+            )
+            if score.points > criterion_max + 1e-9:
                 raise HTTPException(
                     status_code=422,
                     detail=(
                         f"Баллы критерия «{score.criterion_title or score.criterion_code or ''}» "
-                        f"({score.points:g}) превышают максимум {score.max_points:g}"
+                        f"({score.points:g}) превышают максимум {criterion_max:g}"
                     ),
                 )
             session.add(
@@ -278,13 +509,19 @@ async def _apply_review_state(
                     criterion_id=score.criterion_id,
                     criterion_code=score.criterion_code,
                     criterion_title=score.criterion_title,
-                    max_points=score.max_points,
+                    max_points=criterion_max,
                     points=score.points,
                     checked_elements=[int(x) for x in score.checked_elements] or None,
                 )
             )
+            score_total += float(score.points)
         await session.flush()
-        total = float(sum(score.points for score in data.criterion_scores))
+        if max_score is not None and score_total > max_score + 1e-9:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Сумма баллов критериев ({score_total:g}) превышает максимум задания ({max_score:g})",
+            )
+        total = score_total
     else:
         # Пустой список баллов не трогает уже выставленное (важно для complete).
         total = float(
@@ -301,35 +538,73 @@ async def _apply_review_state(
     await session.flush()
 
     if data.annotations is not None:
-        await session.execute(
-            delete(ReviewAnnotation).where(ReviewAnnotation.review_id == review.id)
-        )
-        await session.flush()
-        for item in data.annotations:
-            _validate_annotation(item)
-            session.add(
-                ReviewAnnotation(
-                    review_id=review.id,
-                    criterion_id=item.criterion_id,
-                    criterion_title=item.criterion_title,
-                    element_index=item.element_index,
-                    element_label=item.element_label,
-                    points_delta=item.points_delta,
-                    reason=item.reason,
-                    comment=item.comment,
-                    field=item.field,
-                    start=item.start,
-                    end=item.end,
-                    quote=item.quote,
-                    attachment_id=item.attachment_id,
-                    image_x=item.image_x,
-                    image_y=item.image_y,
-                    image_width=item.image_width,
-                    image_height=item.image_height,
-                )
+        incoming_ids = {item.id for item in data.annotations if item.id is not None}
+        existing = (
+            await session.execute(
+                select(ReviewAnnotation).where(ReviewAnnotation.review_id == review.id)
             )
+        ).scalars().all()
+        existing_by_id = {item.id: item for item in existing}
+        unknown = incoming_ids - existing_by_id.keys()
+        if unknown:
+            raise HTTPException(status_code=422, detail="Замечание не принадлежит этой проверке")
+        used_ids: set[uuid.UUID] = set()
+        for item in data.annotations:
+            _validate_annotation(item, answer=answer, task=task, rubric=rubric)
+            target = existing_by_id.get(item.id)
+            # Текущий экран проверки присылает payload без id. Сопоставляем
+            # такие записи по стабильному якорю, чтобы не менять id журнала.
+            if target is None and item.id is None:
+                candidates = [
+                    row for row in existing
+                    if row.id not in used_ids
+                    and row.criterion_id == item.criterion_id
+                    and row.field == item.field
+                    and row.start == item.start
+                    and row.end == item.end
+                    and row.attachment_id == item.attachment_id
+                ]
+                if len(candidates) == 1:
+                    target = candidates[0]
+            if target is None:
+                target = _annotation_from(item, review.id)
+                session.add(target)
+            else:
+                used_ids.add(target.id)
+                for key, value in item.model_dump(exclude={"id", "version"}).items():
+                    setattr(target, key, value)
+        # Неприсланные записи удаляются только при явной передаче полного списка.
+        retained_ids = incoming_ids | used_ids
+        for target in existing:
+            if target.id not in retained_ids:
+                await session.delete(target)
         await session.flush()
 
+    return total
+
+
+async def _review_total(session: AsyncSession, review_id: uuid.UUID) -> float:
+    return float(
+        (
+            await session.execute(
+                select(func.coalesce(func.sum(ReviewCriterionScore.points), 0.0)).where(
+                    ReviewCriterionScore.review_id == review_id
+                )
+            )
+    ).scalar_one()
+    )
+
+
+async def _sync_review_total(
+    session: AsyncSession, review: Review, answer: StudentAnswer, task: Task
+) -> float:
+    """Синхронизирует сохранённый итог с единственным источником баллов."""
+    total = (
+        float(answer.points or 0.0)
+        if task.part == 1
+        else await _review_total(session, review.id)
+    )
+    review.total_score = total
     return total
 
 
@@ -405,6 +680,7 @@ async def review_queue(
         None, description="Только сдачи с комментарием-вопросом"
     ),
     limit: int = Query(500, ge=1, le=2000),
+    offset: int = Query(0, ge=0),
 ):
     """Активная очередь или архив проверок, включая незавершённые попытки."""
     if not _is_staff(current_user):
@@ -473,7 +749,10 @@ async def review_queue(
     if not is_admin(current_user):
         codes = await teacher_subject_codes(session, current_user)
         if not codes:
-            return ReviewQueueResponse(total=0, pending=0, reviewed=0, items=[])
+            return ReviewQueueResponse(
+                total=0, pending=0, reviewed=0,
+                pending_part2=0, reviewed_part2=0, part1_comments=0, items=[],
+            )
         stmt = stmt.where(
             TestAttempt.student_id.in_(_accessible_students_subquery(current_user)),
             Task.subject.in_(codes),
@@ -488,7 +767,7 @@ async def review_queue(
     if student_id is not None:
         stmt = stmt.where(TestAttempt.student_id == student_id)
     if task_number is not None:
-        stmt = stmt.where(Task.number == task_number)
+        stmt = stmt.where(Task.exam_number == task_number)
     if subject is not None:
         stmt = stmt.where(Task.subject == subject)
     if has_attachments is not None:
@@ -508,7 +787,29 @@ async def review_queue(
     elif state == "done":
         stmt = stmt.where(Review.status == _STATUS_DONE)
 
-    rows = (await session.execute(stmt.limit(limit))).all()
+    stmt = stmt.order_by(TestAttempt.finished_at.asc(), TestTemplateTask.order.asc(), StudentAnswer.id.asc())
+    # Счётчики считаются по полному отфильтрованному набору, но страницу
+    # строим отдельно. Это не допускает прежнего O(total * limit) из-за
+    # пересоздания множества выбранных строк внутри цикла.
+    aggregate_stmt = stmt.with_only_columns(
+        Task.part.label("part"),
+        Review.status.label("review_status"),
+        StudentAnswer.comment.label("answer_comment"),
+        maintain_column_froms=True,
+    ).order_by(None)
+    aggregate_subquery = aggregate_stmt.subquery()
+    total = int((await session.execute(
+        select(func.count()).select_from(aggregate_subquery)
+    )).scalar_one())
+    aggregate_rows = (await session.execute(
+        select(
+            aggregate_subquery.c.part,
+            aggregate_subquery.c.review_status,
+            func.count().label("count"),
+        ).group_by(aggregate_subquery.c.part, aggregate_subquery.c.review_status)
+    )).all()
+    counts = {(part, review_status): int(count) for part, review_status, count in aggregate_rows}
+    rows = (await session.execute(stmt.limit(limit).offset(offset))).all()
     answer_ids = [answer.id for answer, *_ in rows]
 
     attachment_counts: dict[uuid.UUID, int] = {}
@@ -529,19 +830,20 @@ async def review_queue(
         titles = {tid: title for tid, title in title_rows.all()}
 
     items: list[ReviewQueueItem] = []
-    pending = 0
-    reviewed = 0
+    pending = sum(count for (part, review_status), count in counts.items()
+                  if part == 2 and review_status != _STATUS_DONE)
+    reviewed = counts.get((2, _STATUS_DONE), 0)
+    pending_part2 = pending
+    reviewed_part2 = reviewed
+    part1_comments = int((await session.execute(
+        select(func.count()).select_from(aggregate_subquery).where(
+            aggregate_subquery.c.part == 1,
+            func.nullif(func.btrim(aggregate_subquery.c.answer_comment), "").isnot(None),
+        )
+    )).scalar_one())
     for answer, attempt, task, assignment, username, group_name, order, db_review_status in rows:
         review_status = db_review_status or "none"
         is_done = review_status == _STATUS_DONE
-        if is_done:
-            reviewed += 1
-        # Ожидают проверки только ответы Части 2. Часть 1 проверена
-        # автоматически; её сдача с файлами/кодом/комментарием лишь ждёт
-        # необязательной реакции учителя и не считается «на проверке».
-        if task.part == 2 and not is_done:
-            pending += 1
-
         finished_at = attempt.finished_at
         # У незавершённой попытки время ожидания считаем от сохранения ответа:
         # вопрос ученика доступен учителю ещё до сдачи всего варианта.
@@ -577,9 +879,50 @@ async def review_queue(
                 waiting_hours=waiting_hours,
             )
         )
+    return ReviewQueueResponse(
+        total=total, pending=pending, reviewed=reviewed, items=items,
+        pending_part2=pending_part2, reviewed_part2=reviewed_part2,
+        part1_comments=part1_comments,
+    )
 
-    total = len(rows)
-    return ReviewQueueResponse(total=total, pending=pending, reviewed=reviewed, items=items)
+
+@router.get("/{answer_id}/history", response_model=ReviewHistoryResponse)
+async def review_history(
+    answer_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+):
+    """История проверки доступна преподавателю с доступом к ответу."""
+    answer = await _load_answer(session, answer_id)
+    await _assert_reviewer(session, current_user, answer)
+    review = await _review_for_answer(session, answer.id)
+    if review is None:
+        return ReviewHistoryResponse(total=0, limit=limit, offset=offset, items=[])
+    base = select(ReviewEvent).where(ReviewEvent.review_id == review.id)
+    total = int((await session.execute(
+        select(func.count()).select_from(base.subquery())
+    )).scalar_one())
+    events = (await session.execute(
+        select(ReviewEvent, User.username)
+        .outerjoin(User, User.id == ReviewEvent.actor_id)
+        .where(ReviewEvent.review_id == review.id)
+        .order_by(ReviewEvent.created_at.asc(), ReviewEvent.id.asc())
+        .offset(offset).limit(limit)
+    )).all()
+    return ReviewHistoryResponse(
+        total=total, limit=limit, offset=offset,
+        items=[
+            ReviewEventOut.model_validate(event).model_copy(
+                update={
+                    "actor_username": username,
+                    "details": event.payload,
+                }
+            )
+            for event, username in events
+        ],
+    )
 
 
 # ------------------------------------------------------------- экран проверки ---
@@ -591,7 +934,13 @@ async def get_review_screen(
     current_user: User = Depends(require_role("teacher")),
 ):
     """Состояние экрана проверки ответа (ТЗ, раздел 10.2)."""
-    answer = await _load_answer(session, answer_id)
+    answer = (
+        await session.execute(
+            select(StudentAnswer).where(StudentAnswer.id == answer_id)
+        )
+    ).scalar_one_or_none()
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Ответ не найден")
     await _assert_reviewer(session, current_user, answer)
 
     attempt = (
@@ -683,7 +1032,14 @@ async def get_review_screen(
 
 async def _get_or_create_draft(session: AsyncSession, answer: StudentAnswer, user: User) -> tuple[Review, bool]:
     """Возвращает черновик проверки, создавая его при необходимости."""
-    review = await _review_for_answer(session, answer.id)
+    review = (
+        await session.execute(
+            select(Review)
+            .options(selectinload(Review.criterion_scores), selectinload(Review.annotations))
+            .where(Review.student_answer_id == answer.id)
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
     if review is None:
         review = Review(
             student_answer_id=answer.id, reviewer_id=user.id, status=_STATUS_DRAFT
@@ -707,18 +1063,39 @@ async def save_review_draft(
     current_user: User = Depends(require_role("teacher")),
 ):
     """Сохранить черновик проверки: баллы по критериям и журнал замечаний целиком."""
-    answer = await _load_answer(session, answer_id)
+    answer = (
+        await session.execute(
+            select(StudentAnswer).where(StudentAnswer.id == answer_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Ответ не найден")
     await _assert_reviewer(session, current_user, answer)
     task = await _load_answer_task(session, answer)
+    rubric = await _load_rubric(session, task.id)
     for item in data.annotations or []:
         _reject_part1_deduction(task, item)
+        await _assert_annotation_attachment(session, answer, item)
 
     review, created = await _get_or_create_draft(session, answer, current_user)
-    total = await _apply_review_state(session, review, data)
+    _check_review_version(review, data.version)
+    total = await _apply_review_state(
+        session, review, data, answer=answer, task=task, rubric=rubric
+    )
     # В Части 1 балл уже выставлен автопроверкой: проверка учителя — только
     # комментарий и не меняет итог даже в черновике.
     review.total_score = (
         float(answer.points or 0.0) if task.part == 1 else total
+    )
+    review.version += 1
+    _review_event(
+        session, review,
+        "review_created" if created else "review_saved",
+        current_user,
+        payload={
+            "annotation_count": len(data.annotations) if data.annotations is not None else None,
+            "criterion_count": len(data.criterion_scores),
+        },
     )
     await session.commit()
     review = await _review_for_answer(session, answer.id)
@@ -742,27 +1119,112 @@ async def complete_review(
     current_user: User = Depends(require_role("teacher")),
 ):
     """Завершить проверку: зафиксировать журнал и выставить итог ответу (ТЗ, 10.2)."""
-    answer = await _load_answer(session, answer_id)
+    answer = (
+        await session.execute(
+            select(StudentAnswer).where(StudentAnswer.id == answer_id).with_for_update()
+        )
+    ).scalar_one_or_none()
+    if answer is None:
+        raise HTTPException(status_code=404, detail="Ответ не найден")
     await _assert_reviewer(session, current_user, answer)
 
     attempt = (
         await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
     ).scalar_one()
     task = await _load_answer_task(session, answer)
+    rubric = await _load_rubric(session, task.id)
+    existing_review = await _review_for_answer(session, answer.id)
+    if existing_review is not None and existing_review.status == _STATUS_DONE:
+        # Повторный complete идемпотентен: сохранённый результат возвращается
+        # даже если клиент повторил запрос со старой версией.
+        return _review_out(existing_review)
     for item in data.annotations or []:
         _reject_part1_deduction(task, item)
+        await _assert_annotation_attachment(session, answer, item)
 
     review, _ = await _get_or_create_draft(session, answer, current_user)
-    total = await _apply_review_state(session, review, data)
+    _check_review_version(review, data.version)
+    total = await _apply_review_state(
+        session, review, data, answer=answer, task=task, rubric=rubric
+    )
     if task.part == 2:
-        if data.answer_status is not None:
-            max_points = _task_max_points(task)
+        mismatch = False
+        deductions = (
+            await session.execute(
+                select(
+                    ReviewAnnotation.criterion_id,
+                    func.coalesce(func.sum(ReviewAnnotation.points_delta), 0.0),
+                )
+                .where(ReviewAnnotation.review_id == review.id)
+                .group_by(ReviewAnnotation.criterion_id)
+            )
+        ).all()
+        deducted_by_id = {criterion_id: float(value) for criterion_id, value in deductions}
+        score_rows = (
+            await session.execute(
+                select(
+                    ReviewCriterionScore.criterion_id,
+                    ReviewCriterionScore.max_points,
+                    ReviewCriterionScore.points,
+                ).where(ReviewCriterionScore.review_id == review.id)
+            )
+        ).all()
+        score_by_id = {
+            criterion_id: (float(max_points), float(points))
+            for criterion_id, max_points, points in score_rows
+        }
+        # Критерий режима deduction может быть представлен только замечанием
+        # (без отдельной строки criterion_scores). Учитываем его в сверке,
+        # иначе расхождение журнала с максимумом терялось.
+        if rubric is not None:
+            for criterion in rubric.criteria:
+                if criterion.id not in score_by_id and criterion.id in deducted_by_id:
+                    score_by_id[criterion.id] = (float(criterion.max_points), 0.0)
+        for criterion_id, (max_points, points) in score_by_id.items():
+            expected = max_points - points
+            if abs(deducted_by_id.get(criterion_id, 0.0) - expected) > 1e-6:
+                mismatch = True
+                break
+        if mismatch and not data.allow_mismatch:
+            raise HTTPException(
+                status_code=422,
+                    detail={
+                        "code": "review_mismatch",
+                        "message": "Сумма снятых баллов не совпадает с разницей максимума и выставленных баллов; подтвердите allow_mismatch",
+                    },
+            )
+    if task.part == 2:
+        max_points = float(_task_max_points(task))
+        has_scores = bool(data.criterion_scores) or bool(review.criterion_scores)
+        if has_scores:
+            # При наличии рубрики статус является производным от баллов.
+            # Явное противоречие можно сохранить только с подтверждением,
+            # но само значение балла никогда не подменяется статусом.
+            derived = (
+                STATUS_INCORRECT if total <= 1e-9
+                else STATUS_CORRECT if total >= max_points - 1e-9
+                else STATUS_PARTIAL
+            )
+            if data.answer_status is not None and data.answer_status != derived and not data.allow_mismatch:
+                raise HTTPException(
+                    status_code=422,
+                    detail={
+                        "code": "review_mismatch",
+                        "message": "Статус не соответствует сумме критериев; подтвердите allow_mismatch",
+                    },
+                )
+        else:
+            if data.answer_points is not None:
+                total = float(data.answer_points)
             if data.answer_status == STATUS_CORRECT:
                 total = max_points
             elif data.answer_status == STATUS_INCORRECT:
                 total = 0.0
-            elif data.answer_points is not None:
-                total = min(float(data.answer_points), max_points)
+            if total < -1e-9 or total > max_points + 1e-9:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Итоговый балл должен быть в диапазоне 0..{max_points:g}",
+                )
         _apply_review_result(answer, task, total)
         await _touch_attempt_score(session, attempt.id)
     else:
@@ -774,6 +1236,16 @@ async def complete_review(
     review.status = _STATUS_DONE
     review.completed_at = datetime.utcnow()
     review.reviewer_id = current_user.id
+    review.version += 1
+    if data.allow_mismatch:
+        _review_event(
+            session, review, "review_mismatch_confirmed", current_user,
+            payload={"total_score": total},
+        )
+    _review_event(
+        session, review, "review_completed", current_user,
+        payload={"total_score": total, "allow_mismatch": data.allow_mismatch},
+    )
 
     if task.part == 2:
         title = f"Проверен ответ на задание №{task.number}"
@@ -781,16 +1253,43 @@ async def complete_review(
     else:
         title = f"Комментарий к ответу на задание №{task.number}"
         fallback = "Учитель оставил комментарий к вашему ответу."
-    session.add(
-        Notification(
-            user_id=attempt.student_id,
-            kind="review_completed",
-            title=title,
-            body=_notification_body(review.comment, fallback),
-            entity_type="attempt",
-            entity_id=str(attempt.id),
+    assignment = None
+    if attempt.assignment_id is not None:
+        assignment = (
+            await session.execute(
+                select(Assignment).where(Assignment.id == attempt.assignment_id)
+            )
+        ).scalar_one_or_none()
+    if assignment is None or assignment.show_review:
+        annotation_count, deducted = (
+            await session.execute(
+                select(
+                    func.count(ReviewAnnotation.id),
+                    func.coalesce(func.sum(ReviewAnnotation.points_delta), 0.0),
+                ).where(ReviewAnnotation.review_id == review.id)
+            )
+        ).one()
+        body = (
+            f"{_notification_body(review.comment, fallback)} "
+            f"Замечаний: {int(annotation_count)}; снято баллов: {float(deducted):g}; "
+            f"итог: {total:g} из {_task_max_points(task):g}."
         )
-    )
+        notification = await _review_notification(
+            session,
+            student_id=attempt.student_id,
+            answer_id=answer.id,
+            attempt_id=attempt.id,
+        )
+        if notification is None:
+            notification = Notification(
+                user_id=attempt.student_id,
+                kind="review_completed",
+                entity_type="attempt",
+                entity_id=str(attempt.id),
+            )
+            session.add(notification)
+        notification.title = title
+        notification.body = body
     await session.commit()
     review = await _review_for_answer(session, answer.id)
 
@@ -804,7 +1303,7 @@ async def complete_review(
         exam_number=task.exam_number,
         score=total,
         max_score=_task_max_points(task),
-        annotations=len(data.annotations),
+        annotations=len(data.annotations or []),
         user_id=str(current_user.id),
     )
     return _review_out(review)
@@ -813,16 +1312,17 @@ async def complete_review(
 @router.post("/{answer_id}/reopen", response_model=ReviewOut)
 async def reopen_review(
     answer_id: uuid.UUID,
+    data: Optional[ReviewVersionIn] = None,
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
     """Открыть завершённую проверку заново (ТЗ, раздел 10.3)."""
     answer = await _load_answer(session, answer_id)
     await _assert_reviewer(session, current_user, answer)
-
     review = await _review_for_answer(session, answer.id)
     if review is None or review.status != _STATUS_DONE:
         raise HTTPException(status_code=400, detail="Эта проверка не завершена")
+    _check_review_version(review, data.version if data else None)
 
     attempt = (
         await session.execute(select(TestAttempt).where(TestAttempt.id == answer.attempt_id))
@@ -833,6 +1333,9 @@ async def reopen_review(
     review.completed_at = None
     review.reopen_count += 1
     review.last_reopened_at = datetime.utcnow()
+    review.total_score = 0.0 if task.part == 2 else float(answer.points or 0.0)
+    review.version += 1
+    _review_event(session, review, "review_reopened", current_user)
 
     if task.part == 2:
         # Ответ снова ждёт ручной проверки — баллы снимаются до повторного
@@ -841,6 +1344,30 @@ async def reopen_review(
         answer.is_correct = False
         answer.points = 0.0
         await _touch_attempt_score(session, attempt.id)
+    # Обновляем существующее уведомление, чтобы после переоткрытия ученик не
+    # переходил по устаревшей завершённой обратной связи. При следующем
+    # завершении оно будет переиспользовано тем же answer_id.
+    assignment = None
+    if attempt.assignment_id is not None:
+        assignment = (
+            await session.execute(
+                select(Assignment).where(Assignment.id == attempt.assignment_id)
+            )
+        ).scalar_one_or_none()
+    if assignment is None or assignment.show_review:
+        notification = await _review_notification(
+            session,
+            student_id=attempt.student_id,
+            answer_id=answer.id,
+            attempt_id=attempt.id,
+        )
+        if notification is not None:
+            notification.title = "Проверка ответа открыта заново"
+            notification.body = (
+                "Проверка ответа открыта заново; итог будет обновлён после "
+                "повторного завершения."
+            )
+            notification.read_at = None
     await session.commit()
     review = await _review_for_answer(session, answer.id)
 
@@ -886,11 +1413,18 @@ def _annotation_from(data: AnnotationIn, review_id: uuid.UUID) -> ReviewAnnotati
         start=data.start,
         end=data.end,
         quote=data.quote,
+        quote_stale=data.quote_stale,
         attachment_id=data.attachment_id,
         image_x=data.image_x,
         image_y=data.image_y,
         image_width=data.image_width,
         image_height=data.image_height,
+    )
+
+
+def _annotation_out(annotation: ReviewAnnotation, review: Review) -> AnnotationOut:
+    return AnnotationOut.model_validate(annotation).model_copy(
+        update={"version": review.version, "review_version": review.version}
     )
 
 
@@ -913,9 +1447,20 @@ async def add_annotation(
     await _assert_annotation_attachment(session, answer, data)
 
     review = await _draft_review_for_annotation(session, answer, current_user)
-    _validate_annotation(data)
+    _check_review_version(review, data.version)
+    _validate_annotation(
+        data, answer=answer, task=task,
+        rubric=await _load_rubric(session, task.id),
+    )
     annotation = _annotation_from(data, review.id)
     session.add(annotation)
+    await _sync_review_total(session, review, answer, task)
+    review.version += 1
+    _review_event(
+        session, review, "annotation_added", current_user,
+        annotation_id=annotation.id,
+        payload={"points_delta": data.points_delta, "field": data.field},
+    )
     await session.commit()
     await session.refresh(annotation)
 
@@ -928,7 +1473,7 @@ async def add_annotation(
         field=data.field,
         user_id=str(current_user.id),
     )
-    return AnnotationOut.model_validate(annotation)
+    return _annotation_out(annotation, review)
 
 
 @router.patch("/{answer_id}/annotations/{annotation_id}", response_model=AnnotationOut)
@@ -951,6 +1496,7 @@ async def update_annotation(
         raise HTTPException(status_code=404, detail="Замечание не найдено")
     if review.status == _STATUS_DONE:
         raise HTTPException(status_code=409, detail="Журнал завершённой проверки изменить нельзя")
+    _check_review_version(review, data.version)
 
     annotation = (
         await session.execute(
@@ -963,7 +1509,10 @@ async def update_annotation(
     if annotation is None:
         raise HTTPException(status_code=404, detail="Замечание не найдено")
 
-    _validate_annotation(data)
+    _validate_annotation(
+        data, answer=answer, task=task,
+        rubric=await _load_rubric(session, task.id),
+    )
     annotation.criterion_id = data.criterion_id
     annotation.criterion_title = data.criterion_title
     annotation.element_index = data.element_index
@@ -975,32 +1524,49 @@ async def update_annotation(
     annotation.start = data.start
     annotation.end = data.end
     annotation.quote = data.quote
+    annotation.quote_stale = data.quote_stale
     annotation.attachment_id = data.attachment_id
     annotation.image_x = data.image_x
     annotation.image_y = data.image_y
     annotation.image_width = data.image_width
     annotation.image_height = data.image_height
+    await _sync_review_total(session, review, answer, task)
+    review.version += 1
+    _review_event(
+        session, review, "annotation_updated", current_user,
+        annotation_id=annotation.id,
+        payload={"points_delta": data.points_delta, "field": data.field},
+    )
     await session.commit()
     await session.refresh(annotation)
-    return AnnotationOut.model_validate(annotation)
+    log_event(
+        "annotation_updated", "изменено замечание к ответу",
+        answer_id=str(answer.id), annotation_id=str(annotation.id),
+        points_delta=data.points_delta, field=data.field,
+        user_id=str(current_user.id),
+    )
+    return _annotation_out(annotation, review)
 
 
 @router.delete("/{answer_id}/annotations/{annotation_id}")
 async def delete_annotation(
     answer_id: uuid.UUID,
     annotation_id: uuid.UUID,
+    version: Optional[int] = Query(None, ge=1),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
     """Удалить замечание до завершения проверки."""
     answer = await _load_answer(session, answer_id)
     await _assert_reviewer(session, current_user, answer)
+    task = await _load_answer_task(session, answer)
 
     review = await _review_for_answer(session, answer.id)
     if review is None:
         raise HTTPException(status_code=404, detail="Замечание не найдено")
     if review.status == _STATUS_DONE:
         raise HTTPException(status_code=409, detail="Журнал завершённой проверки изменить нельзя")
+    _check_review_version(review, version)
 
     result = await session.execute(
         delete(ReviewAnnotation).where(
@@ -1010,5 +1576,24 @@ async def delete_annotation(
     )
     if result.rowcount == 0:
         raise HTTPException(status_code=404, detail="Замечание не найдено")
+    await _sync_review_total(session, review, answer, task)
+    review.version += 1
+    # Удалённая строка больше не может быть указана в FK события; исходный ID
+    # сохраняем в payload, а annotation_id оставляем NULL.
+    _review_event(
+        session, review, "annotation_deleted", current_user,
+        payload={"annotation_id": str(annotation_id)},
+    )
     await session.commit()
-    return {"message": "Замечание удалено", "deleted": True, "annotation_id": str(annotation_id)}
+    log_event(
+        "annotation_deleted", "удалено замечание к ответу",
+        answer_id=str(answer.id), annotation_id=str(annotation_id),
+        user_id=str(current_user.id),
+    )
+    return {
+        "message": "Замечание удалено",
+        "deleted": True,
+        "annotation_id": str(annotation_id),
+        "version": review.version,
+        "review_version": review.version,
+    }

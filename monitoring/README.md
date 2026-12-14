@@ -7,14 +7,19 @@
 ## Как это устроено
 
 ```
-kege_db  ─┐                     ┌─ Loki (хранение, 7 дней)
-kege_web ─┼─ stdout → Alloy ────┤
-kege_frontend ─┘                └─ Grafana (UI, дашборд «KEGE — логи»)
+kege_* (web, db, frontend, nginx, grafana,
+        loki, prometheus, exporters, …)
+        └─ stdout → Alloy ──┬─ Loki (хранение, 7 дней)
+                             └─ Grafana (UI, дашборды)
 ```
 
-- **Alloy** находит контейнеры проекта через Docker-сокет (`/var/run/docker.sock`),
-  оставляет только `kege_db` / `kege_web` / `kege_frontend`, навешивает метки
-  `container` и `service` (`backend` / `postgres` / `frontend`) и разбирает уровень.
+- **Alloy** находит контейнеры проекта через Docker-сокет (`/var/run/docker.sock`)
+  и сохраняет **все** контейнеры с префиксом `kege_*`: приложение (`kege_web`,
+  `kege_db`, `kege_frontend`), а также `nginx`, `grafana`, `loki`, `alloy`,
+  `prometheus`, `node-exporter`, `cadvisor`, `postgres-exporter`,
+  `nginx-exporter`, `db_backup`. Метка `container` — имя контейнера, метка
+  `service` — имя compose-сервиса (`web` → `backend`, `db` → `postgres`,
+  `frontend` → `frontend`, остальные — как есть).
 - **Loki** хранит логи 7 дней (`retention_period: 168h`), данные — в томе
   `kege_*_loki_data`.
 - **Grafana** читает Loki как источник данных и показывает дашборд, который
@@ -30,6 +35,7 @@ Alloy извлекает её по-разному для разных серви
 | backend (`kege_web`) | JSON | `app/core/logging.py` пишет `{"ts","level","logger","message",…}`; включается флагом uvicorn `--log-config app/core/logging_config.json` |
 | frontend (`kege_frontend`) | JSON | `frontend/server/middleware/log.ts` — одна строка на запрос, `level` из HTTP-кода (5xx → `error`, 4xx → `warn`) |
 | postgres (`kege_db`) | текст | Alloy вытаскивает `LOG`/`WARNING`/`ERROR`… регэкспом, затем приводит к нижнему регистру |
+| nginx и сервисы мониторинга (`kege_nginx`, `kege_grafana`, `kege_loki`, `kege_prometheus`, exporters) | JSON / текст | `level` извлекается, если он есть в строке (JSON-поле или известный формат); иначе метка не ставится |
 
 Для строк без явного уровня (не JSON и не подходящий текст) метка `level` просто
 не ставится — такие логи видны при уровне `All`.
@@ -68,17 +74,20 @@ docker compose -f docker-compose.yml -f docker-compose.monitoring.yml down
 ## Просмотр логов
 
 Откройте Grafana → дашборд **KEGE — логи** (папка `KEGE`). Вверху страницы —
-переменные `service` (backend / postgres / frontend) и `level` (info / warning /
-error …) — общие панели фильтруются по ним. Ниже добавлены панели
-бизнес-событий: «Бизнес-события backend», «Импорт КИМ», «Вход и пароли»,
-«Импорт КИМ и файлы», «Конструктор и предметы», «Медиа и условия».
+переменные `service` (backend / postgres / frontend / nginx / grafana / loki /
+prometheus / exporters …) и `level` (info / warning / error …) — общие панели
+фильтруются по ним.
+
+Отдельных панелей для бизнес-событий нет: в логовых панелях они выглядят как
+JSON со строками `"logger":"app.events"` и `"event":"..."`. Для точечной выборки
+удобнее Explore → Loki и LogQL (примеры ниже).
 
 ### Бизнес-события
 
 Кроме технических логов backend пишет **события** — короткие записи с полем
-`event` (см. `app/core/business_log.py`). По этому полю строятся панели и
-считаются метрики; остальные поля события (`username`, `kim_number`, `score`
-…) лежат рядом в JSON. Вызовы событий — в `app/api/*.py`.
+`event` (см. `app/core/business_log.py`). По этому полю можно фильтровать и
+считать метрики в LogQL; остальные поля события (`username`, `kim_number`,
+`score` …) лежат рядом в JSON. Вызовы событий — в `app/api/*.py`.
 
 | `event` | Уровень | Когда пишется |
 |---------|---------|----------------|
@@ -112,6 +121,9 @@ error …) — общие панели фильтруются по ним. Ни�
 | `review_completed` | info | проверка завершена (есть `score`, `max_score`, `annotations`) |
 | `review_reopened` | info | завершённая проверка открыта заново (есть `reopen_count`) |
 | `annotation_added` | info | добавлено замечание в журнал снятых баллов |
+
+Список оперативный и неполный: полный каталог событий с полями — в
+[`../docs/business-events.md`](../docs/business-events.md).
 
 Полезные запросы LogQL (Explore → datasource **Loki**):
 
@@ -151,7 +163,8 @@ sum(count_over_time({service="backend"} | json | event="attempt_submitted" [$__a
 ## Продакшн
 
 В проде весь стек самодостаточен в `docker-compose.prod.yml` (сервисы `loki`,
-`grafana`, `alloy`). Пароль Grafana задаётся переменной
+`grafana`, `alloy`, а также `prometheus` и `cadvisor` для метрик контейнеров и
+сервера). Пароль Grafana задаётся переменной
 `GRAFANA_ADMIN_PASSWORD` в `.env`, порт — `GRAFANA_PORT` (по умолчанию 3001).
 Команды деплоя — в [`../DEPLOY.md`](../DEPLOY.md).
 

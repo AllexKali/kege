@@ -8,7 +8,7 @@
  */
 import { computed } from 'vue'
 
-import type { ReviewAnnotation } from '~/types/api'
+import type { ReviewAnnotation, ReviewCriterionScore } from '~/types/api'
 import type { ReviewCriterionLike } from '~/utils/review'
 import { checklistScore, scoreOptions, sumScores } from '~/utils/review'
 
@@ -17,10 +17,12 @@ const props = withDefaults(defineProps<{
   points: number[]
   checked?: number[][]
   annotations?: ReviewAnnotation[]
+  criterionScores?: ReviewCriterionScore[]
   disabled?: boolean
 }>(), {
   checked: () => [],
   annotations: () => [],
+  criterionScores: () => [],
   disabled: false
 })
 
@@ -77,6 +79,14 @@ function annotationsFor(criterion: ReviewCriterionLike): ReviewAnnotation[] {
   return props.annotations.filter(annotation =>
     (criterion.id && annotation.criterion_id === criterion.id)
     || (annotation.criterion_title && annotation.criterion_title === criterion.title)
+  )
+}
+
+function savedScoreFor(criterion: ReviewCriterionLike): ReviewCriterionScore | undefined {
+  return props.criterionScores.find(score =>
+    (criterion.id && score.criterion_id === criterion.id)
+    || (criterion.code && score.criterion_code === criterion.code)
+    || score.criterion_title === criterion.title
   )
 }
 </script>
@@ -184,6 +194,14 @@ function annotationsFor(criterion: ReviewCriterionLike): ReviewAnnotation[] {
           </span>
         </li>
       </ul>
+      <UAlert
+        v-if="savedScoreFor(criterion)?.reconciled === false"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        title="Расхождение в журнале замечаний"
+        description="Сумма снятых баллов не совпадает с разницей максимума и выставленного балла."
+      />
     </div>
 
     <p
