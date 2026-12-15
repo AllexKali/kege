@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Dict, Optional
 import uuid
 
@@ -10,7 +10,12 @@ from fastapi import HTTPException
 from sqlalchemy import and_, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.access import is_admin
+from app.api.access import (
+    can_access_student,
+    can_access_variant,
+    has_subject,
+    is_admin,
+)
 from app.api.score_scales import convert_primary_score
 from app.core.grading import STATUS_AWAITING_REVIEW, task_max_points_for
 from app.services.attempt_finalizer import finalize_expired_attempts
@@ -46,6 +51,14 @@ MAX_MATRIX_CELLS = 10000
 MAX_ATTEMPT_ROWS = 10000
 MAX_ANSWER_ROWS = 50000
 MAX_AGG_ROWS = 10000
+# Ячейки тепловой карты динамики: ключ — (вариант, задание, позиция).
+MAX_HEATMAP_ROWS = 5000
+# Ключ серии пересдач: один вариант одного ученика, независимо от назначения.
+DYNAMICS_SERIES_KEY_FORMAT = "student_id:subject:test_template_id"
+DYNAMICS_DEFAULT_ATTEMPT_RULE = "all"
+# Гранулярности групповой time-series динамики (UTC).
+DYNAMICS_PERIOD_GRANULARITIES = {"day", "week"}
+MAX_TIME_SERIES_PERIODS = 800
 
 
 def parse_csv_uuids(raw: Optional[str]) -> list[uuid.UUID]:
@@ -273,6 +286,26 @@ async def load_task_rows(session: AsyncSession, test_template_id: int) -> list[t
         .order_by(TestTemplateTask.order)
     )).all()
     return list(rows)
+
+
+async def load_task_rows_for_templates(
+    session: AsyncSession, test_template_ids: list[int]
+) -> Dict[int, list[tuple[Task, int]]]:
+    """Задания всех перечисленных вариантов одним запросом (без N+1)."""
+    if not test_template_ids:
+        return {}
+    rows = (await session.execute(
+        select(TestTemplateTask.test_template_id, Task, TestTemplateTask.order)
+        .join(Task, Task.id == TestTemplateTask.task_id)
+        .where(TestTemplateTask.test_template_id.in_(test_template_ids))
+        .order_by(TestTemplateTask.test_template_id, TestTemplateTask.order)
+    )).all()
+    grouped: Dict[int, list[tuple[Task, int]]] = {
+        template_id: [] for template_id in test_template_ids
+    }
+    for template_id, task, order in rows:
+        grouped[template_id].append((task, order))
+    return grouped
 
 
 def build_tasks_meta(task_rows: list[tuple[Task, int]]) -> tuple[list[dict], Dict[uuid.UUID, list[int]], int]:
@@ -540,19 +573,29 @@ def pick_attempts_by_rule(attempts: list, attempt_rule: str) -> list:
     return [max(finished, key=lambda a: (a.finished_at or a.started_at, a.started_at, str(a.id)))]
 
 
-def allowed_attempt_ids_by_rule(attempts: list, attempt_rule: str) -> Optional[set[uuid.UUID]]:
-    """id попыток, выбранных правилом; ``None`` для ``all`` (без фильтра)."""
+def allowed_attempt_ids_by_rule(
+    attempts: list, attempt_rule: str, *, by_series: bool = False
+) -> Optional[set[uuid.UUID]]:
+    """id попыток, выбранных правилом; ``None`` для ``all`` (без фильтра).
+
+    По умолчанию группировка идёт по ``(student_id, assignment_id,
+    test_template_id)`` (семантика overview/task-mastery). ``by_series=True``
+    группирует по ``(student_id, test_template_id)`` — серия пересдач
+    динамики, не зависящая от назначения.
+    """
     if attempt_rule == "all":
         return None
     grouped: Dict[tuple, list] = defaultdict(list)
     for attempt in attempts:
-        grouped[
-            (
+        if by_series:
+            key = (attempt.student_id, attempt.test_template_id)
+        else:
+            key = (
                 attempt.student_id,
                 attempt.assignment_id,
                 attempt.test_template_id,
             )
-        ].append(attempt)
+        grouped[key].append(attempt)
     allowed: set[uuid.UUID] = set()
     for group in grouped.values():
         for attempt in pick_attempts_by_rule(group, attempt_rule):
@@ -568,11 +611,13 @@ async def fetch_subject_attempts_for_rule(
     *,
     date_from=None,
     date_to=None,
+    date_by_started_only: bool = False,
 ) -> list[TestAttempt]:
     """Попытки доступных учеников по предмету/режимам для выбора attempt_rule.
 
-    Период применяется к TestAttempt до выбора попытки теми же границами,
-    что и в срезе overview (``started_at`` / ``coalesce(finished_at, started_at)``).
+    Период применяется к TestAttempt до выбора попытки. По умолчанию — как в
+    overview (``started_at >= start`` и ``coalesce(finished_at, started_at) < end``);
+    при ``date_by_started_only=True`` обе границы идут по ``started_at`` (динамика).
     """
     stmt = (
         select(TestAttempt)
@@ -587,7 +632,10 @@ async def fetch_subject_attempts_for_rule(
     if start is not None:
         stmt = stmt.where(TestAttempt.started_at >= start)
     if end is not None:
-        stmt = stmt.where(func.coalesce(TestAttempt.finished_at, TestAttempt.started_at) < end)
+        if date_by_started_only:
+            stmt = stmt.where(TestAttempt.started_at < end)
+        else:
+            stmt = stmt.where(func.coalesce(TestAttempt.finished_at, TestAttempt.started_at) < end)
     accessible = accessible_students_subquery(current_user)
     if accessible is not None:
         stmt = stmt.where(TestAttempt.student_id.in_(select(accessible.c.student_id)))
@@ -618,16 +666,20 @@ async def load_subject_baseline_aggregates(
     attempt_rule: str = "all",
     allowed_attempt_ids: Optional[set[uuid.UUID]] = None,
     now: Optional[datetime] = None,
+    date_by_started_only: bool = False,
 ) -> Dict[int, Aggregate]:
     """Единый источник baseline mastery по всем доступным наблюдениям предмета.
 
     Используется и ``/task-mastery``, и аналитикой варианта (Этап 1), чтобы
-    сравнение с базовым уровнем номера не зависело от выбранного среза.
+    сравнение с базовым уровнем номера не зависело от выбранного среза. Для
+    динамики ``date_by_started_only=True`` синхронизирует период baseline с
+    когортой по ``started_at``.
     """
     if attempt_rule != "all" and allowed_attempt_ids is None:
         attempts = await fetch_subject_attempts_for_rule(
             session, current_user, subject, modes or [],
             date_from=date_from, date_to=date_to,
+            date_by_started_only=date_by_started_only,
         )
         allowed_attempt_ids = allowed_attempt_ids_by_rule(attempts, attempt_rule)
 
@@ -652,15 +704,19 @@ async def load_subject_baseline_aggregates(
     )
     if not include_drafts:
         stmt = stmt.where(TestAttempt.finished_at.isnot(None))
-    # Период — по TestAttempt тем же контрактом, что overview/task-mastery/tasks-stats.
+    # Период — по TestAttempt. По умолчанию контракт overview/task-mastery/tasks-stats,
+    # для динамики обе границы идут по started_at.
     start = _dt_start(date_from)
     end = _dt_end_exclusive(date_to)
     if start is not None:
         stmt = stmt.where(TestAttempt.started_at >= start)
     if end is not None:
-        stmt = stmt.where(
-            func.coalesce(TestAttempt.finished_at, TestAttempt.started_at) < end
-        )
+        if date_by_started_only:
+            stmt = stmt.where(TestAttempt.started_at < end)
+        else:
+            stmt = stmt.where(
+                func.coalesce(TestAttempt.finished_at, TestAttempt.started_at) < end
+            )
     if allowed_attempt_ids is not None:
         stmt = stmt.where(StudentAnswer.attempt_id.in_(allowed_attempt_ids))
     accessible = accessible_students_subquery(current_user)
@@ -1390,4 +1446,1034 @@ async def build_variant_overview(
         'max_score': max_score, 'assigned_count': assigned, 'submissions_count': legacy_submissions_count,
         'submissions': submissions,
         'pagination': {'page': page, 'page_size': page_size, 'total_rows': total_rows, 'total_pages': (total_rows + page_size - 1)//page_size},
+    }
+
+
+# ---------------------------------------------------------------------------
+# Динамика (ТЗ №3, этап 2)
+# ---------------------------------------------------------------------------
+
+
+def dynamics_series_key(
+    student_id: uuid.UUID, subject: str, test_template_id: int
+) -> str:
+    """Ключ серии пересдач: ученик + предмет + вариант, без привязки к назначению.
+
+    Один и тот же вариант, назначенный ученику повторно другим назначением,
+    остаётся одной серией: точки серии различаются ``attempt_id`` и
+    ``assignment_id``, но не ключом.
+    """
+    return f"{student_id}:{subject}:{test_template_id}"
+
+
+def mode_query_values(mode: str) -> Optional[list[str]]:
+    """Режимы назначений для SQL-фильтра; ``None`` — без фильтра по режиму.
+
+    ``control`` — контрольные работы (``exam``/``simulation``), ``all`` — все
+    режимы, остальные значения (``exam``/``simulation``/``trainer``) — явный
+    фильтр: тренировка не подмешивается в контрольные метрики по умолчанию.
+    """
+    if mode == "control":
+        return ["exam", "simulation"]
+    if mode == "all":
+        return None
+    return [mode]
+
+
+async def _template_max_scores(
+    session: AsyncSession, template_ids: list[int]
+) -> Dict[int, float]:
+    """Полный максимум первичного балла варианта (сумма максимумов заданий)."""
+    if not template_ids:
+        return {}
+    rows = (
+        await session.execute(
+            select(
+                TestTemplateTask.test_template_id,
+                Task.number,
+                Task.key,
+                Task.max_score,
+            )
+            .join(Task, Task.id == TestTemplateTask.task_id)
+            .where(TestTemplateTask.test_template_id.in_(template_ids))
+        )
+    ).all()
+    totals: Dict[int, float] = defaultdict(float)
+    for template_id, number, key, max_score in rows:
+        totals[template_id] += task_max_points_for(number, key, max_score)
+    return {template_id: round(value, 2) for template_id, value in totals.items()}
+
+
+async def _finalize_dynamics_scope(
+    session: AsyncSession,
+    current_user: User,
+    subject: str,
+    *,
+    assignment_id: Optional[int],
+    test_template_id: Optional[int],
+    group_id: Optional[int],
+    group_member_ids: list[uuid.UUID],
+    student_id: Optional[uuid.UUID],
+    mode: str,
+) -> None:
+    """Закрывает просроченные попытки только в пределах доступного среза.
+
+    Сначала отбираются назначения, которые относятся к предмету/варианту/
+    назначению/группе/ученику/режиму и доступны учителю (владелец назначения
+    или преподаватель его группы; администратор видит все). Только эти
+    ``assignment_ids`` передаются в ``finalize_expired_attempts``, поэтому
+    просмотр динамики не закрывает чужие попытки и попытки вне выбранного
+    среза. Для среза «весь предмет» без уточнения финализацию выполняет
+    фоновый монитор (см. ``app.main``), здесь ничего не закрывается.
+
+    Ограничение: ``finalize_expired_attempts`` работает только с попытками,
+    привязанными к назначению (INNER JOIN assignments), поэтому попытки без
+    назначения этим путём не финализируются.
+    """
+    if (
+        assignment_id is None
+        and test_template_id is None
+        and group_id is None
+        and student_id is None
+    ):
+        return
+
+    stmt = (
+        select(Assignment.id, Assignment.group_id)
+        .join(TestTemplate, TestTemplate.id == Assignment.test_template_id)
+        .where(TestTemplate.subject == subject)
+    )
+    modes = mode_query_values(mode)
+    if modes is not None:
+        stmt = stmt.where(func.coalesce(Assignment.mode, "exam").in_(modes))
+    if test_template_id is not None:
+        stmt = stmt.where(Assignment.test_template_id == test_template_id)
+    if assignment_id is not None:
+        stmt = stmt.where(Assignment.id == assignment_id)
+    if not is_admin(current_user):
+        stmt = stmt.outerjoin(Group, Group.id == Assignment.group_id).where(
+            or_(
+                Assignment.assigned_by == current_user.id,
+                and_(
+                    Assignment.group_id.isnot(None),
+                    Group.teacher_id == current_user.id,
+                ),
+            )
+        )
+    rows = (await session.execute(stmt)).all()
+    if not rows:
+        return
+
+    if student_id is not None:
+        await finalize_expired_attempts(
+            session,
+            assignment_ids=[aid for aid, _ in rows],
+            student_ids=[student_id],
+        )
+        return
+
+    if group_id is not None:
+        group_assignment_ids = [aid for aid, gid in rows if gid == group_id]
+        other_assignment_ids = [aid for aid, gid in rows if gid != group_id]
+        if group_assignment_ids:
+            await finalize_expired_attempts(
+                session, assignment_ids=group_assignment_ids
+            )
+        if other_assignment_ids and group_member_ids:
+            await finalize_expired_attempts(
+                session,
+                assignment_ids=other_assignment_ids,
+                student_ids=group_member_ids,
+            )
+        return
+
+    await finalize_expired_attempts(
+        session, assignment_ids=[aid for aid, _ in rows]
+    )
+
+
+async def _resolve_dynamics_scope(
+    session: AsyncSession,
+    current_user: User,
+    subject: str,
+    *,
+    test_template_id: Optional[int],
+    student_id: Optional[uuid.UUID],
+    group_id: Optional[int],
+    assignment_id: Optional[int],
+) -> tuple[Optional[TestTemplate], Optional[Group], list[uuid.UUID], Optional[Assignment]]:
+    """Проверки доступа и контекст среза динамики (предмет/вариант/группа/назначение)."""
+    if not await has_subject(session, current_user, subject):
+        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
+
+    template: Optional[TestTemplate] = None
+    if test_template_id is not None:
+        template = (
+            await session.execute(
+                select(TestTemplate).where(TestTemplate.id == test_template_id)
+            )
+        ).scalar_one_or_none()
+        if template is None or template.subject != subject:
+            raise HTTPException(status_code=404, detail="Вариант не найден")
+        if not await can_access_variant(session, current_user, template):
+            raise HTTPException(status_code=403, detail="Нет доступа к варианту")
+
+    group: Optional[Group] = None
+    group_member_ids: list[uuid.UUID] = []
+    if group_id is not None:
+        group = (
+            await session.execute(select(Group).where(Group.id == group_id))
+        ).scalar_one_or_none()
+        if group is None:
+            raise HTTPException(status_code=404, detail="Группа не найдена")
+        if not is_admin(current_user) and group.teacher_id != current_user.id:
+            raise HTTPException(status_code=403, detail="Доступ запрещен")
+        group_member_ids = (await collect_group_members(session, [group_id])).get(
+            group_id, []
+        )
+
+    if student_id is not None:
+        if not await can_access_student(session, current_user, student_id):
+            raise HTTPException(status_code=403, detail="Доступ запрещен")
+        exists = await session.scalar(select(User.id).where(User.id == student_id))
+        if exists is None:
+            raise HTTPException(status_code=404, detail="Ученик не найден")
+
+    assignment: Optional[Assignment] = None
+    if assignment_id is not None:
+        assignment = (
+            await session.execute(
+                select(Assignment).where(Assignment.id == assignment_id)
+            )
+        ).scalar_one_or_none()
+        if assignment is None:
+            raise HTTPException(status_code=404, detail="Назначение не найдено")
+        assignment_template = (
+            await session.execute(
+                select(TestTemplate).where(
+                    TestTemplate.id == assignment.test_template_id
+                )
+            )
+        ).scalar_one_or_none()
+        # Предметная изоляция: назначение чужого предмета не раскрывается.
+        if assignment_template is None or assignment_template.subject != subject:
+            raise HTTPException(status_code=404, detail="Назначение не найдено")
+        if template is not None and assignment.test_template_id != template.id:
+            raise HTTPException(
+                status_code=422,
+                detail="Назначение не относится к выбранному варианту",
+            )
+        if group_id is not None and assignment.group_id != group_id:
+            raise HTTPException(
+                status_code=422,
+                detail="Назначение не относится к выбранной группе",
+            )
+        if not is_admin(current_user):
+            owner = assignment.assigned_by == current_user.id
+            if not owner and assignment.group_id is not None:
+                assignment_group = (
+                    await session.execute(
+                        select(Group).where(Group.id == assignment.group_id)
+                    )
+                ).scalar_one_or_none()
+                owner = (
+                    assignment_group is not None
+                    and assignment_group.teacher_id == current_user.id
+                )
+            if not owner:
+                raise HTTPException(status_code=403, detail="Доступ запрещен")
+
+    return template, group, group_member_ids, assignment
+
+
+async def fetch_dynamics_attempts(
+    session: AsyncSession,
+    current_user: User,
+    subject: str,
+    *,
+    test_template_id: Optional[int] = None,
+    student_id: Optional[uuid.UUID] = None,
+    group_id: Optional[int] = None,
+    group_member_ids: Optional[list[uuid.UUID]] = None,
+    assignment_id: Optional[int] = None,
+    mode: str = "control",
+    date_from=None,
+    date_to=None,
+) -> list[tuple[TestAttempt, TestTemplate, Optional[Assignment]]]:
+    """Завершённые попытки среза динамики: только доступные ученики и предмет.
+
+    Период задаёт когорту по дате начала: ``started_at >= date_from`` и
+    ``started_at < date_to + 1 день`` (день включительно, naive UTC). Возвращаются
+    только завершённые попытки этой когорты, в том числе начатые в периоде и
+    завершённые позже ``date_to``; начатые до периода исключаются, даже если
+    завершены внутри него.
+    """
+    stmt = (
+        select(TestAttempt, TestTemplate, Assignment)
+        .join(TestTemplate, TestTemplate.id == TestAttempt.test_template_id)
+        .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
+        .where(
+            TestTemplate.subject == subject,
+            TestAttempt.finished_at.isnot(None),
+        )
+    )
+    modes = mode_query_values(mode)
+    if modes is not None:
+        stmt = stmt.where(func.coalesce(Assignment.mode, "exam").in_(modes))
+    if test_template_id is not None:
+        stmt = stmt.where(TestAttempt.test_template_id == test_template_id)
+    if assignment_id is not None:
+        stmt = stmt.where(TestAttempt.assignment_id == assignment_id)
+    if student_id is not None:
+        stmt = stmt.where(TestAttempt.student_id == student_id)
+    elif group_id is not None:
+        # Ученик группы или участник её назначения (как в /task-mastery).
+        conditions = [Assignment.group_id == group_id]
+        if group_member_ids:
+            conditions.append(TestAttempt.student_id.in_(group_member_ids))
+        stmt = stmt.where(or_(*conditions))
+    start = _dt_start(date_from)
+    end = _dt_end_exclusive(date_to)
+    if start is not None:
+        stmt = stmt.where(TestAttempt.started_at >= start)
+    if end is not None:
+        stmt = stmt.where(TestAttempt.started_at < end)
+    accessible = accessible_students_subquery(current_user)
+    if accessible is not None:
+        stmt = stmt.where(TestAttempt.student_id.in_(select(accessible.c.student_id)))
+    stmt = stmt.limit(MAX_ATTEMPT_ROWS + 1)
+    rows = list((await session.execute(stmt)).all())
+    if len(rows) > MAX_ATTEMPT_ROWS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Слишком много попыток в срезе динамики: максимум {MAX_ATTEMPT_ROWS}. "
+                "Уточните период, вариант, группу или ученика"
+            ),
+        )
+    # Точки сортируются по finished_at, started_at, attempt_id — как в
+    # pick_attempts_by_rule, чтобы выбор попытки не зависел от плана запроса.
+    rows.sort(
+        key=lambda row: (
+            row[0].finished_at,
+            row[0].started_at,
+            str(row[0].id),
+        )
+    )
+    return rows
+
+
+def dynamics_period_start(moment: datetime | date, granularity: str) -> date:
+    """Начало периода групповой time-series: день UTC или понедельник ISO-недели."""
+    if isinstance(moment, datetime):
+        day = moment.date()
+    else:
+        day = moment
+    if granularity == "week":
+        return day - timedelta(days=day.weekday())
+    return day
+
+
+def dynamics_period_starts(start: date, end: date, granularity: str) -> list[date]:
+    """Все начала периодов ``[start, end]`` включительно, без пропуска пустых."""
+    first = start if granularity == "day" else start - timedelta(days=start.weekday())
+    step_days = 1 if granularity == "day" else 7
+    if end < first:
+        return []
+    periods_count = (end - first).days // step_days + 1
+    if periods_count > MAX_TIME_SERIES_PERIODS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Слишком длинный период динамики: максимум {MAX_TIME_SERIES_PERIODS} "
+                f"периодов ({granularity}). Уточните date_from/date_to"
+            ),
+        )
+    step = timedelta(days=step_days)
+    return [first + index * step for index in range(periods_count)]
+
+
+async def fetch_dynamics_period_counts(
+    session: AsyncSession,
+    current_user: User,
+    subject: str,
+    *,
+    test_template_id: Optional[int] = None,
+    student_id: Optional[uuid.UUID] = None,
+    group_id: Optional[int] = None,
+    group_member_ids: Optional[list[uuid.UUID]] = None,
+    assignment_id: Optional[int] = None,
+    mode: str = "control",
+    granularity: str = "day",
+    date_from=None,
+    date_to=None,
+) -> Dict[date, dict]:
+    """Начатые/завершённые попытки по периодам (UTC), агрегация в SQL.
+
+    Когорта периода определяется датой начала попытки (``started_at``): тот же
+    фильтр ``started_at`` по ``date_from``/``date_to`` и те же UTC-корзины, что и
+    у точек динамики. ``completed`` означает факт наличия ``finished_at``, даже
+    если попытка завершена позже конца периода. Правило выбора попыток здесь не
+    применяется — это показатель активности среза.
+    """
+    period = func.date_trunc(granularity, TestAttempt.started_at)
+    stmt = (
+        select(
+            period,
+            func.count(TestAttempt.id),
+            func.count(TestAttempt.finished_at),
+        )
+        .join(TestTemplate, TestTemplate.id == TestAttempt.test_template_id)
+        .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
+        .where(TestTemplate.subject == subject)
+    )
+    modes = mode_query_values(mode)
+    if modes is not None:
+        stmt = stmt.where(func.coalesce(Assignment.mode, "exam").in_(modes))
+    if test_template_id is not None:
+        stmt = stmt.where(TestAttempt.test_template_id == test_template_id)
+    if assignment_id is not None:
+        stmt = stmt.where(TestAttempt.assignment_id == assignment_id)
+    if student_id is not None:
+        stmt = stmt.where(TestAttempt.student_id == student_id)
+    elif group_id is not None:
+        conditions = [Assignment.group_id == group_id]
+        if group_member_ids:
+            conditions.append(TestAttempt.student_id.in_(group_member_ids))
+        stmt = stmt.where(or_(*conditions))
+    start = _dt_start(date_from)
+    end = _dt_end_exclusive(date_to)
+    if start is not None:
+        stmt = stmt.where(TestAttempt.started_at >= start)
+    if end is not None:
+        stmt = stmt.where(TestAttempt.started_at < end)
+    accessible = accessible_students_subquery(current_user)
+    if accessible is not None:
+        stmt = stmt.where(TestAttempt.student_id.in_(select(accessible.c.student_id)))
+    stmt = stmt.group_by(period).order_by(period)
+    rows = (await session.execute(stmt)).all()
+    return {
+        period_start.date(): {"started": int(started), "completed": int(completed)}
+        for period_start, started, completed in rows
+        if period_start is not None
+    }
+
+
+async def build_dynamics_report(
+    session: AsyncSession,
+    current_user: User,
+    subject: str,
+    *,
+    test_template_id: Optional[int] = None,
+    student_id: Optional[uuid.UUID] = None,
+    group_id: Optional[int] = None,
+    assignment_id: Optional[int] = None,
+    mode: str = "control",
+    attempt_rule: str = DYNAMICS_DEFAULT_ATTEMPT_RULE,
+    period_granularity: str = "day",
+    date_from=None,
+    date_to=None,
+) -> dict:
+    """Динамика результатов: реальные попытки, серии пересдач, тепловая карта.
+
+    Каждая точка ``attempts[]`` — сохранённая завершённая попытка с собственным
+    ``attempt_id`` (синтетических попыток нет). Пересдачи одного варианта
+    связываются в серию ``(student_id, subject, test_template_id)`` независимо от
+    ``assignment_id``. ``attempt_rule`` определяет, какие точки серии выбраны для
+    метрик (``selected_by_rule``); ``all`` возвращает все завершённые попытки, а
+    агрегаты считаются суммами баллов, без усреднения процентов.
+
+    Период ``date_from``/``date_to`` (день включительно, naive UTC) задаёт
+    когорту по ``started_at``: все попытки, начатые в периоде, относятся к ней.
+    Точки ``attempts[]``, ``group_series`` и ``task_heatmap`` считают только
+    завершённые попытки этой когорты (включая завершённые позже ``date_to``), а
+    начатые до периода исключаются даже при завершении внутри него.
+
+    ``group_time_series`` — активность среза по периодам UTC (``day``/``week``),
+    включая пустые периоды: ``started``/``completed``/``completion_rate`` по
+    всем попыткам той же когорты, сгруппированным по ``started_at`` (``completed``
+    — у попытки есть ``finished_at``, даже если позже конца периода; правило не
+    применяется), а ``attempts``/``avg_score`` — по выбранным правилом
+    завершённым попыткам периода. Метрики согласованы с аналитикой варианта:
+    ``raw_score_percent`` = ``sum(earned) / sum(graded max) * 100``,
+    ``на_проверке`` исключён из graded-знаменателя (``pending_count`` отдельно),
+    ``mastery_percent`` считается по единому baseline предмета отдельным полем.
+    """
+    if attempt_rule not in ATTEMPT_RULES:
+        raise HTTPException(status_code=422, detail="Некорректный attempt_rule")
+    if mode not in MODE_FILTERS:
+        raise HTTPException(status_code=422, detail="Некорректный mode")
+    if period_granularity not in DYNAMICS_PERIOD_GRANULARITIES:
+        raise HTTPException(
+            status_code=422, detail="Некорректный period_granularity"
+        )
+    if student_id is not None and group_id is not None:
+        raise HTTPException(
+            status_code=422, detail="student_id и group_id взаимоисключающие"
+        )
+    validate_date_range(date_from, date_to)
+
+    template, group, group_member_ids, _assignment = await _resolve_dynamics_scope(
+        session,
+        current_user,
+        subject,
+        test_template_id=test_template_id,
+        student_id=student_id,
+        group_id=group_id,
+        assignment_id=assignment_id,
+    )
+
+    await _finalize_dynamics_scope(
+        session,
+        current_user,
+        subject,
+        assignment_id=assignment_id,
+        test_template_id=test_template_id,
+        group_id=group_id,
+        group_member_ids=group_member_ids,
+        student_id=student_id,
+        mode=mode,
+    )
+
+    rows = await fetch_dynamics_attempts(
+        session,
+        current_user,
+        subject,
+        test_template_id=test_template_id,
+        student_id=student_id,
+        group_id=group_id,
+        group_member_ids=group_member_ids,
+        assignment_id=assignment_id,
+        mode=mode,
+        date_from=date_from,
+        date_to=date_to,
+    )
+
+    # Серии пересдач и выбранные правилом попытки.
+    attempts_by_series: Dict[str, list[TestAttempt]] = defaultdict(list)
+    for attempt, row_template, _ in rows:
+        key = dynamics_series_key(attempt.student_id, row_template.subject, attempt.test_template_id)
+        attempts_by_series[key].append(attempt)
+    selected_attempt_ids: set[uuid.UUID] = set()
+    for series_attempts in attempts_by_series.values():
+        for attempt in pick_attempts_by_rule(series_attempts, attempt_rule):
+            selected_attempt_ids.add(attempt.id)
+
+    template_ids = sorted({attempt.test_template_id for attempt, _, _ in rows})
+    variant_titles: Dict[int, str] = {}
+    for attempt, row_template, _ in rows:
+        variant_titles[attempt.test_template_id] = row_template.title
+    tasks_by_template = await load_task_rows_for_templates(session, template_ids)
+    max_scores = await _template_max_scores(session, template_ids)
+
+    attempt_ids = [attempt.id for attempt, _, _ in rows]
+    answers_by_attempt = await fetch_answers_for_attempts(session, attempt_ids)
+    attached_answer_ids = await fetch_answer_attachment_flags(
+        session,
+        [ans.id for answer_map in answers_by_attempt.values() for ans in answer_map.values()],
+    )
+
+    student_ids = {attempt.student_id for attempt, _, _ in rows}
+    usernames: Dict[uuid.UUID, str] = {}
+    if student_ids:
+        usernames = dict(
+            (
+                await session.execute(
+                    select(User.id, User.username).where(User.id.in_(student_ids))
+                )
+            ).all()
+        )
+    assignment_group_ids = {
+        row_assignment.group_id
+        for _, _, row_assignment in rows
+        if row_assignment is not None and row_assignment.group_id is not None
+    }
+    group_names: Dict[int, str] = {}
+    if assignment_group_ids:
+        group_names = dict(
+            (
+                await session.execute(
+                    select(Group.id, Group.name).where(
+                        Group.id.in_(assignment_group_ids)
+                    )
+                )
+            ).all()
+        )
+
+    # Единый baseline mastery предмета — как в overview/task-mastery, но с
+    # когортой по started_at, согласованной с периодом динамики. Правило
+    # попыток применяется по серии (student_id, test_template_id), как в
+    # динамике, а не по отдельному назначению.
+    baseline_modes = mode_query_values(mode) or ["exam", "trainer", "simulation"]
+    baseline_allowed_ids = None
+    if attempt_rule != "all":
+        baseline_attempts = await fetch_subject_attempts_for_rule(
+            session,
+            current_user,
+            subject,
+            baseline_modes,
+            date_from=date_from,
+            date_to=date_to,
+            date_by_started_only=True,
+        )
+        baseline_allowed_ids = allowed_attempt_ids_by_rule(
+            baseline_attempts, attempt_rule, by_series=True
+        )
+    baseline_by_number = await load_subject_baseline_aggregates(
+        session,
+        current_user,
+        subject,
+        modes=baseline_modes,
+        include_drafts=False,
+        date_from=date_from,
+        date_to=date_to,
+        attempt_rule=attempt_rule,
+        allowed_attempt_ids=baseline_allowed_ids,
+        date_by_started_only=True,
+    )
+
+    now = datetime.utcnow()
+    heatmap_cells: Dict[tuple, dict] = {}
+    points: list[dict] = []
+    total_graded_observations = 0
+    total_pending_observations = 0
+
+    for attempt, row_template, row_assignment in rows:
+        answer_map = answers_by_attempt.get(attempt.id, {})
+        # Метрики тепловой карты считаются только по попыткам, выбранным
+        # правилом (attempt_rule); точка возвращается в любом случае, потому
+        # что это реальная сохранённая попытка.
+        selected = attempt.id in selected_attempt_ids
+
+        def heatmap_cell(task: Task, order: int, max_points: float) -> dict:
+            cell_key = (attempt.test_template_id, task.id, order)
+            existing = heatmap_cells.get(cell_key)
+            if existing is None:
+                if len(heatmap_cells) >= MAX_HEATMAP_ROWS:
+                    raise HTTPException(
+                        status_code=422,
+                        detail=(
+                            f"Слишком много ячеек тепловой карты: максимум {MAX_HEATMAP_ROWS}. "
+                            "Уточните период, вариант или группу"
+                        ),
+                    )
+                number = task.exam_number if task.exam_number is not None else task.number
+                existing = heatmap_cells[cell_key] = {
+                    "key": f"{subject}:{attempt.test_template_id}:{task.id}:{order}",
+                    "subject": subject,
+                    "test_template_id": attempt.test_template_id,
+                    "variant_title": variant_titles.get(attempt.test_template_id),
+                    "task_id": task.id,
+                    "position": order,
+                    "number": number,
+                    "max_points": max_points,
+                    "earned_points": 0.0,
+                    "max_points_total": 0.0,
+                    "correct_count": 0,
+                    "partial_count": 0,
+                    "incorrect_count": 0,
+                    "pending_count": 0,
+                    "no_answer_count": 0,
+                    "attempts_count": 0,
+                    "student_ids": set(),
+                    "observations": [],
+                }
+            existing["attempts_count"] += 1
+            existing["student_ids"].add(attempt.student_id)
+            return existing
+
+        earned_points = 0.0
+        graded_max = 0.0
+        graded_count = 0
+        pending_count = 0
+        for task, order in tasks_by_template.get(attempt.test_template_id, []):
+            max_points = task_max_points_for(task.number, task.key, task.max_score)
+            answer = answer_map.get(task.id)
+            has_answer = answer is not None and answer_has_content(
+                answer,
+                has_attachments=answer is not None and answer.id in attached_answer_ids,
+            )
+            status = status_for_points(
+                answer.points if answer else None,
+                max_points,
+                answer.status if answer else None,
+                has_answer,
+            )
+            if status == "no_answer":
+                if selected:
+                    heatmap_cell(task, order, max_points)["no_answer_count"] += 1
+                continue
+            if status == STATUS_AWAITING_REVIEW:
+                # На проверке: вне graded-числителя и знаменателя.
+                pending_count += 1
+                if selected:
+                    heatmap_cell(task, order, max_points)["pending_count"] += 1
+                    total_pending_observations += 1
+                continue
+            points_value = float(answer.points or 0.0) if answer else 0.0
+            earned_points += points_value
+            graded_max += max_points
+            graded_count += 1
+            if not selected:
+                continue
+            cell = heatmap_cell(task, order, max_points)
+            if status == "correct":
+                cell["correct_count"] += 1
+            elif status == "partial":
+                cell["partial_count"] += 1
+            else:
+                cell["incorrect_count"] += 1
+            cell["earned_points"] += points_value
+            cell["max_points_total"] += max_points
+            cell["observations"].append(
+                Observation(
+                    value=observation_value(status, points_value, max_points) or 0.0,
+                    answered_at=(answer.answered_at if answer else None) or now,
+                    status=status,
+                )
+            )
+            total_graded_observations += 1
+
+        raw_percent = (
+            raw_score_percent(earned_points, graded_max)
+            if graded_count > 0
+            else None
+        )
+        execution_minutes = None
+        if attempt.started_at and attempt.finished_at:
+            execution_minutes = round(
+                (attempt.finished_at - attempt.started_at).total_seconds() / 60, 1
+            )
+        points.append(
+            {
+                "attempt_id": attempt.id,
+                "series_key": dynamics_series_key(
+                    attempt.student_id, row_template.subject, attempt.test_template_id
+                ),
+                "student_id": attempt.student_id,
+                "username": usernames.get(attempt.student_id, "?"),
+                "assignment_id": attempt.assignment_id,
+                "assignment_group_id": (
+                    row_assignment.group_id if row_assignment is not None else None
+                ),
+                "group_name": group_names.get(row_assignment.group_id)
+                if row_assignment is not None
+                else None,
+                "test_template_id": attempt.test_template_id,
+                "variant_title": row_template.title,
+                "subject": row_template.subject,
+                "mode": row_assignment.mode if row_assignment is not None else None,
+                "attempt_number": attempt.attempt_number,
+                "started_at": attempt.started_at,
+                "finished_at": attempt.finished_at,
+                "execution_time_minutes": execution_minutes,
+                "score": round(earned_points, 2),
+                "graded_max_score": round(graded_max, 2),
+                "max_score": max_scores.get(attempt.test_template_id),
+                "raw_score_percent": raw_percent,
+                "graded_count": graded_count,
+                "pending_count": pending_count,
+                "selected_by_rule": attempt.id in selected_attempt_ids,
+            }
+        )
+
+    heatmap_tasks: list[dict] = []
+    for cell in heatmap_cells.values():
+        observations = cell.pop("observations")
+        student_ids_in_cell = cell.pop("student_ids")
+        base_agg = baseline_by_number.get(cell["number"])
+        mastery = (
+            calc_mastery_percent(aggregate(observations, now), baseline_value(base_agg))
+            if observations
+            else None
+        )
+        cell["graded_count"] = (
+            cell["correct_count"] + cell["partial_count"] + cell["incorrect_count"]
+        )
+        cell["earned_points"] = round(cell["earned_points"], 2)
+        cell["max_points_total"] = round(cell["max_points_total"], 2)
+        cell["raw_score_percent"] = raw_score_percent(
+            cell["earned_points"], cell["max_points_total"]
+        )
+        cell["mastery_percent"] = mastery
+        cell["students_count"] = len(student_ids_in_cell)
+        heatmap_tasks.append(cell)
+    heatmap_tasks.sort(
+        key=lambda item: (item["test_template_id"], item["position"], str(item["task_id"]))
+    )
+
+    # Групповой агрегат строится из показателей учеников, а не из сырых ответов:
+    # сначала сырой процент ученика по выбранным попыткам варианта, затем среднее
+    # по ученикам и прозрачные суммы баллов.
+    selected_points = [point for point in points if point["selected_by_rule"]]
+    buckets: Dict[int, dict] = {}
+    for point in selected_points:
+        bucket = buckets.get(point["test_template_id"])
+        if bucket is None:
+            bucket = buckets[point["test_template_id"]] = {
+                "test_template_id": point["test_template_id"],
+                "variant_title": point["variant_title"],
+                "attempts_count": 0,
+                "pending_count": 0,
+                "first_finished_at": point["finished_at"],
+                "last_finished_at": point["finished_at"],
+                "students": {},
+            }
+        bucket["attempts_count"] += 1
+        bucket["pending_count"] += point["pending_count"]
+        if point["finished_at"] is not None:
+            if bucket["first_finished_at"] is None or point["finished_at"] < bucket["first_finished_at"]:
+                bucket["first_finished_at"] = point["finished_at"]
+            if bucket["last_finished_at"] is None or point["finished_at"] > bucket["last_finished_at"]:
+                bucket["last_finished_at"] = point["finished_at"]
+        student_entry = bucket["students"].get(point["student_id"])
+        if student_entry is None:
+            student_entry = bucket["students"][point["student_id"]] = {
+                "student_id": point["student_id"],
+                "username": point["username"],
+                "attempts_count": 0,
+                "score": 0.0,
+                "graded_max_score": 0.0,
+                "graded_count": 0,
+                "pending_count": 0,
+            }
+        student_entry["attempts_count"] += 1
+        student_entry["score"] += point["score"]
+        student_entry["graded_max_score"] += point["graded_max_score"]
+        student_entry["graded_count"] += point["graded_count"]
+        student_entry["pending_count"] += point["pending_count"]
+
+    group_series: list[dict] = []
+    for bucket in buckets.values():
+        students_out = []
+        earned_total = 0.0
+        graded_max_total = 0.0
+        student_percents: list[float] = []
+        graded_students_count = 0
+        for student_entry in bucket["students"].values():
+            raw = (
+                raw_score_percent(
+                    student_entry["score"], student_entry["graded_max_score"]
+                )
+                if student_entry["graded_count"] > 0
+                else None
+            )
+            if raw is not None:
+                graded_students_count += 1
+                student_percents.append(float(raw))
+            earned_total += student_entry["score"]
+            graded_max_total += student_entry["graded_max_score"]
+            students_out.append(
+                {
+                    "student_id": student_entry["student_id"],
+                    "username": student_entry["username"],
+                    "attempts_count": student_entry["attempts_count"],
+                    "score": round(student_entry["score"], 2),
+                    "graded_max_score": round(student_entry["graded_max_score"], 2),
+                    "graded_count": student_entry["graded_count"],
+                    "pending_count": student_entry["pending_count"],
+                    "raw_score_percent": raw,
+                }
+            )
+        students_out.sort(key=lambda item: (item["username"] or "").lower())
+        group_series.append(
+            {
+                "test_template_id": bucket["test_template_id"],
+                "variant_title": bucket["variant_title"],
+                "attempts_count": bucket["attempts_count"],
+                # students_count — знаменатель avg_student_raw_score_percent
+                # (ученики с graded-данными); participants_count — все ученики
+                # варианта, включая только pending/no graded.
+                "students_count": graded_students_count,
+                "participants_count": len(students_out),
+                "first_finished_at": bucket["first_finished_at"],
+                "last_finished_at": bucket["last_finished_at"],
+                "earned_points": round(earned_total, 2),
+                "max_points_total": round(graded_max_total, 2),
+                "raw_score_percent": raw_score_percent(earned_total, graded_max_total),
+                # Среднее по ученикам: каждый ученик весит одинаково.
+                "avg_student_raw_score_percent": (
+                    round(sum(student_percents) / len(student_percents), 1)
+                    if student_percents
+                    else None
+                ),
+                "pending_count": bucket["pending_count"],
+                "students": students_out,
+            }
+        )
+    group_series.sort(
+        key=lambda item: (
+            item["first_finished_at"] is None,
+            item["first_finished_at"] or datetime.min,
+            item["test_template_id"],
+        )
+    )
+
+    # Групповая time-series по периодам UTC (включая пустые периоды).
+    # Знаменатели: completion_rate = completed / started по попыткам, начатым
+    # в периоде (правило не применяется); avg_score — среднее по ученикам от
+    # сырого процента каждого ученика по выбранным правилом попыткам периода.
+    period_counts = await fetch_dynamics_period_counts(
+        session,
+        current_user,
+        subject,
+        test_template_id=test_template_id,
+        student_id=student_id,
+        group_id=group_id,
+        group_member_ids=group_member_ids,
+        assignment_id=assignment_id,
+        mode=mode,
+        granularity=period_granularity,
+        date_from=date_from,
+        date_to=date_to,
+    )
+    selected_by_period: Dict[date, list[dict]] = defaultdict(list)
+    for point in selected_points:
+        selected_by_period[
+            dynamics_period_start(point["started_at"], period_granularity)
+        ].append(point)
+    data_periods = set(period_counts.keys()) | {
+        dynamics_period_start(point["started_at"], period_granularity)
+        for point in points
+    }
+    if date_from is not None:
+        # Для week граница когорты (среда) может быть позже периода данных
+        # (понедельник той же недели): выравниваем вниз до начала периода.
+        range_start: Optional[date] = dynamics_period_start(
+            date_from, period_granularity
+        )
+    elif data_periods:
+        range_start = min(data_periods)
+    elif date_to is not None:
+        range_start = date_to
+    else:
+        range_start = None
+    if date_to is not None:
+        range_end: Optional[date] = date_to
+    elif data_periods:
+        range_end = max(data_periods)
+    else:
+        range_end = range_start
+
+    group_time_series: list[dict] = []
+    step_days = 1 if period_granularity == "day" else 7
+    if range_start is not None and range_end is not None and range_start <= range_end:
+        for period_start in dynamics_period_starts(
+            range_start, range_end, period_granularity
+        ):
+            period_points = selected_by_period.get(period_start, [])
+            counts = period_counts.get(period_start, {})
+            started = counts.get("started", 0)
+            completed = counts.get("completed", 0)
+            scored_attempts = sum(
+                1 for point in period_points if point["graded_count"] > 0
+            )
+            per_student: Dict[uuid.UUID, list[float]] = {}
+            for point in period_points:
+                if point["graded_count"] <= 0:
+                    continue
+                acc = per_student.setdefault(point["student_id"], [0.0, 0.0])
+                acc[0] += point["score"]
+                acc[1] += point["graded_max_score"]
+            student_percents = [
+                raw_score_percent(earned, max_score)
+                for earned, max_score in per_student.values()
+                if max_score > 0
+            ]
+            student_percents = [
+                value for value in student_percents if value is not None
+            ]
+            participant_ids = {
+                point["student_id"] for point in period_points
+            }
+            group_time_series.append(
+                {
+                    "period_start": period_start.isoformat(),
+                    "period_end": (
+                        period_start + timedelta(days=step_days)
+                    ).isoformat(),
+                    "started": started,
+                    "completed": completed,
+                    "completion_rate": (
+                        round(completed / started * 100, 1) if started > 0 else None
+                    ),
+                    "attempts": len(period_points),
+                    "scored_attempts": scored_attempts,
+                    # students_count — знаменатель avg_score (ученики с graded);
+                    # participants_count — все ученики с выбранными попытками
+                    # периода, включая только pending.
+                    "students_count": len(student_percents),
+                    "participants_count": len(participant_ids),
+                    "avg_score": (
+                        round(sum(student_percents) / len(student_percents), 1)
+                        if student_percents
+                        else None
+                    ),
+                }
+            )
+
+    if group_id is not None:
+        group_key = f"group:{group_id}"
+        group_title = group.name if group is not None else None
+    elif student_id is not None:
+        group_key = f"student:{student_id}"
+        group_title = usernames.get(student_id)
+    else:
+        group_key = "scope"
+        group_title = None
+
+    selected_student_ids = {point["student_id"] for point in selected_points}
+    graded_student_ids = {
+        point["student_id"] for point in selected_points if point["graded_count"] > 0
+    }
+    modes_out = mode_query_values(mode) or ["exam", "simulation", "trainer"]
+    return {
+        "context": {
+            "subject": subject,
+            "test_template_id": test_template_id,
+            "variant_title": template.title if template is not None else None,
+            "student_id": student_id,
+            "group_id": group_id,
+            "assignment_id": assignment_id,
+            "mode": mode,
+            "modes": modes_out,
+            "attempt_rule": attempt_rule,
+            "period_granularity": period_granularity,
+            "date_from": date_from.isoformat() if date_from else None,
+            "date_to": date_to.isoformat() if date_to else None,
+            "series_key_format": DYNAMICS_SERIES_KEY_FORMAT,
+        },
+        "period_granularity": period_granularity,
+        "denominator": {
+            # Реальные завершённые попытки среза (каждая точка — TestAttempt).
+            "attempts_count": len(points),
+            "selected_attempts_count": len(selected_attempt_ids),
+            "series_count": len(attempts_by_series),
+            "students_count": len(student_ids),
+            "variants_count": len(template_ids),
+            # Знаменатели метрик (тепловая карта/групповой агрегат) — только по
+            # попыткам, выбранным правилом; pending отдельно от graded.
+            "graded_observations": total_graded_observations,
+            "pending_observations": total_pending_observations,
+            "periods_count": len(group_time_series),
+        },
+        "attempts": points,
+        "group_time_series": group_time_series,
+        "group_series": {
+            "key": group_key,
+            "title": group_title,
+            "metric": "avg_student_raw_score_percent",
+            "attempts_count": len(selected_points),
+            # students_count — ученики с graded-данными (знаменатель среднего);
+            # participants_count — все ученики с выбранными попытками.
+            "students_count": len(graded_student_ids),
+            "participants_count": len(selected_student_ids),
+            "series": group_series,
+        },
+        "task_heatmap": {
+            "key_format": "subject:test_template_id:task_id:position",
+            "graded_observations": total_graded_observations,
+            "pending_observations": total_pending_observations,
+            "tasks": heatmap_tasks,
+        },
     }

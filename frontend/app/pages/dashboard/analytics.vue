@@ -14,6 +14,7 @@ import type {
 import type { SubjectColorKey } from '~/utils/subjectColors'
 
 import VariantOverview from '~/components/analytics/VariantOverview.vue'
+import AnalyticsDynamics from '~/components/analytics/Dynamics.vue'
 import { SUBJECT_COLOR_KEYS, SUBJECT_COLOR_STYLES } from '~/utils/subjectColors'
 import {
   CHART_COLORS,
@@ -62,6 +63,15 @@ function colorStyleOverride(key: SubjectColorKey): string {
 const assignments = ref<AssignmentResponse[]>([])
 const subjectCatalog = ref<Subject[]>([])
 const activeTab = ref<AnalyticsTab>(resolveAnalyticsTab(route.query as Record<string, unknown>))
+
+/**
+ * Динамика из deep-link `?assignment=…`: сразу открываем это назначение, чтобы
+ * переход со страницы «Назначения» работал и на вкладке «Динамика».
+ */
+const dynamicsInitialAssignmentId = computed(() => {
+  const value = Number(route.query.assignment)
+  return Number.isFinite(value) && value > 0 ? value : null
+})
 
 const {
   variantId,
@@ -681,10 +691,12 @@ watch([studentGroupId, studentSubject], () => {
           <p class="text-sm text-muted">
             {{ activeTab === 'variant'
               ? 'Последняя попытка каждого ученика по варианту, графики и группировка по группам.'
-              : 'Сводка по ученикам: средние баллы, активность и переход к разбору решений.' }}
+              : activeTab === 'dynamics'
+                ? 'Динамика по времени: попытки ученика или агрегат группы, пересдачи и номера заданий.'
+                : 'Сводка по ученикам: средние баллы, активность и переход к разбору решений.' }}
           </p>
         </div>
-        <div class="inline-flex rounded-lg border border-default p-1">
+        <div class="inline-flex flex-wrap rounded-lg border border-default p-1">
           <UButton
             label="По варианту"
             icon="i-lucide-file-text"
@@ -701,10 +713,21 @@ watch([studentGroupId, studentSubject], () => {
             :variant="activeTab === 'students' ? 'soft' : 'ghost'"
             @click="activeTab = 'students'"
           />
+          <UButton
+            label="Динамика"
+            icon="i-lucide-trending-up"
+            size="sm"
+            :color="activeTab === 'dynamics' ? 'primary' : 'neutral'"
+            :variant="activeTab === 'dynamics' ? 'soft' : 'ghost'"
+            @click="activeTab = 'dynamics'"
+          />
         </div>
       </div>
 
-      <div class="flex flex-wrap items-center gap-2">
+      <div
+        v-if="activeTab !== 'dynamics'"
+        class="flex flex-wrap items-center gap-2"
+      >
         <UButton
           label="Обновить"
           icon="i-lucide-refresh-cw"
@@ -1304,6 +1327,27 @@ watch([studentGroupId, studentSubject], () => {
           </div>
         </div>
       </UCard>
+    </template>
+
+    <template v-else-if="activeTab === 'dynamics'">
+      <div
+        v-if="catalogLoading"
+        class="flex items-center justify-center py-16"
+      >
+        <UIcon
+          name="i-lucide-loader-circle"
+          class="size-7 animate-spin text-muted"
+        />
+      </div>
+      <AnalyticsDynamics
+        v-else
+        :subjects="subjectCatalog"
+        :groups="groups"
+        :assignments="assignments"
+        :students="studentCatalog"
+        :initial-assignment-id="dynamicsInitialAssignmentId"
+        @open-attempt="openAttemptReview"
+      />
     </template>
 
     <template v-else-if="activeTab === 'students'">

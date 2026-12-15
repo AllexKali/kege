@@ -97,6 +97,30 @@ GET /api/v1/analytics/task-mastery
 - Статус `на_проверке` меняется после завершения проверки; отчёт считается на каждый запрос, без долгосрочного кэша.
 - При срезе «весь предмет» базовый уровень вычисляется по тем же данным, поэтому `delta` около нуля: для этого режима полезнее смотреть распределение и список отстающих.
 
+#### Динамика (Этап 2): `GET /api/v1/analytics/dynamics`
+
+```
+GET /api/v1/analytics/dynamics
+  ?subject=informatics
+  &test_template_id=12&assignment_id=34
+  &student_id=<uuid> | &group_id=12
+  &mode=control|exam|simulation|trainer|all
+  &attempt_rule=all|last_finished|best_finished|first_finished
+  &period_granularity=day|week
+  &date_from=2026-09-01&date_to=2026-11-19
+```
+
+- `subject` обязателен; `student_id` и `group_id` взаимоисключающие.
+- `mode` по умолчанию `control` (`exam`/`simulation`), `trainer` подключается только явным фильтром.
+- Период `date_from`/`date_to` (день включительно, naive UTC) задаёт когорту по `started_at`: в неё входят все попытки, начатые в периоде. Точки `attempts[]`, `group_series` и `task_heatmap` считают только завершённые попытки этой когорты, включая начатые в периоде и завершённые позже `date_to`; попытки, начатые до периода, исключаются, даже если завершены внутри него. Попытки в процессе в диапазон когорты попадают (учитываются в `started`), но не в точки и не в баллы. Это семантика динамики; overview/task-mastery/tasks-stats по-прежнему используют `coalesce(finished_at, started_at)` для верхней границы.
+- `context` и `denominator` содержат фильтры и знаменатели (число реальных завершённых попыток, выбранных правилом, серий, учеников, вариантов, graded/pending наблюдений).
+- `attempts[]` — реальные завершённые попытки: `attempt_id`, `assignment_id`, `test_template_id`, `subject`, `started_at`/`finished_at`, `score` (graded-сумма), `graded_max_score`, `max_score` (полный максимум варианта), `raw_score_percent`, `pending_count`, `graded_count`, `selected_by_rule`, `series_key`.
+- Серия пересдач — `series_key = student_id:subject:test_template_id`; точки серии упорядочены по `finished_at`, `started_at`, `attempt_id` и сохраняют свой `assignment_id`. Правило `all` (default) возвращает все завершённые попытки; другие правила помечают выбранную точку `selected_by_rule=true`, а `group_series` и `task_heatmap` считают только по выбранным. `best_by_task` в динамике не строится: агрегат не является попыткой и не получает `attempt_id`.
+- `group_series` (срез по вариантам) строится по показателям учеников: для каждого ученика — сырой процент по его выбранным попыткам варианта, затем среднее по ученикам (`avg_student_raw_score_percent`) и прозрачные суммы `earned_points`/`max_points_total`/`raw_score_percent`; сырые `StudentAnswer` напрямую не усредняются. `students_count` (и в серии варианта, и в сводке) — число учеников с graded-данными, то есть знаменатель `avg_student_raw_score_percent`; `participants_count` — все ученики с выбранными попытками, включая только `pending`/без graded-данных. Массив `students` содержит всех участников варианта.
+- `group_time_series` — динамика группы во времени с шагом `period_granularity=day|week` (default `day`, периоды UTC, неделя с понедельника), включая пустые периоды. Строка периода: `period_start` (дата начала UTC), `period_end` (исключительная дата следующего периода), `started`/`completed`/`completion_rate` — по всем попыткам той же когорты `started_at`, сгруппированным по дате начала (`completed` означает наличие `finished_at`, даже если попытка завершена позже конца периода; `completion_rate = completed / started * 100`, null при `started=0`; `attempt_rule` не применяется, потому что это показатель активности), `attempts` — выбранные правилом завершённые попытки периода, `scored_attempts` — из них с graded-данными, `students_count` — ученики с graded-данными (знаменатель `avg_score`), `participants_count` — уникальные ученики с выбранными попытками периода, включая только `pending` (0 для пустого периода), `avg_score` — невзвешенное среднее raw % по ученикам (для каждого ученика `sum(score)/sum(graded_max_score)*100` по его выбранным попыткам периода, затем среднее по ученикам; null без graded-данных). При `week` и заданном `date_from` без `date_to` нижняя граница диапазона выравнивается вниз до понедельника недели (как и точка периода данных), чтобы неполная неделя не терялась. Диапазон без дат — от минимального до максимального периода данных среза; лимит `MAX_TIME_SERIES_PERIODS` (800) → 422.
+- `task_heatmap` — таблица `task × variant` за выбранный общий период (без временных корзин), ключуется `subject + test_template_id + task_id + position` (номер — `exam_number`, иначе `Task.number`), поэтому одинаковые номера разных вариантов не схлопываются. В ячейке: `earned_points`, `max_points_total`, `raw_score_percent`, отдельный `mastery_percent` (по единому baseline предмета; для динамики `attempt_rule` применяется к baseline по серии `(student_id, test_template_id)`, как и к самой динамике), `pending_count`, `no_answer_count`, `graded_count`, `correct/partial/incorrect_count`, `attempts_count`, `students_count`.
+- Просроченные попытки закрываются только в пределах среза (`assignment_id`/вариант/группа/ученик); срез «весь предмет» полагается на фоновый монитор.
+
 ## Общие правила метрик аналитики варианта (ТЗ №3)
 
 Эти же формулы используются в `GET /api/v1/analytics/variants/{id}/overview` и legacy `tasks-stats`:
@@ -113,5 +137,6 @@ GET /api/v1/analytics/task-mastery
 - Счётчики попыток: `period_attempts_count` — все попытки ученика по назначению в выбранном периоде (включая незавершённые); `selected_attempts_count` — попытки, взятые в расчёт строки (`1` для last/best/first при выбранной завершённой, `1` на строку для `all`, число завершённых для `best_by_task`); `all_time_attempts_count` — за всё время; legacy `attempts_count` = `period_attempts_count` для last/best/first и `1` на строку для `all`; в `denominator` счётчики считаются по уникальным `(assignment_id, student_id)` из `filtered_rows` (без дублей в `all`) — `period_attempts_count`, `selected_attempts_count`, `attempts_all_time_count` и legacy `attempts_count`; `has_attempt` и `submissions_count` следуют периоду.
 - Лимиты выборок (попытки, ответы, группы ответов, строки без группы, ячейки фактической страницы матрицы) при превышении возвращают 422 вместо тихого усечения.
 - Legacy `GET /analytics/variants/{id}` по умолчанию `mode=all`, основной `/overview` — `mode=control`.
+- `GET /analytics/dynamics` использует те же graded-формулы и baseline mastery, что `/overview` и `/task-mastery`: `raw_score_percent` по graded-наблюдениям (pending исключён), `mastery_percent` — отдельным полем; попытки выбираются тем же правилом `attempt_rule`, а период дат трактуется как когорта по `started_at` (см. раздел динамики выше), но ключ серии не включает `assignment_id` (пересдачи одного варианта через разные назначения — одна серия).
 
 См. также: `app/core/mastery.py` (чистая математика), `app/api/analytics_mastery.py` (сбор данных), `tests/test_mastery.py`, `tests/test_analytics_mastery.py`.

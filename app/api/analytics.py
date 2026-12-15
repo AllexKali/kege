@@ -26,6 +26,7 @@ from app.services.analytics import (
     _dt_start,
     allowed_attempt_ids_by_rule,
     answer_content_sql_condition,
+    build_dynamics_report,
     build_variant_overview,
     validate_date_range,
 )
@@ -1123,6 +1124,67 @@ async def get_variant_analytics_overview(
         page_size=page_size,
         session=session,
         current_user=current_user,
+    )
+
+
+@router.get("/dynamics")
+async def get_analytics_dynamics(
+    subject: str = Query(..., description="Предмет среза (обязателен)"),
+    test_template_id: Optional[int] = Query(None, description="Ограничить вариантом"),
+    student_id: Optional[uuid.UUID] = Query(
+        None, description="Один ученик; взаимоисключающе с group_id"
+    ),
+    group_id: Optional[int] = Query(
+        None, description="Группа; взаимоисключающе с student_id"
+    ),
+    assignment_id: Optional[int] = Query(None, description="Ограничить назначением"),
+    mode: str = Query(
+        "control",
+        description="control (exam/simulation) по умолчанию; exam/simulation/trainer/all — явно",
+    ),
+    attempt_rule: str = Query(
+        "all",
+        description="all|last_finished|best_finished|first_finished",
+    ),
+    period_granularity: str = Query(
+        "day",
+        description="Гранулярность group_time_series: day (default) | week; периоды UTC",
+    ),
+    date_from: Optional[date] = Query(
+        None,
+        description="Начало когорты (день включительно, naive UTC) по TestAttempt.started_at",
+    ),
+    date_to: Optional[date] = Query(
+        None,
+        description="Конец когорты (день включительно, naive UTC) по TestAttempt.started_at",
+    ),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Динамика результатов (ТЗ №3, этап 2).
+
+    Возвращает завершённые попытки как точки (``attempt_id``, баллы, сырой
+    процент), серии пересдач ``(student_id, subject, test_template_id)``,
+    групповой агрегат по показателям учеников и тепловую карту заданий.
+    ``date_from``/``date_to`` задают когорту по дате начала попытки (день
+    включительно, naive UTC): точки и метрики считаются по завершённым попыткам
+    этой когорты, а ``started``/``completed`` в ``group_time_series`` — по всем
+    попыткам той же когорты с корзиной по ``started_at``. ``на_проверке``
+    исключён из graded-знаменателя, ``mastery`` — отдельное поле.
+    """
+    return await build_dynamics_report(
+        session,
+        current_user,
+        subject,
+        test_template_id=test_template_id,
+        student_id=student_id,
+        group_id=group_id,
+        assignment_id=assignment_id,
+        mode=mode,
+        attempt_rule=attempt_rule,
+        period_granularity=period_granularity,
+        date_from=date_from,
+        date_to=date_to,
     )
 
 

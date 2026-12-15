@@ -3,6 +3,8 @@ import type {
   AssignmentAnalytics,
   CriteriaAnalytics,
   CriteriaReasons,
+  DynamicsParams,
+  DynamicsResponse,
   StudentAnalytics,
   StudentCriteriaAnalytics,
   StudentTasksAnalytics,
@@ -13,6 +15,7 @@ import type {
   VariantOverviewResponse
 } from '~/types/api'
 import { variantOverviewQuery } from '~/utils/analyticsOverview'
+import { dynamicsQuery } from '~/utils/analyticsDynamics'
 
 /**
  * Сводная аналитика по назначениям (backend: /api/v1/analytics).
@@ -42,6 +45,16 @@ export function useAnalyticsApi() {
     variantOverview: (testTemplateId: number, params: VariantOverviewParams = {}) =>
       request<VariantOverviewResponse>(`/api/v1/analytics/variants/${testTemplateId}/overview`, {
         query: variantOverviewQuery(params)
+      }),
+
+    /**
+     * Динамика по времени (ТЗ №3, этап 2): реальные завершённые попытки ученика
+     * или агрегат группы, пересдачи в одной серии и тепловая карта по номерам.
+     * `subject` обязателен, ученик и группа взаимоисключающие.
+     */
+    dynamics: (params: DynamicsParams) =>
+      request<DynamicsResponse>('/api/v1/analytics/dynamics', {
+        query: dynamicsQuery(params)
       }),
 
     /**

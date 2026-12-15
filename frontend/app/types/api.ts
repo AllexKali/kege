@@ -1890,3 +1890,244 @@ export interface TaskMasteryParams {
   includeDrafts?: boolean
   attemptRule?: 'all' | AttemptRule
 }
+
+// --- Динамика (ТЗ №3, этап 2): GET /api/v1/analytics/dynamics ---
+//
+// Фактический контракт backend (`build_dynamics_report`). Каждая точка `attempts[]` —
+// реальная завершённая попытка; пересдачи одного варианта связываются ключом серии
+// `(student_id, subject, test_template_id)` независимо от `assignment_id`, поэтому
+// `assignment_id` сохраняется в каждой точке. `attempt_rule` только отмечает
+// выбранные точки (`selected_by_rule`), а агрегаты считаются суммами баллов.
+
+/** Область динамики: один ученик или группа (взаимоисключающие). */
+export type DynamicsScope = 'student' | 'group'
+
+/** Гранулярность групповой динамики по времени (UTC): день или ISO-неделя (пн). */
+export type DynamicsPeriodGranularity = 'day' | 'week'
+
+/** Параметры запроса динамики. */
+export interface DynamicsParams {
+  subject: string
+  studentId?: string
+  groupId?: number
+  testTemplateId?: number
+  assignmentId?: number
+  mode?: AnalyticsModeFilter
+  attemptRule?: AttemptRule
+  dateFrom?: string
+  dateTo?: string
+  /** Только для области «группа»: день (по умолчанию) или неделя. */
+  periodGranularity?: DynamicsPeriodGranularity
+}
+
+/** Контекст выполненного запроса: какие фильтры реально применены. */
+export interface DynamicsContext {
+  subject: string
+  test_template_id: number | null
+  variant_title: string | null
+  student_id: string | null
+  group_id: number | null
+  assignment_id: number | null
+  /** Запрошенный фильтр режима (`control` = exam + simulation). */
+  mode: AnalyticsModeFilter
+  /** Раскрытие фильтра в режимы назначений. */
+  modes: AssignmentMode[]
+  attempt_rule: AttemptRule
+  date_from: string | null
+  date_to: string | null
+  /** Гранулярность групповой time-series, фактически применённая backend. */
+  period_granularity?: DynamicsPeriodGranularity
+  /** Формат ключа серии, например `student_id:subject:test_template_id`. */
+  series_key_format: string
+}
+
+/** Знаменатели динамики: кого и сколько посчитали, что осталось на проверке. */
+export interface DynamicsDenominator {
+  /** Реальные завершённые попытки среза — по одной на точку линии. */
+  attempts_count: number
+  /** Попытки, выбранные правилом `attempt_rule` для метрик. */
+  selected_attempts_count: number
+  /** Число серий пересдач (ученик + предмет + вариант). */
+  series_count: number
+  students_count: number
+  variants_count: number
+  /** Наблюдений в graded-знаменателе (pending исключён). */
+  graded_observations: number
+  /** Наблюдений на проверке: не входят в graded-знаменатель. */
+  pending_observations: number
+  /** Число периодов group_time_series (включая пустые). */
+  periods_count?: number
+}
+
+/** Точка линии: одна реальная завершённая попытка. */
+export interface DynamicsAttemptPoint {
+  attempt_id: string
+  /** Ключ серии `(student_id, subject, test_template_id)`. */
+  series_key: string
+  student_id: string
+  username: string
+  assignment_id: number | null
+  assignment_group_id: number | null
+  group_name: string | null
+  test_template_id: number
+  variant_title: string | null
+  subject: string
+  mode: AssignmentMode | null
+  attempt_number: number | null
+  started_at: string | null
+  finished_at: string | null
+  execution_time_minutes: number | null
+  /** Набранные баллы по оценённым заданиям. */
+  score: number
+  /** Максимум оценённых заданий: pending исключён. */
+  graded_max_score: number
+  /** Максимум варианта. */
+  max_score: number | null
+  /** Сырой процент набранных баллов; отдельно от mastery. */
+  raw_score_percent: number | null
+  graded_count: number
+  pending_count: number
+  /** Правило выбора попытки отметило точку как выбранную. */
+  selected_by_rule: boolean
+}
+
+/** Показатель одного ученика внутри групповой серии варианта. */
+export interface DynamicsGroupSeriesStudent {
+  student_id: string
+  username: string
+  attempts_count: number
+  score: number
+  graded_max_score: number
+  graded_count: number
+  pending_count: number
+  raw_score_percent: number | null
+}
+
+/** Агрегат группы по одному варианту: считается по показателям учеников. */
+export interface DynamicsGroupSeriesRow {
+  test_template_id: number
+  variant_title: string | null
+  attempts_count: number
+  /** Ученики с оценёнными попытками — знаменатель avg_student_raw_score_percent. */
+  students_count: number
+  /** Все ученики с выбранными попытками варианта, включая только pending. */
+  participants_count: number
+  first_finished_at: string | null
+  last_finished_at: string | null
+  earned_points: number
+  max_points_total: number
+  /** Сырой процент по сумме баллов всех выбранных попыток. */
+  raw_score_percent: number | null
+  /** Средний сырой процент по ученикам (каждый ученик весит одинаково). */
+  avg_student_raw_score_percent: number | null
+  pending_count: number
+  students: DynamicsGroupSeriesStudent[]
+}
+
+/** Групповой агрегат: ключ области, подпись, метрика линии и серии по вариантам. */
+export interface DynamicsGroupSeries {
+  key: string
+  title: string | null
+  /** Метрика линии агрегата, выбранная backend. */
+  metric: 'avg_student_raw_score_percent'
+  attempts_count: number
+  /** Ученики с оценёнными попытками — знаменатель среднего по ученикам. */
+  students_count: number
+  /** Все ученики с выбранными попытками, включая только pending. */
+  participants_count: number
+  series: DynamicsGroupSeriesRow[]
+}
+
+/**
+ * Строка тепловой карты заданий.
+ *
+ * Ключ `key` = `subject:test_template_id:task_id:position`, поэтому одинаковые
+ * номера из разных вариантов и предметов не сливаются, а повтор задания в одном
+ * варианте различается позицией. `number` — номер для подписи.
+ */
+export interface DynamicsHeatmapTask {
+  key: string
+  subject: string
+  test_template_id: number
+  variant_title: string | null
+  task_id: string
+  position: number
+  number: number
+  max_points: number
+  earned_points: number
+  max_points_total: number
+  raw_score_percent: number | null
+  /** Оценка владения — отдельно от raw_score_percent. */
+  mastery_percent: number | null
+  pending_count: number
+  /** Наблюдений в graded-знаменателе (без pending). */
+  graded_count: number
+  no_answer_count: number
+  correct_count: number
+  partial_count: number
+  incorrect_count: number
+  students_count: number
+  attempts_count: number
+}
+
+export interface DynamicsTaskHeatmap {
+  key_format: string
+  graded_observations: number
+  pending_observations: number
+  tasks: DynamicsHeatmapTask[]
+}
+
+/**
+ * Точка групповой time-series за период (UTC).
+ *
+ * Периоды идут подряд без пропуска пустых: у пустого периода `started = 0`,
+ * `completed = 0`, `attempts = 0`, `students_count = 0`,
+ * `participants_count = 0`, а `avg_score` и `completion_rate` равны `null`.
+ *
+ * Формулы backend (`build_dynamics_report`):
+ * - `completion_rate` = `completed / started * 100` (округление 1 знак), где
+ *   `started`/`completed` считаются по попыткам, начатым в периоде, правило
+ *   `attempt_rule` не применяется;
+ * - `attempts` — завершённые попытки, выбранные правилом `attempt_rule`;
+ * - `students_count` — ученики с оценёнными (`graded_count > 0`) выбранными
+ *   попытками периода — знаменатель `avg_score`;
+ * - `participants_count` — все участники периода с выбранными попытками,
+ *   включая учеников только с `на_проверке` (в знаменатель `avg_score` не входят);
+ * - `avg_score` = среднее по ученикам от их сырого процента за период
+ *   (`sum(earned) / sum(graded max) * 100`), каждый ученик весит одинаково.
+ */
+export interface DynamicsGroupTimePoint {
+  /** Начало периода: день UTC или понедельник ISO-недели (YYYY-MM-DD). */
+  period_start: string
+  /** Начало следующего периода (исключительная граница, YYYY-MM-DD). */
+  period_end: string
+  /** Начатые попытки периода (знаменатель completion_rate). */
+  started: number
+  /** Завершённые попытки периода (числитель completion_rate). */
+  completed: number
+  /** `completed / started * 100` (0..100) или null без начатых попыток. */
+  completion_rate: number | null
+  /** Завершённые попытки, выбранные правилом `attempt_rule`. */
+  attempts: number
+  /** Выбранные попытки с оценёнными заданиями (основа avg_score). */
+  scored_attempts: number
+  /** Ученики с оценёнными выбранными попытками периода — знаменатель avg_score. */
+  students_count: number
+  /** Все участники периода с выбранными попытками, включая только pending. */
+  participants_count: number
+  /** Средний по ученикам сырой процент (0..100) или null без оценённых. */
+  avg_score: number | null
+}
+
+/** Ответ GET /api/v1/analytics/dynamics. */
+export interface DynamicsResponse {
+  context: DynamicsContext
+  /** Гранулярность групповой time-series, применённая backend. */
+  period_granularity?: DynamicsPeriodGranularity
+  denominator: DynamicsDenominator
+  attempts: DynamicsAttemptPoint[]
+  group_series: DynamicsGroupSeries
+  /** Групповая time-series по периодам (пустые периоды включены). */
+  group_time_series: DynamicsGroupTimePoint[]
+  task_heatmap: DynamicsTaskHeatmap
+}
