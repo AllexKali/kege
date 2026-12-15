@@ -251,7 +251,6 @@ async def build_journal(
             or_(
                 CalendarEvent.student_id == student_id,
                 student_group,
-                CalendarEvent.created_by == teacher_id if teacher_id else False,
             ),
         )
         .order_by(CalendarHomework.id)
