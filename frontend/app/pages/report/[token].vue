@@ -2,6 +2,7 @@
 import type { StudentPublicReport } from '~/types/api'
 import { homeworkOnTimeCount, presentJournalResult } from '~/utils/attemptStats'
 import { formatDateTime } from '~/utils/datetime'
+import { gradeColor } from '~/utils/gradeColor'
 import { httpStatus } from '~/utils/httpRetry'
 
 definePageMeta({ layout: false, title: 'Отчёт об успеваемости', public: true })
@@ -270,6 +271,24 @@ onMounted(async () => {
             <p class="mt-1 text-sm">
               Оценок: {{ report.lesson_work.records.filter(item => item.grade != null).length }}
             </p>
+            <div
+              v-if="report.lesson_work.records.some(item => item.grade != null)"
+              class="mt-3 space-y-1 text-sm"
+            >
+              <div
+                v-for="item in report.lesson_work.records.filter(item => item.grade != null)"
+                :key="`grade-${item.calendar_event_id}-${item.occurrence_start}`"
+                class="flex items-center justify-between gap-3"
+              >
+                <span class="text-muted">{{ formatDateTime(item.occurrence_start) }}</span>
+                <span
+                  class="inline-flex min-w-8 items-center justify-center rounded-md px-2 py-0.5 font-medium text-slate-900"
+                  :style="{ backgroundColor: gradeColor(item.grade, report.lesson_work.scale.min, report.lesson_work.scale.max) ?? 'transparent' }"
+                >
+                  {{ item.grade }}
+                </span>
+              </div>
+            </div>
           </UCard>
           <UCard v-if="report.visibility.parent_message && report.parent_message">
             <template #header>
