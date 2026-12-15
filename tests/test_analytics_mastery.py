@@ -110,9 +110,28 @@ async def test_all_saved_answers_and_shrinkage(
     template_id = seeded_variant["test_template_id"]
     task2 = await _task(2)
     task3 = await _task(3)
-    # 50 решений №2: 25 верных, 25 неверных; одно из них — черновик.
+    # 50 решений №2: 25 верных, 24 неверных и один trainer-черновик.
     await _answers(student_id, template_id, task2, ["correct"] * 25 + ["incorrect"] * 24)
-    await _answers(student_id, template_id, task2, ["incorrect"], finished=False)
+    teacher_id = uuid.UUID(await get_user_id("teacher"))
+    async with AsyncSessionLocal() as session:
+        trainer_assignment = Assignment(
+            test_template_id=template_id,
+            group_id=group_id,
+            assigned_by=teacher_id,
+            mode="trainer",
+        )
+        session.add(trainer_assignment)
+        await session.flush()
+        await session.commit()
+        trainer_assignment_id = trainer_assignment.id
+    await _answers(
+        student_id,
+        template_id,
+        task2,
+        ["incorrect"],
+        assignment_id=trainer_assignment_id,
+        finished=False,
+    )
     # 3 решения №3, все верные.
     await _answers(student_id, template_id, task3, ["correct"] * 3)
     # Другой ученик задаёт базовый уровень предмета (номера не «ideal»).
@@ -218,7 +237,8 @@ async def test_modes_and_drafts_filters(client, make_user, auth_headers, teacher
 
     base = f"{URL}&scope=student&student_id={student_id}"
     exam_only = await client.get(f"{base}&modes=exam", headers=teacher_headers)
-    assert _number(exam_only.json(), 4)["samples"] == 1
+    # Незавершённая exam/simulation — live-only и в mastery не входит.
+    assert exam_only.json()["numbers"] == []
     trainer = await client.get(f"{base}&modes=trainer", headers=teacher_headers)
     assert _number(trainer.json(), 4)["samples"] == 1
     finished_only = await client.get(f"{base}&include_drafts=false", headers=teacher_headers)
@@ -847,3 +867,52 @@ async def test_overview_attempt_rule_all_baseline_excludes_drafts(
     after = await overview_mastery()
     assert before is not None
     assert after == before
+
+
+async def test_task_mastery_include_drafts_false_ignores_trainer_drafts_in_rule(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """include_drafts=false + last/best/first не теряет завершённую из-за черновика."""
+    student_id = await _student(make_user, auth_headers, "mastery_rule_no_drafts")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, student_id)
+    template_id = seeded_variant["test_template_id"]
+    teacher_id = uuid.UUID(await get_user_id("teacher"))
+    async with AsyncSessionLocal() as session:
+        trainer_assignment = Assignment(
+            test_template_id=template_id,
+            group_id=group_id,
+            assigned_by=teacher_id,
+            mode="trainer",
+        )
+        session.add(trainer_assignment)
+        await session.flush()
+        await session.commit()
+        assignment_id = trainer_assignment.id
+
+    task = await _task(27, max_score=2)
+    # Завершённая попытка (0 баллов) и два trainer-черновика: ранний (2 балла)
+    # и поздний (1 балл). Без фильтрации черновиков last/best/first выберут их.
+    await _answers(
+        student_id, template_id, task, ["incorrect"],
+        assignment_id=assignment_id, scores=[0.0], points=0.0, days_ago=2,
+    )
+    await _answers(
+        student_id, template_id, task, ["correct"],
+        assignment_id=assignment_id, scores=[2.0], points=2.0, days_ago=5,
+        finished=False,
+    )
+    await _answers(
+        student_id, template_id, task, ["correct"],
+        assignment_id=assignment_id, scores=[1.0], points=1.0, days_ago=0,
+        finished=False,
+    )
+
+    base = f"{URL}&scope=student&student_id={student_id}&include_drafts=false"
+    for rule in ("last_finished", "best_finished", "first_finished"):
+        resp = await client.get(f"{base}&attempt_rule={rule}", headers=teacher_headers)
+        assert resp.status_code == 200, resp.text
+        item = _number(resp.json(), 27)
+        assert item["samples"] == 1
+        assert item["raw_success_percent"] == 0.0
+        assert item["score_ratio_percent"] == 0.0

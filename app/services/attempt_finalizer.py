@@ -11,7 +11,7 @@
 """
 from collections import defaultdict
 from datetime import datetime, timedelta
-from typing import Any, Iterable, Optional
+from typing import Iterable, Optional
 import uuid
 
 from sqlalchemy import and_, func, or_
@@ -25,6 +25,7 @@ from app.core.grading import (
     STATUS_AWAITING_REVIEW,
     grade_task_answer,
 )
+from app.services.answer_content import answer_fields_have_content
 from app.models.models import (
     AnswerAttachment,
     Assignment,
@@ -42,19 +43,6 @@ from app.services.submission_config import (
 )
 
 
-def _value_has_content(value: Any) -> bool:
-    """Есть ли в значении структурированного ответа хоть что-то содержательное."""
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, dict):
-        return any(_value_has_content(item) for item in value.values())
-    if isinstance(value, (list, tuple, set)):
-        return any(_value_has_content(item) for item in value)
-    return True
-
-
 def answer_has_content(
     user_answer: Optional[str],
     payload: Optional[dict],
@@ -67,12 +55,8 @@ def answer_has_content(
     Проверка нужна при сдаче и авто-завершении: без учёта новых каналов
     строка ответа удалялась бы как «пустая», а файлы оставались без владельца.
     """
-    return (
-        bool((user_answer or "").strip())
-        or _value_has_content(payload)
-        or bool((comment or "").strip())
-        or bool((code or "").strip())
-        or attachments > 0
+    return answer_fields_have_content(
+        user_answer, payload, comment, code, attachments
     )
 
 
@@ -166,6 +150,10 @@ async def finalize_expired_attempts(
         .join(Assignment, Assignment.id == TestAttempt.assignment_id)
         .where(
             TestAttempt.finished_at.is_(None),
+            # Тренажёрные черновики не финализируются по дедлайну: завершение
+            # trainer — административная формальность, статистика учитывает их
+            # отдельным mode-aware правилом без изменения finished_at.
+            func.coalesce(Assignment.mode, "exam") != "trainer",
             or_(
                 and_(
                     Assignment.deadline.is_not(None),

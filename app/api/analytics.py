@@ -18,7 +18,17 @@ from app.api.access import (
 from app.api.deps import get_current_user, require_role
 from app.api.score_scales import convert_primary_score
 from app.core.grading import task_max_points_for
+from app.services.answer_content import (
+    answer_has_content,
+    fetch_answer_attachment_flags,
+)
 from app.services.attempt_finalizer import finalize_expired_attempts
+from app.services.attempt_scoring import (
+    effective_attempt_score,
+    graded_score_from_answers,
+    load_graded_scores_by_attempt,
+    load_selection_scores_by_attempt,
+)
 from app.services.analytics import (
     MAX_AGG_ROWS,
     MAX_ATTEMPT_ROWS,
@@ -28,7 +38,14 @@ from app.services.analytics import (
     answer_content_sql_condition,
     build_dynamics_report,
     build_variant_overview,
+    load_assignment_modes,
     validate_date_range,
+)
+from app.services.stat_eligibility import (
+    attempt_is_live_only,
+    attempt_is_stat_eligible,
+    normalize_mode,
+    stat_eligible_sql,
 )
 from app.models.models import (
     Assignment,
@@ -288,6 +305,7 @@ def _submission(
     answer_map: Dict[uuid.UUID, StudentAnswer],
     orders_by_task: Dict[uuid.UUID, list[int]],
     test_score: Optional[int] = None,
+    attached_answer_ids: Optional[set[uuid.UUID]] = None,
 ) -> dict:
     """Строка матрицы: ученик и его последняя попытка (или её отсутствие)."""
     execution_time_minutes = None
@@ -297,6 +315,13 @@ def _submission(
 
     statuses = _statuses_for(answer_map, orders_by_task)
     points = _points_for(answer_map, orders_by_task)
+    score = effective_attempt_score(
+        attempt,
+        mode,
+        graded_score_from_answers(
+            list(answer_map.values()), attached_answer_ids
+        ) if attempt is not None and attempt.finished_at is None else None,
+    )
     # Сохранённые черновики проверяются сразу; незаполненные задания остаются без статуса.
     return {
         "attempt_id": attempt.id if attempt is not None else None,
@@ -306,11 +331,24 @@ def _submission(
         "student_id": student_id,
         "username": username,
         "mode": mode,
-        "score": attempt.score if attempt is not None else None,
+        "score": score,
         "test_score": test_score,
         "started_at": attempt.started_at if attempt is not None else None,
         "finished_at": attempt.finished_at if attempt is not None else None,
         "is_finished": bool(attempt is not None and attempt.finished_at is not None),
+        "is_draft": bool(attempt is not None and attempt.finished_at is None),
+        "stat_eligible": bool(
+            attempt is not None
+            and attempt_is_stat_eligible(attempt.finished_at, mode)
+        ),
+        "is_live_only": bool(
+            attempt is not None
+            and attempt_is_live_only(attempt.finished_at, mode)
+        ),
+        "status": (
+            "not_started" if attempt is None
+            else ("finished" if attempt.finished_at is not None else "in_progress")
+        ),
         "has_attempt": attempt is not None,
         "attempts_count": attempts_count,
         "execution_time_minutes": execution_time_minutes,
@@ -603,22 +641,43 @@ async def get_students_analytics(
     stats: Dict[uuid.UUID, dict] = {}
     if student_ids:
         attempts_stmt = (
-            select(TestAttempt, TestTemplate)
+            select(TestAttempt, TestTemplate, Assignment)
             .join(TestTemplate, TestTemplate.id == TestAttempt.test_template_id)
+            .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
             .where(TestAttempt.student_id.in_(student_ids))
             .order_by(TestAttempt.started_at.asc())
         )
         if subject is not None:
             attempts_stmt = attempts_stmt.where(TestTemplate.subject == subject)
         attempt_rows = (await session.execute(attempts_stmt)).all()
+        unfinished_eligible_ids = [
+            attempt.id
+            for attempt, _template, assignment in attempt_rows
+            if attempt.finished_at is None
+            and attempt_is_stat_eligible(
+                None,
+                normalize_mode(assignment.mode if assignment is not None else None),
+            )
+        ]
+        derived_scores = await load_graded_scores_by_attempt(
+            session, unfinished_eligible_ids
+        )
 
         test_cache: Dict[tuple, Optional[int]] = {}
-        for attempt, template in attempt_rows:
+        for attempt, template, assignment in attempt_rows:
+            mode = normalize_mode(assignment.mode if assignment is not None else None)
+            eligible = attempt_is_stat_eligible(attempt.finished_at, mode)
+            score = effective_attempt_score(
+                attempt, mode, derived_scores.get(attempt.id)
+            )
             entry = stats.setdefault(
                 attempt.student_id,
                 {
                     "attempts": 0,
                     "finished": 0,
+                    "trainer_drafts": 0,
+                    "live": 0,
+                    "stat_eligible": 0,
                     "score_sum": 0.0,
                     "scored_count": 0,
                     "test_sum": 0,
@@ -642,22 +701,32 @@ async def get_students_analytics(
             ):
                 entry["last_activity"] = activity
 
-            if attempt.finished_at is None:
+            if attempt.finished_at is not None:
+                entry["finished"] += 1
+            elif eligible:
+                entry["trainer_drafts"] += 1
+            else:
+                entry["live"] += 1
+            if eligible:
+                entry["stat_eligible"] += 1
+            # Итоговые средние/длительность: stat-eligible попытки (trainer
+            # черновики входят, live-only exam/simulation — нет). Длительность
+            # по-прежнему только у физически завершённых попыток.
+            if not eligible:
                 continue
-            entry["finished"] += 1
 
-            if attempt.started_at is not None:
+            if attempt.finished_at is not None and attempt.started_at is not None:
                 delta = attempt.finished_at - attempt.started_at
                 entry["time_sum"] += delta.total_seconds() / 60
                 entry["time_count"] += 1
 
-            if attempt.score is not None:
-                entry["score_sum"] += attempt.score
+            if score is not None:
+                entry["score_sum"] += score
                 entry["scored_count"] += 1
-                entry["last_score"] = attempt.score
+                entry["last_score"] = score
 
             test_score = await _test_score_cached(
-                session, test_cache, template.subject, template.year, attempt.score
+                session, test_cache, template.subject, template.year, score
             )
             if test_score is not None:
                 entry["test_sum"] += test_score
@@ -676,6 +745,9 @@ async def get_students_analytics(
                     "groups": groups_by_student.get(user.id, []),
                     "attempts_count": 0,
                     "finished_attempts": 0,
+                    "stat_eligible_attempts_count": 0,
+                    "draft_attempts_count": 0,
+                    "live_attempts_count": 0,
                     "variants_count": 0,
                     "average_score": None,
                     "average_test_score": None,
@@ -696,6 +768,9 @@ async def get_students_analytics(
                 "groups": groups_by_student.get(user.id, []),
                 "attempts_count": entry["attempts"],
                 "finished_attempts": entry["finished"],
+                "stat_eligible_attempts_count": entry["stat_eligible"],
+                "draft_attempts_count": entry["trainer_drafts"],
+                "live_attempts_count": entry["live"],
                 "variants_count": len(entry["variant_ids"]),
                 "average_score": (
                     round(entry["score_sum"] / entry["scored_count"], 2)
@@ -756,17 +831,28 @@ async def get_student_tasks_analytics(
         select(StudentAnswer, Task)
         .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
         .join(Task, Task.id == StudentAnswer.task_id)
+        .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
         .where(
             TestAttempt.student_id == student_id,
-            TestAttempt.finished_at.isnot(None),
+            stat_eligible_sql(
+                TestAttempt, func.coalesce(Assignment.mode, "exam")
+            ),
+            answer_content_sql_condition(),
         )
     )
     if subject is not None:
         stmt = stmt.where(Task.subject == subject)
     rows = (await session.execute(stmt)).all()
+    attachment_flags = await fetch_answer_attachment_flags(
+        session, [answer.id for answer, _ in rows]
+    )
 
     stats: Dict[tuple, dict] = {}
     for answer, task in rows:
+        if not answer_has_content(
+            answer, has_attachments=answer.id in attachment_flags
+        ):
+            continue
         entry = stats.setdefault(
             (task.subject, task.number),
             {
@@ -779,13 +865,15 @@ async def get_student_tasks_analytics(
                 "points_max": 0.0,
             },
         )
+        # Pending — отдельный статус, не ошибка и не graded-знаменатель.
+        if answer.status == "на_проверке":
+            entry["pending"] += 1
+            continue
         entry["total"] += 1
         if answer.status == "correct":
             entry["correct"] += 1
         elif answer.status == "partial":
             entry["partial"] += 1
-        elif answer.status == "на_проверке":
-            entry["pending"] += 1
         else:
             entry["incorrect"] += 1
         entry["points_earned"] += float(answer.points or 0)
@@ -987,15 +1075,31 @@ async def get_assignment_analytics(
     answers_by_attempt = await _answers_by_attempt(
         session, [attempt.id for attempt in last.values()]
     )
+    answer_attachment_flags = await fetch_answer_attachment_flags(
+        session,
+        [
+            answer.id
+            for answer_map in answers_by_attempt.values()
+            for answer in answer_map.values()
+        ],
+    )
 
     results = []
     test_cache: Dict[tuple, Optional[int]] = {}
     for student_id in student_ids:
         attempt = last.get((assignment_id, student_id))
+        answer_map = answers_by_attempt.get(attempt.id, {}) if attempt else {}
+        effective_score = effective_attempt_score(
+            attempt,
+            assignment.mode,
+            graded_score_from_answers(
+                list(answer_map.values()), answer_attachment_flags
+            ) if attempt is not None and attempt.finished_at is None else None,
+        )
         test_score = None
         if attempt is not None and template is not None:
             test_score = await _test_score_cached(
-                session, test_cache, template.subject, template.year, attempt.score
+                session, test_cache, template.subject, template.year, effective_score
             )
         results.append(
             _submission(
@@ -1007,9 +1111,10 @@ async def get_assignment_analytics(
                 username=usernames.get(student_id, "—"),
                 mode=assignment.mode,
                 attempts_count=counts.get((assignment_id, student_id), 0),
-                answer_map=answers_by_attempt.get(attempt.id, {}) if attempt else {},
+                answer_map=answer_map,
                 orders_by_task=orders_by_task,
                 test_score=test_score,
+                attached_answer_ids=answer_attachment_flags,
             )
         )
     results.sort(key=lambda item: item["username"].lower())
@@ -1028,6 +1133,23 @@ async def get_assignment_analytics(
         "submissions_count": sum(1 for item in results if item["has_attempt"]),
         "submissions": results,
     }
+
+
+async def _authorize_variant_template(
+    test_template_id: int,
+    session: AsyncSession,
+    current_user: User,
+) -> TestTemplate:
+    template = (
+        await session.execute(select(TestTemplate).where(TestTemplate.id == test_template_id))
+    ).scalar_one_or_none()
+    if template is None:
+        raise HTTPException(status_code=404, detail="Вариант не найден")
+    if not await has_subject(session, current_user, template.subject):
+        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
+    if not await can_access_variant(session, current_user, template):
+        raise HTTPException(status_code=403, detail="Нет доступа к варианту")
+    return template
 
 
 @router.get("/variants/{test_template_id}")
@@ -1049,22 +1171,11 @@ async def get_variant_analytics(
         None,
         description="Конец периода (день включительно, naive UTC) по дате попытки",
     ),
-    page: int = Query(1, ge=1),
-    page_size: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Аналитика по варианту (legacy-контракт, по умолчанию все режимы)."""
-    template = (
-        await session.execute(select(TestTemplate).where(TestTemplate.id == test_template_id))
-    ).scalar_one_or_none()
-    if template is None:
-        raise HTTPException(status_code=404, detail="Вариант не найден")
-    if not await has_subject(session, current_user, template.subject):
-        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
-    if not await can_access_variant(session, current_user, template):
-        raise HTTPException(status_code=403, detail="Нет доступа к варианту")
-
+    """Аналитика по варианту (legacy-контракт: полный список без пагинации)."""
+    template = await _authorize_variant_template(test_template_id, session, current_user)
     validate_date_range(date_from, date_to)
     return await build_variant_overview(
         session, current_user, template,
@@ -1078,8 +1189,7 @@ async def get_variant_analytics(
         mode=mode,
         date_from=date_from,
         date_to=date_to,
-        page=page,
-        page_size=page_size,
+        paginate=False,
     )
 
 
@@ -1107,23 +1217,24 @@ async def get_variant_analytics_overview(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Основной контракт аналитики варианта (ТЗ №3, этап 1)."""
-    return await get_variant_analytics(
-        test_template_id=test_template_id,
+    """Основной контракт аналитики варианта (ТЗ №3, этап 1, с пагинацией)."""
+    template = await _authorize_variant_template(test_template_id, session, current_user)
+    validate_date_range(date_from, date_to)
+    return await build_variant_overview(
+        session, current_user, template,
         assignment_id=assignment_id,
         group_id=group_id,
         without_group=without_group,
-        student_ids=student_ids,
+        student_ids_raw=student_ids,
         attempt_rule=attempt_rule,
         best_by_task=best_by_task,
-        status=status,
+        status_filter=status,
         mode=mode,
         date_from=date_from,
         date_to=date_to,
         page=page,
         page_size=page_size,
-        session=session,
-        current_user=current_user,
+        paginate=True,
     )
 
 
@@ -1217,10 +1328,28 @@ async def get_student_analytics(
     # актуальные завершённые работы и средний балл.
     await finalize_expired_attempts(session, student_ids=[student_id])
 
-    # Получаем все попытки ученика
-    attempts_stmt = select(TestAttempt).where(TestAttempt.student_id == student_id).order_by(TestAttempt.started_at.desc())
+    # Получаем все попытки ученика вместе с режимом назначения.
+    attempts_stmt = (
+        select(TestAttempt, Assignment)
+        .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
+        .where(TestAttempt.student_id == student_id)
+        .order_by(TestAttempt.started_at.desc())
+    )
     res = await session.execute(attempts_stmt)
-    attempts = res.scalars().all()
+    attempt_rows = res.all()
+    attempts = [att for att, _ in attempt_rows]
+    derived_scores = await load_graded_scores_by_attempt(
+        session,
+        [
+            att.id
+            for att, assignment in attempt_rows
+            if att.finished_at is None
+            and attempt_is_stat_eligible(
+                None,
+                normalize_mode(assignment.mode if assignment is not None else None),
+            )
+        ],
+    )
 
     # Предмет и год варианта нужны для шкалы перевода баллов (ТЗ, раздел 12).
     template_ids = {att.test_template_id for att in attempts}
@@ -1238,22 +1367,34 @@ async def get_student_analytics(
     total_score = 0.0
     scored_count = 0
     finished_count = 0
+    trainer_drafts_count = 0
+    live_count = 0
+    stat_eligible_count = 0
     test_scores: list[int] = []
     test_cache: Dict[tuple, Optional[int]] = {}
 
-    for att in attempts:
-        if att.score is not None:
-            total_score += att.score
-            scored_count += 1
+    for att, assignment in attempt_rows:
+        mode = normalize_mode(assignment.mode if assignment is not None else None)
+        eligible = attempt_is_stat_eligible(att.finished_at, mode)
+        score = effective_attempt_score(att, mode, derived_scores.get(att.id))
         if att.finished_at is not None:
             finished_count += 1
+        elif eligible:
+            trainer_drafts_count += 1
+        else:
+            live_count += 1
+        if eligible:
+            stat_eligible_count += 1
+            if score is not None:
+                total_score += score
+                scored_count += 1
 
         template = templates.get(att.test_template_id)
         attempt_subject = template.subject if template is not None else None
         test_score = None
-        if template is not None:
+        if template is not None and eligible:
             test_score = await _test_score_cached(
-                session, test_cache, attempt_subject, template.year, att.score
+                session, test_cache, attempt_subject, template.year, score
             )
         if test_score is not None:
             test_scores.append(test_score)
@@ -1268,12 +1409,18 @@ async def get_student_analytics(
             "test_template_id": att.test_template_id,
             "variant_title": template.title if template is not None else None,
             "subject": attempt_subject,
-            "score": att.score,
+            "mode": mode,
+            "score": score,
             "test_score": test_score,
             "max_score": max_scores.get(att.test_template_id),
             "execution_time_minutes": execution_time_minutes,
             "started_at": att.started_at,
-            "finished_at": att.finished_at
+            "finished_at": att.finished_at,
+            "is_finished": att.finished_at is not None,
+            "is_draft": att.finished_at is None,
+            "stat_eligible": eligible,
+            "is_live_only": attempt_is_live_only(att.finished_at, mode),
+            "status": "finished" if att.finished_at is not None else "in_progress",
         })
 
     avg_score = round(total_score / scored_count, 2) if scored_count > 0 else 0.0
@@ -1285,6 +1432,9 @@ async def get_student_analytics(
         "groups": groups,
         "total_attempts": len(attempts),
         "finished_attempts": finished_count,
+        "stat_eligible_attempts_count": stat_eligible_count,
+        "draft_attempts_count": trainer_drafts_count,
+        "live_attempts_count": live_count,
         "average_score": avg_score,
         "average_test_score": avg_test_score,
         "attempts": attempts_data
@@ -1364,19 +1514,32 @@ async def get_group_tasks_statistics(
                     "Уточните период"
                 ),
             )
+        assignment_modes = await load_assignment_modes(session, group_attempts)
+        selection_scores = await load_selection_scores_by_attempt(
+            session, group_attempts, assignment_modes=assignment_modes
+        )
         if attempt_rule == "all":
-            # «Все попытки» в legacy-сводке — только завершённые: черновики
-            # не должны попадать в статистику номеров.
+            # «Все попытки» — все stat-eligible: завершённые control и
+            # trainer-черновики; live-only exam/simulation исключены.
             allowed_attempt_ids = {
                 attempt.id
                 for attempt in group_attempts
-                if attempt.finished_at is not None
+                if attempt_is_stat_eligible(
+                    attempt.finished_at,
+                    assignment_modes.get(
+                        attempt.assignment_id,
+                        getattr(attempt, "mode", None),
+                    ),
+                )
             }
         else:
             # Группировка включает test_template_id: при assignment_id=NULL
             # попытки разных вариантов не должны схлопываться в одну группу.
             allowed_attempt_ids = allowed_attempt_ids_by_rule(
-                group_attempts, attempt_rule
+                group_attempts,
+                attempt_rule,
+                assignment_modes=assignment_modes,
+                scores=selection_scores,
             )
 
     stmt = (
@@ -1393,10 +1556,14 @@ async def get_group_tasks_statistics(
         )
         .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
         .join(Task, Task.id == StudentAnswer.task_id)
+        .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
         .join(group_students, group_students.c.student_id == TestAttempt.student_id)
         .where(
             group_students.c.group_id == group_id,
             answer_content_sql_condition(),
+            stat_eligible_sql(
+                TestAttempt, func.coalesce(Assignment.mode, "exam")
+            ),
         )
     )
     if subject is not None:

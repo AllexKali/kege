@@ -226,6 +226,14 @@ export interface GroupJournalHomeworkStatus {
   solved_tasks: number
   submitted: boolean
   on_time: boolean
+  score?: number | null
+  mode?: AssignmentMode
+  finished?: boolean
+  is_finished?: boolean
+  status?: 'finished' | 'in_progress' | 'not_started'
+  is_draft?: boolean
+  is_live_only?: boolean
+  stat_eligible?: boolean
 }
 
 export interface GroupJournal {
@@ -1199,6 +1207,11 @@ export interface AnalyticsSubmission {
   attempt_id: string | null
   /** Последняя попытка ученика (для live-статуса); может отличаться от attempt_id. */
   live_attempt_id?: string | null
+  latest_attempt_mode?: AssignmentMode | null
+  latest_is_finished?: boolean
+  latest_is_draft?: boolean
+  latest_is_live_only?: boolean
+  latest_stat_eligible?: boolean
   assignment_id: number
   assignment_group_id?: number | null
   group_id: number | null
@@ -1214,9 +1227,22 @@ export interface AnalyticsSubmission {
   started_at: string | null
   finished_at: string | null
   is_finished: boolean
+  is_draft?: boolean
+  stat_eligible?: boolean
+  is_live_only?: boolean
   has_attempt: boolean
   attempts_count: number
+  period_attempts_count?: number
+  selected_attempts_count?: number
   all_time_attempts_count?: number
+  finished_attempts_count?: number
+  draft_attempts_count?: number
+  live_attempts_count?: number
+  stat_eligible_attempts_count?: number
+  finished_count?: number
+  draft_count?: number
+  live_count?: number
+  stat_eligible_count?: number
   execution_time_minutes: number | null
   statuses: Record<string, AnswerStatus>
   /** Баллы по позициям варианта: заказ (order) → балл; null — нет оценки. */
@@ -1226,6 +1252,8 @@ export interface AnalyticsSubmission {
   status?: AnalyticsRowStatus
   result_status?: AnalyticsRowStatus
   live_status?: AnalyticsRowStatus
+  /** Физический статус попытки (`finished_at`), отдельно от result/live. */
+  physical_status?: AnalyticsRowStatus
   pending_count?: number
   raw_score_percent?: number | null
   cells?: Record<string, VariantOverviewCell>
@@ -1320,6 +1348,18 @@ export interface VariantOverviewDenominator {
   selected_attempts_count: number
   /** Все попытки среза за всё время (не только выбранные правилом/периодом). */
   attempts_all_time_count?: number
+  /** Физически завершённые попытки (finished_at есть). */
+  finished_attempts_count?: number
+  /** Черновики тренажёра (незавершённые, но stat-eligible). */
+  draft_attempts_count?: number
+  /** Live-only незавершённые exam/simulation (не входят в статистику). */
+  live_attempts_count?: number
+  /** Попытки в статистических метриках: завершённые + черновики тренажёра. */
+  stat_eligible_attempts_count?: number
+  finished_count?: number
+  draft_count?: number
+  live_count?: number
+  stat_eligible_count?: number
   rows_count: number
   /** Строки, попавшие в расчёт tasks/mastery/distribution после status-фильтра. */
   metrics_rows_count?: number
@@ -1335,7 +1375,14 @@ export interface VariantOverviewFunnel {
   started: VariantOverviewFunnelStep
   /** Live-статус: последняя попытка ученика ещё не завершена. */
   in_progress: VariantOverviewFunnelStep
+  /** Физически завершённые строки. */
   finished: VariantOverviewFunnelStep
+  /** Черновики тренажёра (учтены в статистике). */
+  trainer_drafts: VariantOverviewFunnelStep
+  /** Live-only незавершённые exam/simulation (не в зачёте). */
+  live: VariantOverviewFunnelStep
+  /** Строки/попытки, входящие в статистические метрики. */
+  stat_eligible: VariantOverviewFunnelStep
   pending_review: VariantOverviewFunnelStep
   reviewed: VariantOverviewFunnelStep
 }
@@ -1377,14 +1424,30 @@ export interface VariantOverviewMatrixStudent {
   assignment_group_id?: number | null
   assignment_id: number
   attempt_id: string | null
+  /** Метаданные физически последней попытки: отличает trainer-черновик от live-only. */
+  latest_attempt_mode?: AssignmentMode | null
+  latest_is_finished?: boolean
+  latest_is_draft?: boolean
+  latest_is_live_only?: boolean
+  latest_stat_eligible?: boolean
   /** Live-статус последней попытки (совпадает с `status`). */
   status: AnalyticsRowStatus
-  /** Статус выбранной для оценки попытки. */
+  /** Статус выбранной для оценки попытки (может быть pending_review у trainer-черновика). */
   result_status?: AnalyticsRowStatus
   live_status?: AnalyticsRowStatus
+  /** Физический статус попытки (`finished_at`), отдельно от result/live. */
+  physical_status?: AnalyticsRowStatus
+  is_finished?: boolean
+  stat_eligible?: boolean
+  is_draft?: boolean
+  is_live_only?: boolean
   attempts_count?: number
   period_attempts_count?: number
   selected_attempts_count?: number
+  finished_attempts_count?: number
+  draft_attempts_count?: number
+  live_attempts_count?: number
+  stat_eligible_attempts_count?: number
 }
 
 export interface VariantOverviewMatrixTask {
@@ -1423,12 +1486,35 @@ export interface VariantOverviewStudent {
   attempt_id: string | null
   /** Последняя попытка ученика; может отличаться от выбранной attempt_id. */
   live_attempt_id?: string | null
+  /** Метаданные физически последней попытки: отличает trainer-черновик от live-only. */
+  latest_attempt_mode?: AssignmentMode | null
+  latest_is_finished?: boolean
+  latest_is_draft?: boolean
+  latest_is_live_only?: boolean
+  latest_stat_eligible?: boolean
   attempts_count: number
   /** Все попытки ученика по назначению в выбранном периоде (включая незавершённые). */
   period_attempts_count: number
   /** Сколько попыток реально взято в расчёт строки. */
   selected_attempts_count: number
   all_time_attempts_count?: number
+  /** Физически завершённые попытки строки. */
+  finished_attempts_count: number
+  /** Черновики тренажёра (учтены в статистике). */
+  draft_attempts_count: number
+  /** Live-only незавершённые exam/simulation (не в статистике). */
+  live_attempts_count: number
+  /** Попытки в статистике: завершённые + черновики тренажёра. */
+  stat_eligible_attempts_count: number
+  finished_count: number
+  draft_count: number
+  live_count: number
+  stat_eligible_count: number
+  /** Выбранная попытка входит в статистические метрики. */
+  stat_eligible: boolean
+  is_draft: boolean
+  is_live_only: boolean
+  is_finished: boolean
   score: number | null
   max_score: number
   /** Максимум оценённых заданий для raw-процента (pending исключён). */
@@ -1441,6 +1527,8 @@ export interface VariantOverviewStudent {
   /** Статус выбранной для оценки попытки (может отличаться от live при новой in_progress). */
   result_status?: AnalyticsRowStatus
   live_status?: AnalyticsRowStatus
+  /** Физический статус попытки (`finished_at`), отдельно от result/live. */
+  physical_status?: AnalyticsRowStatus
   /** Число ячеек/ответов строки на ручной проверке. */
   pending_count?: number
   started_at: string | null
@@ -1548,14 +1636,20 @@ export interface StudentAnalyticsAttempt {
   test_template_id: number
   variant_title: string | null
   subject: string | null
+  mode: AssignmentMode
   score: number | null
   test_score: number | null
   /** Максимум первичных баллов варианта. */
   max_score: number | null
-  /** Время решения в минутах (для завершённых попыток). */
+  /** Время решения в минутах (только для физически завершённых попыток). */
   execution_time_minutes: number | null
   started_at: string
   finished_at: string | null
+  is_finished: boolean
+  is_draft: boolean
+  stat_eligible: boolean
+  is_live_only: boolean
+  status: 'finished' | 'in_progress'
 }
 
 /** Группа ученика в сводке (только свои группы учителя). */
@@ -1571,6 +1665,9 @@ export interface StudentAnalytics {
   groups: AnalyticsStudentGroup[]
   total_attempts: number
   finished_attempts: number
+  stat_eligible_attempts_count: number
+  draft_attempts_count: number
+  live_attempts_count: number
   average_score: number
   average_test_score: number | null
   attempts: StudentAnalyticsAttempt[]
@@ -1584,6 +1681,9 @@ export interface AnalyticsStudentRow {
   groups: AnalyticsStudentGroup[]
   attempts_count: number
   finished_attempts: number
+  stat_eligible_attempts_count: number
+  draft_attempts_count: number
+  live_attempts_count: number
   variants_count: number
   average_score: number | null
   average_test_score: number | null
@@ -1610,6 +1710,12 @@ export interface StudentJournalResult {
   variant: { id: number, title: string | null }
   score: number | null
   finished: boolean
+  is_finished?: boolean
+  mode?: AssignmentMode
+  status?: 'finished' | 'in_progress' | 'not_started'
+  is_draft?: boolean
+  stat_eligible?: boolean
+  is_live_only?: boolean
 }
 export interface StudentJournalTaskNumber {
   number: number
@@ -1617,6 +1723,8 @@ export interface StudentJournalTaskNumber {
   correct: number
   total: number
   correct_share: number
+  /** Опционально: старые публичные снимки отчёта могли быть созданы до появления поля. */
+  pending_count?: number
 }
 export interface StudentJournalTaskActivity {
   date: string
@@ -1625,6 +1733,7 @@ export interface StudentJournalTaskActivity {
   solved: number
   correct: number
   total: number
+  pending_count?: number
 }
 export interface StudentJournalDuration {
   attempt_id: string
@@ -1639,6 +1748,13 @@ export interface StudentJournalHomework {
   total_tasks?: number
   solved_tasks?: number
   score: number | null
+  mode?: AssignmentMode
+  finished?: boolean
+  is_finished?: boolean
+  status?: 'finished' | 'in_progress' | 'not_started'
+  is_draft?: boolean
+  stat_eligible?: boolean
+  is_live_only?: boolean
 }
 export interface StudentJournalAttendance {
   calendar_event_id: number
@@ -1646,11 +1762,22 @@ export interface StudentJournalAttendance {
   attendance: 'present' | 'absent' | 'late' | 'excused'
   grade: number | null
 }
+export interface StudentJournalDynamicsPoint {
+  date: string
+  score: number | null
+  attempt_id?: string
+  mode?: AssignmentMode
+  finished?: boolean
+  is_finished?: boolean
+  status?: 'finished' | 'in_progress' | 'not_started'
+  stat_eligible?: boolean
+}
+
 export interface StudentJournal {
   results: StudentJournalResult[]
   task_numbers: StudentJournalTaskNumber[]
   task_activity?: StudentJournalTaskActivity[]
-  dynamics: { date: string, score: number | null }[]
+  dynamics: StudentJournalDynamicsPoint[]
   homework: StudentJournalHomework[]
   durations: StudentJournalDuration[]
   attendance: StudentJournalAttendance[]
@@ -1668,7 +1795,7 @@ export interface StudentReportListItem {
   period_to: string
   expires_at: string | null
   revoked_at: string | null
-  public_token?: string | null
+  created_at?: string | null
 }
 export interface StudentReportCreate {
   period_from?: string
@@ -1691,7 +1818,7 @@ export interface StudentPublicReport {
   scale?: { min: number, max: number }
   results?: StudentJournalResult[]
   task_numbers?: StudentJournalTaskNumber[]
-  dynamics?: { date: string, score: number | null }[]
+  dynamics?: StudentJournalDynamicsPoint[]
   homework?: StudentJournalHomework[]
   durations?: StudentJournalDuration[]
   attendance?: StudentJournalAttendance[]
@@ -1953,7 +2080,7 @@ export interface TaskMasteryParams {
 // --- Динамика (ТЗ №3, этап 2): GET /api/v1/analytics/dynamics ---
 //
 // Фактический контракт backend (`build_dynamics_report`). Каждая точка `attempts[]` —
-// реальная завершённая попытка; пересдачи одного варианта связываются ключом серии
+// реальная stat-eligible попытка (завершённая или черновик тренажёра); пересдачи одного варианта связываются ключом серии
 // `(student_id, subject, test_template_id)` независимо от `assignment_id`, поэтому
 // `assignment_id` сохраняется в каждой точке. `attempt_rule` только отмечает
 // выбранные точки (`selected_by_rule`), а агрегаты считаются суммами баллов.
@@ -2002,8 +2129,20 @@ export interface DynamicsContext {
 
 /** Знаменатели динамики: кого и сколько посчитали, что осталось на проверке. */
 export interface DynamicsDenominator {
-  /** Реальные завершённые попытки среза — по одной на точку линии. */
+  /** Stat-eligible точки среза (завершённые + черновики тренажёра), по одной на точку линии. */
   attempts_count: number
+  /** Физически завершённые попытки периода. */
+  finished_attempts_count?: number
+  /** Черновики тренажёра периода (учтены в статистике). */
+  trainer_draft_attempts_count?: number
+  /** Live-only незавершённые exam/simulation периода (не в зачёте). */
+  live_attempts_count?: number
+  /** Попытки периода в статистике: завершённые + черновики тренажёра. */
+  stat_eligible_attempts_count?: number
+  finished_count?: number
+  draft_count?: number
+  live_count?: number
+  stat_eligible_count?: number
   /** Попытки, выбранные правилом `attempt_rule` для метрик. */
   selected_attempts_count: number
   /** Число серий пересдач (ученик + предмет + вариант). */
@@ -2018,7 +2157,7 @@ export interface DynamicsDenominator {
   periods_count?: number
 }
 
-/** Точка линии: одна реальная завершённая попытка. */
+/** Точка линии: одна реальная stat-eligible попытка (завершённая или черновик тренажёра). */
 export interface DynamicsAttemptPoint {
   attempt_id: string
   /** Ключ серии `(student_id, subject, test_template_id)`. */
@@ -2035,6 +2174,11 @@ export interface DynamicsAttemptPoint {
   attempt_number: number | null
   started_at: string | null
   finished_at: string | null
+  /** Завершённость физическая (`finished_at` есть); trainer-черновик может быть stat-eligible. */
+  is_finished: boolean
+  is_draft: boolean
+  status: 'finished' | 'in_progress'
+  stat_eligible: boolean
   execution_time_minutes: number | null
   /** Набранные баллы по оценённым заданиям. */
   score: number
@@ -2147,7 +2291,8 @@ export interface DynamicsTaskHeatmap {
  * - `completion_rate` = `completed / started * 100` (округление 1 знак), где
  *   `started`/`completed` считаются по попыткам, начатым в периоде, правило
  *   `attempt_rule` не применяется;
- * - `attempts` — завершённые попытки, выбранные правилом `attempt_rule`;
+ * - `attempts` — stat-eligible попытки (завершённые + черновики тренажёра),
+ *   выбранные правилом `attempt_rule`;
  * - `students_count` — ученики с оценёнными (`graded_count > 0`) выбранными
  *   попытками периода — знаменатель `avg_score`;
  * - `participants_count` — все участники периода с выбранными попытками,
@@ -2162,11 +2307,17 @@ export interface DynamicsGroupTimePoint {
   period_end: string
   /** Начатые попытки периода (знаменатель completion_rate). */
   started: number
-  /** Завершённые попытки периода (числитель completion_rate). */
+  /** Физически завершённые попытки периода (числитель completion_rate). */
   completed: number
+  /** Черновики тренажёра периода (учтены в статистике). */
+  trainer_drafts: number
+  /** Live-only незавершённые exam/simulation периода (не входят в статистику). */
+  live: number
+  /** Попытки периода в статистике: завершённые + черновики тренажёра. */
+  stat_eligible: number
   /** `completed / started * 100` (0..100) или null без начатых попыток. */
   completion_rate: number | null
-  /** Завершённые попытки, выбранные правилом `attempt_rule`. */
+  /** Stat-eligible попытки, выбранные правилом `attempt_rule`. */
   attempts: number
   /** Выбранные попытки с оценёнными заданиями (основа avg_score). */
   scored_attempts: number

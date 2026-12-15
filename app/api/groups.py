@@ -2,7 +2,7 @@ import secrets
 from datetime import date, datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, distinct, func, or_
+from sqlalchemy import delete, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
@@ -15,6 +15,17 @@ from app.models.models import (
     Group, StudentAnswer, TeacherGradeScale, TestAttempt, TestTemplateTask, User,
 )
 from app.api.calendar import _event_occurrences
+from app.services.attempt_scoring import (
+    effective_attempt_score,
+    load_graded_scores_by_attempt,
+)
+from app.services.homework_stats import (
+    journal_attempt_fields,
+    load_last_physical_attempts,
+    load_last_stat_eligible_attempts,
+    load_solved_task_ids,
+)
+from app.services.stat_eligibility import normalize_mode
 from pydantic import BaseModel, Field, model_validator
 
 router = APIRouter(prefix="/api/v1/groups", tags=["Groups"])
@@ -284,7 +295,8 @@ async def get_group_journal(
         raise HTTPException(status_code=403, detail="Вы не можете просматривать эту группу")
 
     date_to = date_to or datetime.utcnow().date()
-    date_from = date_from or (date_to - timedelta(days=30))
+    # Включительный период: последние 30 календарных дней включают date_to.
+    date_from = date_from or (date_to - timedelta(days=29))
     if date_from > date_to:
         raise HTTPException(status_code=422, detail="Некорректный период")
     start = datetime.combine(date_from, datetime.min.time())
@@ -353,6 +365,7 @@ async def get_group_journal(
         hw_rows = (await session.execute(
             select(CalendarHomework).where(CalendarHomework.event_id.in_(event_ids)).order_by(CalendarHomework.sort_order, CalendarHomework.id)
         )).scalars().all()
+        active_homework: list[CalendarHomework] = []
         for hw in hw_rows:
             key = (hw.event_id, hw.occurrence_start.isoformat())
             if key not in lesson_keys:
@@ -365,31 +378,59 @@ async def get_group_journal(
                 "variant_id": hw.variant_id,
                 "title": hw.title,
             })
-            if not hw.assignment_id or not student_ids:
-                continue
-            assignment = await session.get(Assignment, hw.assignment_id)
+            if hw.assignment_id and student_ids:
+                active_homework.append(hw)
+
+        assignment_ids = sorted({
+            hw.assignment_id for hw in active_homework if hw.assignment_id is not None
+        })
+        assignments_by_id: dict[int, Assignment] = {}
+        total_tasks_by_template: dict[int, int] = {}
+        if assignment_ids:
+            assignments = (await session.execute(
+                select(Assignment).where(Assignment.id.in_(assignment_ids))
+            )).scalars().all()
+            assignments_by_id = {assignment.id: assignment for assignment in assignments}
+            template_ids = {assignment.test_template_id for assignment in assignments}
+            if template_ids:
+                total_rows = (await session.execute(
+                    select(TestTemplateTask.test_template_id, func.count())
+                    .where(TestTemplateTask.test_template_id.in_(template_ids))
+                    .group_by(TestTemplateTask.test_template_id)
+                )).all()
+                total_tasks_by_template = {
+                    template_id: int(count) for template_id, count in total_rows
+                }
+
+        # Общая с индивидуальным журналом mode-aware логика: trainer-черновик
+        # участвует в прогрессе/ДЗ, live-only exam/simulation не перекрывает
+        # сданный результат.
+        last_eligible = await load_last_stat_eligible_attempts(
+            session, assignment_ids, student_ids
+        )
+        last_physical = await load_last_physical_attempts(
+            session, assignment_ids, student_ids
+        )
+        selected_attempt_ids = [attempt.id for attempt in last_eligible.values()]
+        solved_task_ids = await load_solved_task_ids(session, selected_attempt_ids)
+        graded_scores = await load_graded_scores_by_attempt(
+            session,
+            [attempt.id for attempt in last_eligible.values() if attempt.finished_at is None],
+        )
+
+        for hw in active_homework:
+            assignment = assignments_by_id.get(hw.assignment_id)
             if not assignment:
                 continue
-            total_tasks = (await session.execute(
-                select(func.count()).select_from(TestTemplateTask).where(TestTemplateTask.test_template_id == assignment.test_template_id)
-            )).scalar() or 0
+            total_tasks = total_tasks_by_template.get(assignment.test_template_id, 0)
+            mode = normalize_mode(assignment.mode)
             for student in students:
-                attempt = (await session.execute(
-                    select(TestAttempt).where(
-                        TestAttempt.assignment_id == assignment.id,
-                        TestAttempt.student_id == student.id,
-                    ).order_by(TestAttempt.started_at.desc()).limit(1)
-                )).scalar_one_or_none()
-                solved_tasks = 0
+                attempt = last_eligible.get((assignment.id, student.id))
+                physical_attempt = last_physical.get((assignment.id, student.id))
+                solved_tasks = len(solved_task_ids.get(attempt.id, ())) if attempt else 0
                 submitted = False
                 on_time = False
                 if attempt:
-                    solved_tasks = (await session.execute(
-                        select(func.count(distinct(StudentAnswer.task_id))).where(
-                            StudentAnswer.attempt_id == attempt.id,
-                            StudentAnswer.user_answer != "",
-                        )
-                    )).scalar() or 0
                     due = hw.occurrence_start
                     completed = total_tasks > 0 and solved_tasks >= total_tasks
                     # Срок ДЗ — дата занятия в календаре; выполнено — по количеству решённых заданий.
@@ -398,6 +439,9 @@ async def get_group_journal(
                         on_time = attempt.finished_at <= due if attempt.finished_at else True
                     else:
                         on_time = False
+                # Статус — по последней физической попытке (включая live-only),
+                # прогресс/содержимое/балл — по последней stat-eligible.
+                attempt_fields = journal_attempt_fields(physical_attempt, mode)
                 homework_status.append({
                     "homework_id": hw.id,
                     "student_id": str(student.id),
@@ -405,6 +449,10 @@ async def get_group_journal(
                     "solved_tasks": int(solved_tasks),
                     "submitted": submitted,
                     "on_time": on_time,
+                    "score": effective_attempt_score(
+                        attempt, mode, graded_scores.get(attempt.id)
+                    ) if attempt is not None else None,
+                    **attempt_fields,
                 })
 
     scale = await session.scalar(select(TeacherGradeScale).where(TeacherGradeScale.teacher_id == group.teacher_id))

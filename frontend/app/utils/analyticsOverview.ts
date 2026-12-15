@@ -16,7 +16,7 @@ export const DEFAULT_ATTEMPT_RULE: AttemptRule = 'last_finished'
 
 /** Явная подпись агрегата best_by_task: его нельзя выдавать за отдельную попытку. */
 export const BEST_BY_TASK_LABEL = 'Сводный максимум по заданиям, не отдельная попытка'
-export const BEST_BY_TASK_HINT = 'Для каждого задания берётся максимум балла среди завершённых попыток ученика по этому варианту. Это вычисляемый показатель: он может быть выше результата любой отдельной попытки, поэтому переход в разбор попытки по строке или ячейке недоступен. Очередь проверки по ученику для работ «на проверке» остаётся доступной.'
+export const BEST_BY_TASK_HINT = 'Для каждого задания берётся максимум балла среди stat-eligible попыток ученика (завершённые + черновики тренажёра). Это вычисляемый показатель: он может быть выше результата любой отдельной попытки, поэтому переход в разбор попытки по строке или ячейке недоступен. Очередь проверки по ученику для работ «на проверке» остаётся доступной.'
 
 export type AnalyticsTab = 'variant' | 'students' | 'dynamics'
 
@@ -280,8 +280,67 @@ export const ATTEMPT_RULE_OPTIONS: Array<{ value: AttemptRule, label: string }> 
   { value: 'last_finished', label: 'Последняя завершённая' },
   { value: 'best_finished', label: 'Лучшая завершённая' },
   { value: 'first_finished', label: 'Первая завершённая' },
-  { value: 'all', label: 'Все попытки' }
+  { value: 'all', label: 'Все завершённые попытки' }
 ]
+
+/**
+ * Варианты правила попыток с учётом режима: в `trainer` черновики
+ * участвуют наравне с завершёнными, поэтому подпись не должна обещать
+ * «только завершённые».
+ */
+export function attemptRuleOptions(
+  mode?: AnalyticsModeFilter | string | null
+): Array<{ value: AttemptRule, label: string }> {
+  if (mode === 'trainer') {
+    return [
+      { value: 'last_finished', label: 'Последняя (завершённые + черновики тренажёра)' },
+      { value: 'best_finished', label: 'Лучшая (завершённые + черновики тренажёра)' },
+      { value: 'first_finished', label: 'Первая (завершённые + черновики тренажёра)' },
+      { value: 'all', label: 'Все (завершённые + черновики тренажёра)' }
+    ]
+  }
+  if (mode === 'all') {
+    return [
+      { value: 'last_finished', label: 'Последняя (завершённые контрольные + черновики тренажёра)' },
+      { value: 'best_finished', label: 'Лучшая (завершённые контрольные + черновики тренажёра)' },
+      { value: 'first_finished', label: 'Первая (завершённые контрольные + черновики тренажёра)' },
+      { value: 'all', label: 'Все (завершённые контрольные + черновики тренажёра)' }
+    ]
+  }
+  return ATTEMPT_RULE_OPTIONS
+}
+
+/** Подсказка о mode-aware участии черновиков тренажёра в правиле попыток. */
+export function attemptRuleHint(mode?: AnalyticsModeFilter | string | null): string {
+  if (mode === 'trainer') {
+    return 'В режиме «Тренажёр» сохранённые черновики участвуют в правиле попыток и статистике как тренировочные наблюдения.'
+  }
+  if (mode === 'all') {
+    return 'Для тренажёра в правило входят и сохранённые черновики; для проверочной и станции КЕГЭ — только завершённые попытки.'
+  }
+  return ''
+}
+
+/** Входят ли черновики тренажёра в stat-eligible состав для выбранного режима. */
+export function statEligibleIncludesTrainerDrafts(
+  mode?: AnalyticsModeFilter | string | null
+): boolean {
+  return mode === 'trainer' || mode === 'all'
+}
+
+/**
+ * Mode-aware состав stat-eligible попыток.
+ *
+ * В контроле (`control`/`exam`/`simulation`) черновики тренажёра не входят:
+ * учитываются только завершённые попытки. В `trainer`/`all` входят и черновики.
+ */
+export function statEligibleModeLabel(
+  mode?: AnalyticsModeFilter | string | null
+): string {
+  return statEligibleIncludesTrainerDrafts(mode)
+    ? 'завершённые + черновики тренажёра'
+    : 'только завершённые'
+}
 
 export const STATUS_FILTER_OPTIONS: Array<{ value: AnalyticsStatusFilter, label: string }> = [
   { value: 'all', label: 'Все' },
@@ -426,15 +485,122 @@ export function rowStatusColor(
   return 'error'
 }
 
-export function attemptRuleLabel(rule: AttemptRule): string {
+export function attemptRuleLabel(
+  rule: AttemptRule,
+  mode?: AnalyticsModeFilter | string | null
+): string {
+  if (mode === 'trainer') {
+    if (rule === 'best_finished') return 'Лучшая stat-eligible попытка (завершённые + черновики тренажёра)'
+    if (rule === 'first_finished') return 'Первая stat-eligible попытка (завершённые + черновики тренажёра)'
+    if (rule === 'all') return 'Все stat-eligible попытки (завершённые + черновики тренажёра)'
+    return 'Последняя stat-eligible попытка (завершённые + черновики тренажёра)'
+  }
+  if (mode === 'all') {
+    if (rule === 'best_finished') return 'Лучшая stat-eligible попытка (завершённые контрольные + черновики тренажёра)'
+    if (rule === 'first_finished') return 'Первая stat-eligible попытка (завершённые контрольные + черновики тренажёра)'
+    if (rule === 'all') return 'Все stat-eligible попытки (завершённые контрольные + черновики тренажёра)'
+    return 'Последняя stat-eligible попытка (завершённые контрольные + черновики тренажёра)'
+  }
   if (rule === 'best_finished') return 'Лучшая завершённая попытка'
   if (rule === 'first_finished') return 'Первая завершённая попытка'
   if (rule === 'all') return 'Все завершённые попытки'
   return 'Последняя завершённая попытка'
 }
 
-export function overviewModeLabel(bestByTask: boolean, rule: AttemptRule): string {
-  return bestByTask ? BEST_BY_TASK_LABEL : attemptRuleLabel(rule)
+export function overviewModeLabel(
+  bestByTask: boolean,
+  rule: AttemptRule,
+  mode?: AnalyticsModeFilter | string | null
+): string {
+  return bestByTask ? BEST_BY_TASK_LABEL : attemptRuleLabel(rule, mode)
+}
+
+export type NewerUnfinishedAttemptKind = 'live_only' | 'trainer_draft'
+
+export interface NewerUnfinishedAttemptRow {
+  status?: AnalyticsRowStatus
+  result_status?: AnalyticsRowStatus
+  /** Физически выбранная попытка и последняя попытка строки (контракт overview). */
+  attempt_id?: string | null
+  live_attempt_id?: string | null
+  /** Статус выбранного результата: false — незавершённая попытка (включая trainer draft). */
+  is_finished?: boolean
+  latest_attempt_mode?: AssignmentMode | null
+  latest_is_finished?: boolean
+  latest_is_draft?: boolean
+  latest_is_live_only?: boolean
+  latest_stat_eligible?: boolean
+}
+
+/**
+ * Вид более новой незавершённой попытки, когда выбранный результат старый
+ * (завершённый или pending), а live-статус строки — `in_progress`.
+ * `live_only` — контрольная попытка вне статистики; `trainer_draft` — черновик
+ * тренажёра, который уже учтён в статистике. Без метаданных latest-попытки
+ * предупреждение не показываем, чтобы не приписать черновик к live-only.
+ * Для незавершённого выбранного результата (pending trainer draft, в том числе
+ * агрегат best_by_task с attempt_id=null) «более новой» попытки нет, если
+ * live_attempt_id не отличается от физически выбранной попытки.
+ */
+export function newerUnfinishedAttemptKind(
+  row: NewerUnfinishedAttemptRow
+): NewerUnfinishedAttemptKind | null {
+  if (
+    row.status !== 'in_progress'
+    || (row.result_status !== 'finished' && row.result_status !== 'pending_review')
+  ) {
+    return null
+  }
+  const selectedId = row.attempt_id ?? null
+  const latestId = row.live_attempt_id ?? null
+  const distinctAttempts = selectedId != null && latestId != null && selectedId !== latestId
+  if (row.is_finished === false && !distinctAttempts) {
+    return null
+  }
+  if (row.latest_is_live_only === true) {
+    return 'live_only'
+  }
+  if (
+    row.latest_stat_eligible === true
+    || row.latest_is_draft === true
+    || row.latest_attempt_mode === 'trainer'
+  ) {
+    return 'trainer_draft'
+  }
+  if (row.latest_is_live_only === false || row.latest_stat_eligible === false) {
+    return null
+  }
+  return null
+}
+
+export interface NewerUnfinishedAttemptNotice {
+  kind: NewerUnfinishedAttemptKind
+  label: string
+  title: string
+  tone: 'warning' | 'neutral'
+}
+
+export function newerUnfinishedAttemptNotice(
+  row: NewerUnfinishedAttemptRow
+): NewerUnfinishedAttemptNotice | null {
+  const kind = newerUnfinishedAttemptKind(row)
+  if (kind === 'live_only') {
+    return {
+      kind,
+      label: 'Есть новая live-попытка (не в зачёте)',
+      title: 'Есть более новая незавершённая проверочная/станция КЕГЭ: она не входит в итоговый результат',
+      tone: 'warning'
+    }
+  }
+  if (kind === 'trainer_draft') {
+    return {
+      kind,
+      label: 'Есть более новая незавершённая попытка (учтена)',
+      title: 'Есть более новый черновик тренажёра: он учтён в статистике как тренировочное наблюдение, хотя попытка не завершена',
+      tone: 'neutral'
+    }
+  }
+  return null
 }
 
 export function modeFilterLabel(mode: AnalyticsModeFilter | string | null | undefined): string {
@@ -501,7 +667,10 @@ export interface FunnelStepDisplay {
   percent: number | null
 }
 
-export function displayFunnel(funnel: VariantOverviewFunnel): FunnelStepDisplay[] {
+export function displayFunnel(
+  funnel: VariantOverviewFunnel,
+  mode?: AnalyticsModeFilter | string | null
+): FunnelStepDisplay[] {
   const definitions: Array<{
     key: keyof VariantOverviewFunnel
     label: string
@@ -510,9 +679,12 @@ export function displayFunnel(funnel: VariantOverviewFunnel): FunnelStepDisplay[
     { key: 'assigned', label: 'Назначено', hint: 'Строки учеников в выбранном срезе' },
     { key: 'started', label: 'Приступили', hint: 'Есть текущая или завершённая попытка' },
     { key: 'in_progress', label: 'В процессе', hint: 'Последняя попытка ещё не завершена (live)' },
-    { key: 'finished', label: 'Завершили', hint: 'Есть выбранный завершённый результат' },
-    { key: 'pending_review', label: 'Ожидают проверки', hint: 'Выбранные завершённые строки с ответами на проверке' },
-    { key: 'reviewed', label: 'Проверено', hint: 'Завершённые строки без ответов на проверке' }
+    { key: 'finished', label: 'Завершили', hint: 'Есть физически завершённый результат' },
+    { key: 'trainer_drafts', label: 'Черновики тренажёра', hint: 'Незавершённые trainer-попытки — учтены в статистике' },
+    { key: 'live', label: 'Live-only (не в зачёте)', hint: 'Незавершённые проверочная/станция КЕГЭ — не входят в итоговые метрики' },
+    { key: 'stat_eligible', label: 'В статистике', hint: `Stat-eligible: ${statEligibleModeLabel(mode)} (знаменатель метрик)` },
+    { key: 'pending_review', label: 'Ожидают проверки', hint: 'Stat-eligible строки с ответами на проверке (отдельно, не ошибка)' },
+    { key: 'reviewed', label: 'Проверено', hint: 'Stat-eligible строки без ответов на проверке' }
   ]
   return definitions.map(({ key, label, hint }) => {
     const step = funnel[key]

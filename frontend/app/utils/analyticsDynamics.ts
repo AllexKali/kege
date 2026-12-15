@@ -252,8 +252,13 @@ export function dynamicsSeriesKey(
   return `${point.student_id}:${point.subject}:${point.test_template_id}`
 }
 
+/** Момент сортировки/оси точки: завершение, иначе старт (для черновика тренажёра). */
+export function dynamicsPointMoment(point: Pick<DynamicsAttemptPoint, 'finished_at' | 'started_at'>): string {
+  return point.finished_at ?? point.started_at ?? ''
+}
+
 function comparePoints(a: DynamicsAttemptPoint, b: DynamicsAttemptPoint): number {
-  const byFinished = String(a.finished_at ?? '').localeCompare(String(b.finished_at ?? ''))
+  const byFinished = dynamicsPointMoment(a).localeCompare(dynamicsPointMoment(b))
   if (byFinished !== 0) {
     return byFinished
   }
@@ -262,6 +267,39 @@ function comparePoints(a: DynamicsAttemptPoint, b: DynamicsAttemptPoint): number
     return byStarted
   }
   return a.attempt_id.localeCompare(b.attempt_id)
+}
+
+/** Точка-черновик тренажёра: не завершена, но stat-eligible. */
+export function isTrainerDraftPoint(
+  point: Pick<DynamicsAttemptPoint, 'is_finished' | 'is_draft' | 'stat_eligible' | 'finished_at'>
+): boolean {
+  const finished = point.is_finished ?? point.finished_at != null
+  return !finished && Boolean(point.is_draft || point.finished_at == null) && point.stat_eligible !== false
+}
+
+/** Подпись статуса точки динамики: завершена или черновик тренажёра (учтён). */
+export function dynamicsPointStatusLabel(point: DynamicsAttemptPoint): string {
+  if (point.is_finished || point.finished_at != null) {
+    return 'Завершена'
+  }
+  return point.stat_eligible === false
+    ? 'Live-only (не в зачёте)'
+    : 'Черновик тренажёра (учтён в статистике)'
+}
+
+export function dynamicsPointStatusColor(
+  point: DynamicsAttemptPoint
+): 'success' | 'info' | 'warning' {
+  if (point.is_finished || point.finished_at != null) return 'success'
+  return point.stat_eligible === false ? 'warning' : 'info'
+}
+
+/** Длительность в динамике только для физически завершённых точек. */
+export function dynamicsPointDurationMinutes(
+  point: DynamicsAttemptPoint
+): number | null {
+  const finished = point.is_finished ?? point.finished_at != null
+  return finished ? point.execution_time_minutes : null
 }
 
 /**
@@ -342,12 +380,29 @@ export function dynamicsSampleCaption(
     return ''
   }
   const label = who && who.trim() ? who : 'Срез'
-  return `${label} · учеников: ${denominator.students_count}`
-    + ` · завершённых попыток: ${denominator.attempts_count}`
-    + ` (выбрано правилом: ${denominator.selected_attempts_count})`
-    + ` · серий: ${denominator.series_count}`
-    + ` · вариантов: ${denominator.variants_count}`
-    + ` · на проверке: ${denominator.pending_observations} ответов (вне знаменателя)`
+  const finished = denominator.finished_attempts_count ?? denominator.finished_count
+  const drafts = denominator.trainer_draft_attempts_count ?? denominator.draft_count
+  const live = denominator.live_attempts_count ?? denominator.live_count
+  const eligible = denominator.stat_eligible_attempts_count ?? denominator.stat_eligible_count
+  const parts = [
+    `${label} · учеников: ${denominator.students_count}`,
+    `точек в статистике: ${denominator.attempts_count}`,
+    `завершённых попыток: ${finished ?? denominator.attempts_count}`,
+    `выбрано правилом: ${denominator.selected_attempts_count}`,
+    `серий: ${denominator.series_count}`,
+    `вариантов: ${denominator.variants_count}`,
+    `на проверке: ${denominator.pending_observations} ответов (вне знаменателя)`
+  ]
+  if (drafts != null) {
+    parts.push(`черновиков тренажёра: ${drafts}`)
+  }
+  if (live != null) {
+    parts.push(`live-only (не в зачёте): ${live}`)
+  }
+  if (eligible != null) {
+    parts.push(`stat-eligible: ${eligible}`)
+  }
+  return parts.join(' · ')
 }
 
 function countText(value: number | null | undefined): string {
@@ -407,8 +462,14 @@ export function groupTimePeriodLabel(
 /** Пустой период: не было ни начатых, ни завершённых, ни выбранных попыток. */
 export function groupTimePointIsEmpty(
   point: Pick<DynamicsGroupTimePoint, 'started' | 'completed' | 'attempts'>
+    & Partial<Pick<DynamicsGroupTimePoint, 'trainer_drafts' | 'live' | 'stat_eligible'>>
 ): boolean {
-  return point.started === 0 && point.completed === 0 && point.attempts === 0
+  return point.started === 0
+    && point.completed === 0
+    && point.attempts === 0
+    && (point.trainer_drafts ?? 0) === 0
+    && (point.live ?? 0) === 0
+    && (point.stat_eligible ?? 0) === 0
 }
 
 /** Отображаемые значения строки групповой time-series (включая знаменатели). */
@@ -424,6 +485,12 @@ export interface GroupTimePointDisplay {
   completionRateText: string
   /** Завершённые / начатые попытки периода — знаменатель completion_rate. */
   completionFractionText: string
+  /** Черновики тренажёра периода (учтены в статистике). */
+  trainerDraftsText: string
+  /** Live-only exam/simulation периода (не в зачёте). */
+  liveText: string
+  /** Stat-eligible попытки периода: завершённые + черновики тренажёра. */
+  statEligibleText: string
   isEmpty: boolean
 }
 
@@ -451,6 +518,9 @@ export function groupTimePointDisplay(
     avgScoreText: empty ? '—' : formatPercent(point.avg_score),
     completionRateText: formatPercent(point.completion_rate),
     completionFractionText: `${point.completed}/${point.started}`,
+    trainerDraftsText: countText(point.trainer_drafts),
+    liveText: countText(point.live),
+    statEligibleText: countText(point.stat_eligible),
     isEmpty: empty
   }
 }
@@ -463,8 +533,10 @@ export function groupTimeSeriesCaption(
   const emptyCount = points.filter(groupTimePointIsEmpty).length
   return `Периоды: ${points.length} (${dynamicsGranularityLabel(granularity)} UTC)`
     + ` · пустых периодов: ${emptyCount}`
-    + ' · completion_rate = завершённые / начатые × 100 (правило попыток не применяется)'
-    + ' · avg_score = среднее по ученикам сырого % выбранных правилом попыток'
+    + ' · completed / started × 100 — физически завершённые / начатые (правило попыток не применяется)'
+    + ' · trainer_drafts — черновики тренажёра (учтены в статистике), live — live-only exam/simulation (не в зачёте)'
+    + ' · stat_eligible = завершённые + trainer_drafts (знаменатель метрик)'
+    + ' · avg_score = среднее по ученикам сырого % выбранных stat-eligible попыток'
     + ' · знаменатель avg_score — students_count (ученики с оценёнными попытками периода)'
     + ' · participants_count — все участники периода, включая только pending (в среднее не входят)'
 }

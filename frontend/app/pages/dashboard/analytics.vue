@@ -15,6 +15,7 @@ import type { SubjectColorKey } from '~/utils/subjectColors'
 
 import VariantOverview from '~/components/analytics/VariantOverview.vue'
 import AnalyticsDynamics from '~/components/analytics/Dynamics.vue'
+import { attemptCountsCaption } from '~/utils/attemptStats'
 import { SUBJECT_COLOR_KEYS, SUBJECT_COLOR_STYLES } from '~/utils/subjectColors'
 import {
   CHART_COLORS,
@@ -22,12 +23,13 @@ import {
   formatMinutes
 } from '~/utils/charts'
 import {
-  ATTEMPT_RULE_OPTIONS,
   BEST_BY_TASK_LABEL,
   MODE_FILTER_OPTIONS,
   SCOPE_OPTIONS,
   STATUS_FILTER_OPTIONS,
   assignmentMatchesMode,
+  attemptRuleHint,
+  attemptRuleOptions,
   clampPageSizeToOptions,
   isRealAttemptId,
   pruneDependentVariantFilters,
@@ -540,6 +542,13 @@ const studentsWithAttempts = computed(
   () => (studentsData.value?.students ?? []).filter(row => row.attempts_count > 0)
 )
 
+const studentsWithStatEligible = computed(
+  () => (studentsData.value?.students ?? []).filter(row => row.stat_eligible_attempts_count > 0)
+)
+
+const attemptRuleSelectItems = computed(() => attemptRuleOptions(modeFilter.value))
+const attemptRuleModeHint = computed(() => attemptRuleHint(modeFilter.value))
+
 /** Есть ли по вкладке «Ученики» данные хотя бы для одного графика. */
 const hasStudentsCharts = computed(
   () => (studentsData.value?.students.length ?? 0) > 0
@@ -894,13 +903,19 @@ watch([studentGroupId, studentSubject], () => {
           :disabled="bestByTask"
         >
           <option
-            v-for="option in ATTEMPT_RULE_OPTIONS"
+            v-for="option in attemptRuleSelectItems"
             :key="option.value"
             :value="option.value"
           >
             {{ option.label }}
           </option>
         </select>
+        <p
+          v-if="attemptRuleModeHint"
+          class="mt-1 text-xs text-muted"
+        >
+          {{ attemptRuleModeHint }}
+        </p>
       </UFormField>
 
       <label class="flex max-w-xs items-start gap-2 pb-2 text-sm text-default">
@@ -1351,7 +1366,7 @@ watch([studentGroupId, studentSubject], () => {
     </template>
 
     <template v-else-if="activeTab === 'students'">
-      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
         <UCard>
           <p class="text-3xl font-semibold text-highlighted">
             {{ studentsData?.students.length ?? 0 }}
@@ -1365,7 +1380,17 @@ watch([studentGroupId, studentSubject], () => {
             {{ studentsWithAttempts.length }}
           </p>
           <p class="text-sm text-muted">
-            Сдавали варианты
+            Приступали
+            <span class="block text-xs text-muted">есть любая попытка, включая live-only</span>
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-success">
+            {{ studentsWithStatEligible.length }}
+          </p>
+          <p class="text-sm text-muted">
+            В статистике
+            <span class="block text-xs text-muted">завершённые + черновики тренажёра</span>
           </p>
         </UCard>
         <UCard>
@@ -1437,7 +1462,7 @@ watch([studentGroupId, studentSubject], () => {
             <AnalyticsChartCard
               v-if="topStudents.length"
               title="Средний балл учеников"
-              subtitle="Топ-12 по среднему первичному баллу за завершённые попытки."
+              subtitle="Топ-12 по среднему первичному баллу за stat-eligible попытки (завершённые + черновики тренажёра; live-only контроль не входит)."
               icon="i-lucide-chart-no-axes-column-increasing"
             >
               <AnalyticsBarChart
@@ -1573,7 +1598,13 @@ watch([studentGroupId, studentSubject], () => {
                     Попыток
                   </th>
                   <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
-                    Сдано
+                    Завершено
+                  </th>
+                  <th
+                    class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap"
+                    title="Попытки в статистике: завершённые + черновики тренажёра; live-only exam/simulation не входят"
+                  >
+                    В статистике
                   </th>
                   <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
                     Средний
@@ -1610,11 +1641,23 @@ watch([studentGroupId, studentSubject], () => {
                   <td class="px-3 py-2 text-muted">
                     {{ row.groups.map(group => group.name).join(', ') || '—' }}
                   </td>
-                  <td class="px-3 py-2 text-right font-mono text-toned">
-                    {{ row.attempts_count }}
+                  <td
+                    class="px-3 py-2 text-right font-mono text-toned"
+                    :title="attemptCountsCaption(row)"
+                  >
+                    <span>{{ row.attempts_count }}</span>
+                    <span
+                      v-if="attemptCountsCaption(row)"
+                      class="mt-0.5 block max-w-56 text-[10px] font-sans text-muted"
+                    >
+                      {{ attemptCountsCaption(row) }}
+                    </span>
                   </td>
                   <td class="px-3 py-2 text-right font-mono text-toned">
                     {{ row.finished_attempts }}
+                  </td>
+                  <td class="px-3 py-2 text-right font-mono text-toned">
+                    {{ row.stat_eligible_attempts_count }}
                   </td>
                   <td class="px-3 py-2 text-right font-mono text-toned">
                     {{ row.average_score ?? '—' }}
@@ -1625,7 +1668,10 @@ watch([studentGroupId, studentSubject], () => {
                   >
                     {{ row.average_test_score ?? '—' }}
                   </td>
-                  <td class="px-3 py-2 text-right text-muted whitespace-nowrap">
+                  <td
+                    class="px-3 py-2 text-right text-muted whitespace-nowrap"
+                    title="Средняя длительность только по физически завершённым попыткам"
+                  >
                     {{ formatMinutes(row.average_execution_time_minutes) }}
                   </td>
                   <td class="px-3 py-2 text-muted whitespace-nowrap">

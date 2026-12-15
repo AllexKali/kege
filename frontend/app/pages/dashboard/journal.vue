@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import type { GroupJournal, GroupJournalLesson, GroupJournalRecord, GroupResponse } from '~/types/api'
+import { presentHomeworkStatus } from '~/utils/attemptStats'
+import { formatDateTime } from '~/utils/datetime'
+import { defaultJournalPeriod } from '~/utils/studentJournal'
 
 definePageMeta({ title: 'Журнал', roles: ['teacher', 'admin'] })
 
@@ -17,9 +20,7 @@ const loadingJournal = ref(false)
 const error = ref('')
 const savingKey = ref('')
 
-const today = new Date()
-const defaultTo = today.toISOString().slice(0, 10)
-const defaultFrom = new Date(today.getFullYear(), today.getMonth(), 1).toISOString().slice(0, 10)
+const { from: defaultFrom, to: defaultTo } = defaultJournalPeriod()
 const dateFrom = ref<string>((route.query.date_from as string) || defaultFrom)
 const dateTo = ref<string>((route.query.date_to as string) || defaultTo)
 
@@ -66,12 +67,6 @@ function lessonKey(eventId: number, occurrenceStart: string) {
   return `${eventId}:${occurrenceStart}`
 }
 
-function formatLessonDate(value: string) {
-  const d = new Date(value)
-  if (Number.isNaN(d.getTime())) return value
-  return d.toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
-}
-
 function getRecord(studentId: string, lesson: GroupJournalLesson) {
   return recordsMap.value.get(recordKey(studentId, lesson.event_id, lesson.original_occurrence_start))
 }
@@ -85,20 +80,33 @@ function getGrade(studentId: string, lesson: GroupJournalLesson) {
   return grade == null ? '' : String(grade)
 }
 
-function lessonHomeworkSummary(studentId: string, lesson: GroupJournalLesson) {
+function lessonHomeworkEntries(studentId: string, lesson: GroupJournalLesson) {
   const items = homeworkByLesson.value.get(lessonKey(lesson.event_id, lesson.original_occurrence_start)) || []
-  if (!items.length) return null
+  return items.flatMap((hw) => {
+    const status = homeworkStatusMap.value.get(`${hw.id}:${studentId}`)
+    if (!status) {
+      return []
+    }
+    return [{
+      homework: hw,
+      status,
+      view: presentHomeworkStatus(status)
+    }]
+  })
+}
+
+function lessonHomeworkSummary(studentId: string, lesson: GroupJournalLesson) {
+  const entries = lessonHomeworkEntries(studentId, lesson)
+  if (!entries.length) return null
   let solved = 0
   let total = 0
   let completed = 0
-  for (const hw of items) {
-    const st = homeworkStatusMap.value.get(`${hw.id}:${studentId}`)
-    if (!st) continue
-    solved += st.solved_tasks
-    total += st.total_tasks
-    if (st.submitted) completed += 1
+  for (const entry of entries) {
+    solved += entry.status.solved_tasks
+    total += entry.status.total_tasks
+    if (entry.view.submitted) completed += 1
   }
-  return { count: items.length, solved, total, completed }
+  return { count: entries.length, solved, total, completed }
 }
 
 async function loadGroups() {
@@ -245,7 +253,9 @@ watch(selectedGroupId, () => {
 
         <p class="text-sm text-slate-600">
           Отмечайте посещаемость и оценку за занятие. Для отчёта родителю откройте личное дело ученика.
-          Статус ДЗ считается по количеству решённых заданий (дата занятия в календаре — срок).
+          Статус ДЗ считается по количеству решённых заданий (дата занятия в календаре — срок):
+          черновик тренажёра учитывается как прогресс/выполнение, но помечается как незавершённый;
+          live-only проверочная/станция КЕГЭ не засчитывается как сданное ДЗ.
         </p>
 
         <UAlert
@@ -298,7 +308,7 @@ watch(selectedGroupId, () => {
                     :key="lessonKey(lesson.event_id, lesson.original_occurrence_start)"
                     class="min-w-44 border-b border-r border-slate-200 px-3 py-2 text-left font-semibold text-slate-700"
                   >
-                    <div>{{ formatLessonDate(lesson.occurrence_start) }}</div>
+                    <div>{{ formatDateTime(lesson.occurrence_start) }}</div>
                     <div class="text-xs font-normal text-slate-500">
                       {{ lesson.title }}
                     </div>
@@ -355,6 +365,27 @@ watch(selectedGroupId, () => {
                         <div>
                           Решено задач: {{ lessonHomeworkSummary(student.id, lesson)?.solved }}/{{ lessonHomeworkSummary(student.id, lesson)?.total || '—' }}
                         </div>
+                        <ul class="mt-1 space-y-1">
+                          <li
+                            v-for="entry in lessonHomeworkEntries(student.id, lesson)"
+                            :key="`${entry.homework.id}-${student.id}`"
+                            class="flex flex-wrap items-center gap-1"
+                          >
+                            <span class="font-medium text-slate-700">{{ entry.homework.title || `ДЗ #${entry.homework.id}` }}</span>
+                            <UBadge
+                              :label="entry.view.label"
+                              :color="entry.view.color"
+                              variant="subtle"
+                              size="xs"
+                              :title="entry.view.title"
+                            />
+                            <span
+                              v-if="entry.status.is_draft"
+                              class="text-slate-500"
+                              title="Попытка не завершена физически (finished_at отсутствует)"
+                            >не завершено</span>
+                          </li>
+                        </ul>
                       </div>
                     </div>
                   </td>

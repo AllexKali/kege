@@ -9,6 +9,7 @@ import {
   groupTimePointDisplay,
   groupTimeSeriesCaption
 } from '~/utils/analyticsDynamics'
+import { statEligibleModeLabel } from '~/utils/analyticsOverview'
 import {
   CHART_COLORS,
   barChartOptions,
@@ -25,10 +26,15 @@ import {
  * `completed/started` — основа completion_rate (правило `attempt_rule` к нему
  * не применяется).
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   points: DynamicsGroupTimePoint[]
   granularity: DynamicsPeriodGranularity
-}>()
+  mode?: string | null
+}>(), {
+  mode: 'all'
+})
+
+const statEligibleLabel = computed(() => statEligibleModeLabel(props.mode))
 
 const rows = computed(() =>
   props.points.map(point => ({
@@ -51,7 +57,7 @@ const lineData = computed<ChartData<'line'>>(() => ({
   labels: labels.value,
   datasets: [
     {
-      label: 'Средний балл (avg_score, ученики с оценкой), %',
+      label: 'Средний балл (avg_score, stat-eligible, ученики с оценкой), %',
       data: props.points.map(point => point.avg_score),
       borderColor: CHART_COLORS.primary,
       backgroundColor: CHART_COLORS.primary,
@@ -61,7 +67,7 @@ const lineData = computed<ChartData<'line'>>(() => ({
       pointHoverRadius: 6
     },
     {
-      label: 'Completion rate, %',
+      label: 'Completion rate (физически завершённые / начатые), %',
       data: props.points.map(point => point.completion_rate),
       borderColor: CHART_COLORS.success,
       backgroundColor: CHART_COLORS.success,
@@ -81,10 +87,37 @@ const barData = computed<ChartData<'bar'>>(() => ({
   labels: labels.value,
   datasets: [
     {
-      label: 'Попытки, выбранные правилом',
-      data: props.points.map(point => point.attempts),
+      label: 'В статистике (stat_eligible)',
+      data: props.points.map(point => point.stat_eligible),
       backgroundColor: CHART_COLORS.primarySoft,
       borderColor: CHART_COLORS.primary,
+      borderWidth: 1,
+      borderRadius: 4,
+      maxBarThickness: 28
+    },
+    {
+      label: 'Завершено физически',
+      data: props.points.map(point => point.completed),
+      backgroundColor: CHART_COLORS.successSoft,
+      borderColor: CHART_COLORS.success,
+      borderWidth: 1,
+      borderRadius: 4,
+      maxBarThickness: 28
+    },
+    {
+      label: 'Черновики тренажёра',
+      data: props.points.map(point => point.trainer_drafts),
+      backgroundColor: CHART_COLORS.warningSoft,
+      borderColor: CHART_COLORS.warning,
+      borderWidth: 1,
+      borderRadius: 4,
+      maxBarThickness: 28
+    },
+    {
+      label: 'Live-only (не в зачёте)',
+      data: props.points.map(point => point.live),
+      backgroundColor: CHART_COLORS.mutedSoft,
+      borderColor: CHART_COLORS.muted,
       borderWidth: 1,
       borderRadius: 4,
       maxBarThickness: 28
@@ -124,7 +157,7 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
 
         <div class="mt-4">
           <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
-            Попытки по периодам
+            Попытки по периодам: статистика, физическое завершение, черновики тренажёра и live-only
           </p>
           <AnalyticsBarChart
             :data="barData"
@@ -160,7 +193,7 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
           <caption class="sr-only">
             Групповая динамика по периодам: период, попытки, ученики с оценкой
             (знаменатель avg_score), все участники периода, средний балл,
-            завершённые и начатые попытки, completion rate.
+            stat-eligible попытки ({{ statEligibleLabel }}), начатые попытки, completion rate.
           </caption>
           <thead>
             <tr class="text-muted">
@@ -173,7 +206,7 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="Завершённые попытки, выбранные правилом attempt_rule"
+                :title="`Stat-eligible попытки (${statEligibleLabel}), выбранные правилом attempt_rule`"
               >
                 Попыток (правило)
               </th>
@@ -201,14 +234,35 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="Завершённые / начатые попытки периода — знаменатель completion_rate"
+                title="Физически завершённые / начатые попытки периода — знаменатель completion_rate"
               >
-                Завершено / начато
+                Завершено (физ.) / начато
               </th>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="completed / started × 100; правило attempt_rule не применяется"
+                title="Черновики тренажёра периода: учтены в статистике, но не завершены физически"
+              >
+                Черновики тренажёра
+              </th>
+              <th
+                scope="col"
+                class="px-2 py-2 text-right font-medium"
+                title="Live-only незавершённые exam/simulation: показаны отдельно и не входят в статистику"
+              >
+                Live-only (не в зачёте)
+              </th>
+              <th
+                scope="col"
+                class="px-2 py-2 text-right font-medium"
+                :title="`Попытки в статистике: ${statEligibleLabel}`"
+              >
+                В статистике
+              </th>
+              <th
+                scope="col"
+                class="px-2 py-2 text-right font-medium"
+                title="completed / started × 100 по физически завершённым; правило attempt_rule не применяется"
               >
                 Completion rate
               </th>
@@ -246,6 +300,15 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
               </td>
               <td class="px-2 py-2 text-right font-mono whitespace-nowrap">
                 {{ row.display.completionFractionText }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ row.display.trainerDraftsText }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ row.display.liveText }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ row.display.statEligibleText }}
               </td>
               <td class="px-2 py-2 text-right font-mono">
                 {{ row.display.completionRateText }}

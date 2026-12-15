@@ -11,13 +11,16 @@ import type {
 import { useAnalyticsApi } from '~/composables/useAnalyticsApi'
 import { useAnalyticsDynamics } from '~/composables/useAnalyticsDynamics'
 import {
-  ATTEMPT_RULE_OPTIONS,
   MODE_FILTER_OPTIONS,
   assignmentMatchesMode,
+  attemptRuleHint,
   attemptRuleLabel,
+  attemptRuleOptions,
   isRealAttemptId,
   modeFilterLabel,
-  periodLabel
+  periodLabel,
+  statEligibleIncludesTrainerDrafts,
+  statEligibleModeLabel
 } from '~/utils/analyticsOverview'
 import {
   DYNAMICS_ALL_OPTION,
@@ -27,6 +30,10 @@ import {
   dynamicsAssignmentTargetApplies,
   dynamicsFiltersForAssignment,
   dynamicsGranularityLabel,
+  dynamicsPointDurationMinutes,
+  dynamicsPointMoment,
+  dynamicsPointStatusColor,
+  dynamicsPointStatusLabel,
   dynamicsSampleCaption,
   groupAttemptSeries,
   groupSeriesCaption,
@@ -139,6 +146,9 @@ const assignmentSelectItems = computed(() => [
   ...assignmentItems.value
 ])
 
+const attemptRuleSelectItems = computed(() => attemptRuleOptions(filters.mode))
+const attemptRuleModeHint = computed(() => attemptRuleHint(filters.mode))
+
 function toFilterValue(value: string | undefined): string {
   return !value || value === DYNAMICS_ALL_OPTION ? '' : value
 }
@@ -224,6 +234,16 @@ watch([() => props.assignments, () => props.subjects], () => {
 // --- Данные ответа (фактический контракт /analytics/dynamics) ---
 
 const context = computed(() => data.value?.context ?? null)
+const effectiveMode = computed(() => context.value?.mode ?? filters.mode)
+const statEligibleLabel = computed(() => statEligibleModeLabel(effectiveMode.value))
+const statEligibleIncludesDrafts = computed(() =>
+  statEligibleIncludesTrainerDrafts(effectiveMode.value)
+)
+const attemptsTableCaption = computed(() =>
+  statEligibleIncludesDrafts.value
+    ? 'Завершённые попытки и черновики тренажёра среза динамики с переходом в разбор.'
+    : 'Завершённые попытки среза динамики с переходом в разбор.'
+)
 const denominator = computed(() => data.value?.denominator ?? null)
 const attempts = computed(() => data.value?.attempts ?? [])
 const series = computed(() => groupAttemptSeries(attempts.value))
@@ -261,7 +281,7 @@ const filterCaption = computed(() => {
   const parts = [
     `Период: ${periodLabel(source.date_from, source.date_to)}`,
     `Режим: ${modeFilterLabel(source.mode)}`,
-    `Правило попыток: ${attemptRuleLabel(source.attempt_rule)}`,
+    `Правило попыток: ${attemptRuleLabel(source.attempt_rule, source.mode)}`,
     `Область: ${isGroupScope.value ? 'группа' : 'ученик'}`
   ]
   if (isGroupScope.value) {
@@ -315,7 +335,7 @@ const chartColumns = computed<DynamicsChartColumn[]>(() => {
   const byTimestamp = new Map<string, Map<number, DynamicsAttemptPoint[]>>()
   series.value.forEach((group, seriesIndex) => {
     for (const point of group.points) {
-      const timestamp = point.finished_at ?? ''
+      const timestamp = dynamicsPointMoment(point)
       let bySeries = byTimestamp.get(timestamp)
       if (!bySeries) {
         bySeries = new Map()
@@ -413,9 +433,10 @@ function tooltipAfterLabel(item: TooltipItem<'line'>): string {
   }
   const parts = [
     `${point.score}/${point.graded_max_score} балла`,
+    dynamicsPointStatusLabel(point),
     `назначение #${point.assignment_id ?? '—'}`,
     point.selected_by_rule ? 'выбрана правилом' : 'вне выбранной попытки',
-    formatDateTime(point.finished_at)
+    formatDateTime(dynamicsPointMoment(point))
   ]
   if (point.pending_count > 0) {
     parts.push(`на проверке: ${point.pending_count}`)
@@ -453,13 +474,20 @@ const chartOptions = computed<ChartOptions<'line'>>(() => {
 })
 
 const chartSubtitle = computed(() => {
-  const base = 'Одна точка — одна завершённая попытка; пересдачи одного варианта связаны в серию,'
+  const base = `Одна точка — одна stat-eligible попытка: ${statEligibleLabel.value};`
+    + ' live-only проверочные/станция КЕГЭ в точки и баллы не входят; пересдачи одного варианта связаны в серию,'
     + ' клик по точке открывает разбор реальной попытки.'
   return `${base} Серий: ${series.value.length} · точек: ${attempts.value.length}. ${sampleCaption.value}`
 })
 
 function durationOf(point: DynamicsAttemptPoint): string {
-  return formatMinutes(point.execution_time_minutes)
+  return formatMinutes(dynamicsPointDurationMinutes(point))
+}
+
+function durationTitle(point: DynamicsAttemptPoint): string {
+  return (point.is_finished || point.finished_at != null)
+    ? 'Длительность = finished_at − started_at (только завершённые попытки)'
+    : 'Черновик тренажёра: длительность только по завершённым попыткам'
 }
 
 function studentBadgeTitle(student: { username: string, score: number, graded_max_score: number, raw_score_percent: number | null, pending_count: number }): string {
@@ -479,7 +507,8 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               Динамика по времени
             </h2>
             <p class="mt-1 text-xs text-muted">
-              Результаты ученика или группы по завершённым попыткам; пересдачи и номера заданий не смешиваются.
+              Результаты ученика или группы по stat-eligible попыткам ({{ statEligibleLabel }});
+              live-only проверочные/станция КЕГЭ учитываются отдельно и не входят в баллы; пересдачи и номера заданий не смешиваются.
             </p>
           </div>
           <div class="flex items-center gap-2">
@@ -642,13 +671,19 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               aria-label="Правило выбора попыток"
             >
               <option
-                v-for="option in ATTEMPT_RULE_OPTIONS"
+                v-for="option in attemptRuleSelectItems"
                 :key="option.value"
                 :value="option.value"
               >
                 {{ option.label }}
               </option>
             </select>
+            <p
+              v-if="attemptRuleModeHint"
+              class="mt-1 text-xs text-muted"
+            >
+              {{ attemptRuleModeHint }}
+            </p>
           </UFormField>
 
           <UFormField
@@ -769,7 +804,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
           class="rounded-lg border border-dashed border-default px-4 py-10 text-center text-sm text-muted"
           role="status"
         >
-          За выбранный период завершённых попыток нет. Проверьте период, режим и правило попыток.
+          За выбранный период нет stat-eligible попыток ({{ statEligibleLabel }}). Проверьте период, режим и правило попыток.
         </div>
       </AnalyticsChartCard>
 
@@ -777,6 +812,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
         v-if="isGroupScope"
         :points="groupTimeSeries"
         :granularity="effectiveGranularity"
+        :mode="effectiveMode"
       />
 
       <UCard
@@ -957,10 +993,10 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               <UBadge
                 v-for="point in group.points"
                 :key="point.attempt_id"
-                :label="`${axisLabel(point.finished_at)} · ${formatPercent(point.raw_score_percent)}`"
-                :color="point.selected_by_rule && filters.attemptRule !== 'all' ? 'primary' : 'neutral'"
+                :label="`${axisLabel(dynamicsPointMoment(point))} · ${formatPercent(point.raw_score_percent)}${point.is_finished || point.finished_at != null ? '' : ' · черновик'} `"
+                :color="point.selected_by_rule && filters.attemptRule !== 'all' ? 'primary' : (dynamicsPointStatusColor(point) === 'success' ? 'neutral' : dynamicsPointStatusColor(point))"
                 variant="subtle"
-                :title="`${formatDateTime(point.finished_at)} · ${point.score}/${point.graded_max_score} · назначение #${point.assignment_id ?? '—'}`"
+                :title="`${formatDateTime(dynamicsPointMoment(point))} · ${dynamicsPointStatusLabel(point)} · ${point.score}/${point.graded_max_score} · назначение #${point.assignment_id ?? '—'}`"
               />
             </div>
           </li>
@@ -974,7 +1010,9 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               Попытки среза
             </h2>
             <p class="mt-1 text-xs text-muted">
-              Только реальные завершённые попытки: каждая строка помнит назначение и открывается в разборе.
+              Stat-eligible попытки ({{ statEligibleLabel }}) учтены в статистике; live-only
+              проверочные/станция КЕГЭ сюда не входят. Длительность — только для завершённых.
+              Каждая строка помнит назначение и открывается в разборе.
               {{ sampleCaption }}
             </p>
           </div>
@@ -985,7 +1023,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
           class="py-6 text-center text-sm text-muted"
           role="status"
         >
-          Завершённых попыток нет.
+          Stat-eligible попыток нет.
         </div>
         <div
           v-else
@@ -993,7 +1031,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
         >
           <table class="w-full text-sm">
             <caption class="sr-only">
-              Завершённые попытки среза динамики с переходом в разбор.
+              {{ attemptsTableCaption }}
             </caption>
             <thead>
               <tr class="text-muted">
@@ -1001,7 +1039,13 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
                   scope="col"
                   class="px-2 py-2 text-left font-medium"
                 >
-                  Завершена
+                  Дата
+                </th>
+                <th
+                  scope="col"
+                  class="px-2 py-2 text-left font-medium"
+                >
+                  Статус
                 </th>
                 <th
                   scope="col"
@@ -1072,7 +1116,22 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
                 class="border-t border-default"
               >
                 <td class="px-2 py-2 whitespace-nowrap">
-                  {{ formatDateTime(point.finished_at) }}
+                  {{ formatDateTime(dynamicsPointMoment(point)) }}
+                  <span
+                    v-if="point.is_finished || point.finished_at != null"
+                    class="block text-xs text-muted"
+                  >завершена</span>
+                  <span
+                    v-else
+                    class="block text-xs text-muted"
+                  >начата (черновик)</span>
+                </td>
+                <td class="px-2 py-2 whitespace-nowrap">
+                  <UBadge
+                    :label="dynamicsPointStatusLabel(point)"
+                    :color="dynamicsPointStatusColor(point)"
+                    variant="subtle"
+                  />
                 </td>
                 <td class="px-2 py-2">
                   {{ point.username || point.student_id }}
@@ -1096,7 +1155,10 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
                 <td class="px-2 py-2 text-right font-mono">
                   {{ formatPercent(point.raw_score_percent) }}
                 </td>
-                <td class="px-2 py-2 text-right font-mono whitespace-nowrap">
+                <td
+                  class="px-2 py-2 text-right font-mono whitespace-nowrap"
+                  :title="durationTitle(point)"
+                >
                   {{ durationOf(point) }}
                 </td>
                 <td class="px-2 py-2 text-right font-mono">

@@ -110,7 +110,8 @@ async def journal(student_id: UUID, date_from: date | None = None, date_to: date
                   session: AsyncSession = Depends(get_db), user: User = Depends(get_current_user)):
     await _allowed(session, user, student_id)
     date_to = date_to or datetime.utcnow().date()
-    date_from = date_from or (date_to - timedelta(days=30))
+    # Включительный период: последние 30 календарных дней включают date_to.
+    date_from = date_from or (date_to - timedelta(days=29))
     teacher_id = await _context_teacher(session, user, student_id)
     return await build_journal(session, student_id, date_from, date_to, teacher_id)
 
@@ -204,7 +205,7 @@ async def reports(student_id: UUID, session=Depends(get_db),
         "period_to": r.period_to,
         "expires_at": r.expires_at,
         "revoked_at": r.revoked_at,
-        "public_token": r.public_token,
+        "created_at": r.created_at,
     } for r in rows]
 
 
@@ -213,8 +214,9 @@ async def create_report(student_id: UUID, data: ReportIn, session=Depends(get_db
                         user: User = Depends(require_role("teacher"))):
     await _allowed(session, user, student_id)
     to = data.period_to or datetime.utcnow().date()
-    frm = data.period_from or (to - timedelta(days=30))
-    if frm >= to:
+    # Включительный период: default 30 календарных дат, однодневный допустим.
+    frm = data.period_from or (to - timedelta(days=29))
+    if frm > to:
         raise HTTPException(422, "Некорректный период")
     unknown = set(data.sections_visibility) - _SECTIONS
     if unknown:
@@ -227,7 +229,7 @@ async def create_report(student_id: UUID, data: ReportIn, session=Depends(get_db
     report = StudentReport(
         student_id=student_id, created_by_id=user.id, period_from=frm, period_to=to,
         sections_visibility=data.sections_visibility,
-        token_hash=hash_report_token(token), public_token=token, expires_at=data.expires_at)
+        token_hash=hash_report_token(token), expires_at=data.expires_at)
     session.add(report)
     await session.flush()
     payload = await create_snapshot(session, report, teacher_id=teacher_id)

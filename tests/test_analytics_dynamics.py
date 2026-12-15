@@ -1149,3 +1149,105 @@ async def test_dynamics_task_number_uses_exam_number(
     assert cell["task_id"] == task_id
     # Другие номера остались своими.
     assert {task["number"] for task in body["task_heatmap"]["tasks"]} == {2, 11}
+
+async def test_dynamics_trainer_draft_counts_as_stat_eligible(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """trainer-черновик — точка/баллы динамики, exam-черновик — только live."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "group_id": group_id, "mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    trainer_assignment_id = trainer.json()["id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": trainer_assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    for task, answer in zip(started["tasks"], ["42", "ABC"]):
+        checked = await client.post(
+            f"/api/v1/attempts/{attempt_id}/check",
+            json={"task_id": task["task_id"], "user_answer": answer},
+            headers=student_headers,
+        )
+        assert checked.status_code == 200, checked.text
+
+    body = await _dynamics(client, teacher_headers, mode="trainer")
+    assert body["denominator"]["attempts_count"] == 1
+    assert body["denominator"]["finished_count"] == 0
+    assert body["denominator"]["draft_count"] == 1
+    assert body["denominator"]["stat_eligible_count"] == 1
+    point = body["attempts"][0]
+    assert point["attempt_id"] == attempt_id
+    assert point["is_finished"] is False
+    assert point["is_draft"] is True
+    assert point["stat_eligible"] is True
+    assert point["score"] == 2.0
+    assert point["execution_time_minutes"] is None
+    assert point["selected_by_rule"] is True
+    series = body["group_time_series"][0]
+    assert series["started"] == 1
+    assert series["completed"] == 0
+    assert series["trainer_drafts"] == 1
+    assert series["live"] == 0
+    assert series["attempts"] == 1
+    assert series["avg_score"] == 100.0
+
+    # Контрольный черновик того же варианта остаётся live-only.
+    exam_assignment_id = await create_assignment(
+        client, teacher_headers, template_id, group_id
+    )
+    exam_started = await client.post(
+        "/api/v1/attempts/start",
+        json={"assignment_id": exam_assignment_id},
+        headers=student_headers,
+    )
+    assert exam_started.status_code in (200, 201), exam_started.text
+    control = await _dynamics(client, teacher_headers, mode="control")
+    assert control["denominator"]["attempts_count"] == 0
+    assert control["denominator"]["live_count"] == 1
+    assert control["group_time_series"][0]["live"] == 1
+
+
+async def test_dynamics_trainer_draft_and_finished_attempt_sort_without_none_error(
+    client, teacher_headers, student_headers, enrolled_assignment
+):
+    """trainer-черновик (finished_at=None) и завершённая попытка в одном срезе."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "group_id": group_id, "mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    assignment_id = trainer.json()["id"]
+
+    finished_id, _ = await _finish(
+        client, student_headers, assignment_id, ["42", "ABC"]
+    )
+    draft = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    assert draft.get("attempt_id"), draft
+    draft_id = draft["attempt_id"]
+
+    body = await _dynamics(client, teacher_headers, mode="trainer")
+    points = body["attempts"]
+    assert {point["attempt_id"] for point in points} == {finished_id, draft_id}
+    finished_point = next(p for p in points if p["attempt_id"] == finished_id)
+    draft_point = next(p for p in points if p["attempt_id"] == draft_id)
+    assert finished_point["is_finished"] is True
+    assert draft_point["is_draft"] is True
+    assert draft_point["is_finished"] is False

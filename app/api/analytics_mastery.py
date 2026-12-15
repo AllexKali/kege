@@ -50,8 +50,11 @@ from app.services.analytics import (
     answer_has_content,
     fetch_answer_attachment_flags,
     fetch_subject_attempts_for_rule,
+    load_assignment_modes,
     load_subject_baseline_aggregates,
 )
+from app.services.attempt_scoring import load_selection_scores_by_attempt
+from app.services.stat_eligibility import stat_eligible_sql
 
 router = APIRouter(prefix="/api/v1/analytics", tags=["Analytics"])
 
@@ -139,8 +142,23 @@ async def get_task_mastery_analytics(
             session, current_user, subject, parsed_modes,
             date_from=date_from, date_to=date_to,
         )
+        if not include_drafts:
+            # Фильтруем черновики до выбора правила, иначе trainer-черновик
+            # может быть выбран last/best/first и затем отброшен SQL-фильтром,
+            # теряя предыдущую завершённую попытку.
+            selection_attempts = [
+                attempt for attempt in selection_attempts
+                if attempt.finished_at is not None
+            ]
+        assignment_modes = await load_assignment_modes(session, selection_attempts)
+        selection_scores = await load_selection_scores_by_attempt(
+            session, selection_attempts, assignment_modes=assignment_modes
+        )
         allowed_attempt_ids = allowed_attempt_ids_by_rule(
-            selection_attempts, attempt_rule
+            selection_attempts,
+            attempt_rule,
+            assignment_modes=assignment_modes,
+            scores=selection_scores,
         )
 
     number_expr = func.coalesce(Task.exam_number, Task.number)
@@ -163,6 +181,11 @@ async def get_task_mastery_analytics(
     )
     if not include_drafts:
         stmt = stmt.where(TestAttempt.finished_at.isnot(None))
+    else:
+        # Mode-aware: trainer-черновики участвуют, live-only exam/simulation — нет.
+        stmt = stmt.where(stat_eligible_sql(
+            TestAttempt, func.coalesce(Assignment.mode, "exam")
+        ))
     # Единый контракт периода: по TestAttempt, как в overview/baseline/tasks-stats.
     if date_from is not None:
         stmt = stmt.where(

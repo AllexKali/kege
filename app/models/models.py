@@ -875,7 +875,6 @@ class StudentReport(Base):
     period_to: Mapped[date] = mapped_column(Date, nullable=False)
     sections_visibility: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
-    public_token: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)

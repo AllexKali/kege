@@ -7,6 +7,12 @@
  * учеников; данные приходят из `GET /api/v1/analytics/students/{id}`.
  */
 import type { StudentAnalytics, Subject } from '~/types/api'
+import {
+  assignmentModeLabel,
+  attemptStatusColor,
+  attemptStatusLabel,
+  attemptStatusTitle
+} from '~/utils/attemptStats'
 
 const open = defineModel<boolean>('open', { default: false })
 
@@ -113,7 +119,7 @@ function attemptSubject(subject: string | null): string {
         v-else-if="data"
         class="space-y-5"
       >
-        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           <div class="rounded-xl border border-default p-3">
             <p class="text-2xl font-semibold text-highlighted">
               {{ data.total_attempts }}
@@ -127,7 +133,31 @@ function attemptSubject(subject: string | null): string {
               {{ data.finished_attempts }}
             </p>
             <p class="text-xs text-muted">
-              сдано
+              завершено физически
+            </p>
+          </div>
+          <div class="rounded-xl border border-default p-3">
+            <p class="text-2xl font-semibold text-highlighted">
+              {{ data.stat_eligible_attempts_count }}
+            </p>
+            <p class="text-xs text-muted">
+              в статистике (завершённые + черновики тренажёра)
+            </p>
+          </div>
+          <div class="rounded-xl border border-default p-3">
+            <p class="text-2xl font-semibold text-info">
+              {{ data.draft_attempts_count }}
+            </p>
+            <p class="text-xs text-muted">
+              черновики тренажёра (учтены)
+            </p>
+          </div>
+          <div class="rounded-xl border border-default p-3">
+            <p class="text-2xl font-semibold text-warning">
+              {{ data.live_attempts_count }}
+            </p>
+            <p class="text-xs text-muted">
+              live-only (не в зачёте)
             </p>
           </div>
           <div class="rounded-xl border border-default p-3">
@@ -135,7 +165,7 @@ function attemptSubject(subject: string | null): string {
               {{ data.average_score.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) }}
             </p>
             <p class="text-xs text-muted">
-              средний балл
+              средний балл (в статистике)
             </p>
           </div>
           <div class="rounded-xl border border-default p-3">
@@ -178,7 +208,10 @@ function attemptSubject(subject: string | null): string {
                   Предмет
                 </th>
                 <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Завершена
+                  Режим / статус
+                </th>
+                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                  Дата
                 </th>
                 <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
                   Балл
@@ -195,13 +228,14 @@ function attemptSubject(subject: string | null): string {
                 class="border-t border-default"
               >
                 <td class="px-3 py-2 text-toned">
-                  <span class="inline-flex items-center gap-2">
+                  <span class="inline-flex flex-wrap items-center gap-2">
                     <UBadge
-                      v-if="!attempt.finished_at"
-                      label="не сдана"
-                      color="warning"
+                      v-if="!attempt.is_finished"
+                      :label="attemptStatusLabel(attempt)"
+                      :color="attemptStatusColor(attempt)"
                       variant="subtle"
                       size="sm"
+                      :title="attemptStatusTitle(attempt)"
                     />
                     {{ attempt.variant_title ?? `Вариант #${attempt.test_template_id}` }}
                   </span>
@@ -209,10 +243,34 @@ function attemptSubject(subject: string | null): string {
                 <td class="px-3 py-2 text-muted">
                   {{ attemptSubject(attempt.subject) }}
                 </td>
-                <td class="px-3 py-2 text-muted whitespace-nowrap">
-                  {{ formatDateTime(attempt.finished_at ?? attempt.started_at) }}
+                <td class="px-3 py-2 whitespace-nowrap">
+                  <span class="block text-xs text-muted">{{ assignmentModeLabel(attempt.mode) }}</span>
+                  <UBadge
+                    :label="attemptStatusLabel(attempt)"
+                    :color="attemptStatusColor(attempt)"
+                    variant="subtle"
+                    size="sm"
+                    :title="attemptStatusTitle(attempt)"
+                  />
                 </td>
-                <td class="px-3 py-2 text-right font-mono text-toned">
+                <td
+                  class="px-3 py-2 text-muted whitespace-nowrap"
+                  :title="attempt.is_finished
+                    ? 'Дата завершения попытки'
+                    : 'Попытка не завершена: показана дата начала; длительность не отображается'"
+                >
+                  {{ formatDateTime(attempt.finished_at ?? attempt.started_at) }}
+                  <span
+                    v-if="!attempt.is_finished"
+                    class="block text-xs text-muted"
+                  >длительность: —</span>
+                </td>
+                <td
+                  class="px-3 py-2 text-right font-mono text-toned"
+                  :title="attempt.stat_eligible
+                    ? 'Балл stat-eligible попытки (завершённая или черновик тренажёра)'
+                    : 'Live-only попытка не входит в итоговый балл'"
+                >
                   {{ attempt.score ?? '—' }}
                 </td>
                 <td

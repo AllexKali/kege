@@ -7,7 +7,7 @@ from typing import Dict, Optional
 import uuid
 
 from fastapi import HTTPException
-from sqlalchemy import and_, func, literal_column, or_, select
+from sqlalchemy import and_, case, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import (
@@ -18,7 +18,22 @@ from app.api.access import (
 )
 from app.api.score_scales import convert_primary_score
 from app.core.grading import STATUS_AWAITING_REVIEW, task_max_points_for
+from app.services.answer_content import (
+    answer_has_content,
+    fetch_answer_attachment_flags,
+)
 from app.services.attempt_finalizer import finalize_expired_attempts
+from app.services.attempt_scoring import load_selection_scores_by_attempt
+from app.services.stat_eligibility import (
+    attempt_is_live_only,
+    attempt_is_stat_eligible,
+    attempt_mode,
+    attempt_stat_eligible,
+    is_trainer_mode,
+    live_only_sql,
+    normalize_mode,
+    stat_eligible_sql,
+)
 from app.core.mastery import (
     Aggregate,
     Observation,
@@ -147,50 +162,6 @@ def validate_date_range(date_from, date_to) -> None:
         raise HTTPException(status_code=422, detail="date_from не может быть больше date_to")
 
 
-def _value_has_content(value) -> bool:
-    if value is None:
-        return False
-    if isinstance(value, str):
-        return bool(value.strip())
-    if isinstance(value, dict):
-        return any(_value_has_content(item) for item in value.values())
-    if isinstance(value, (list, tuple, set)):
-        return any(_value_has_content(item) for item in value)
-    return True
-
-
-def answer_has_content(
-    answer: Optional[StudentAnswer],
-    *,
-    has_attachments: bool = False,
-) -> bool:
-    """Есть ли у ответа фактическое содержимое (не пустой черновик).
-
-    Учитываются текстовый ответ, код, комментарий, непустой payload, вложения,
-    а также выставленные баллы/вердикт оценки — оценённый ответ не должен
-    маскироваться под «нет ответа».
-    """
-    if answer is None:
-        return False
-    if (answer.user_answer or "").strip():
-        return True
-    if (answer.code or "").strip():
-        return True
-    if (answer.comment or "").strip():
-        return True
-    if _value_has_content(answer.payload):
-        return True
-    if has_attachments:
-        return True
-    if (answer.points or 0) > 0:
-        return True
-    if answer.is_correct:
-        return True
-    if answer.status in ("correct", "partial"):
-        return True
-    return False
-
-
 def answer_content_sql_condition():
     """SQL-версия ``answer_has_content`` для фильтрации до загрузки строк.
 
@@ -236,21 +207,6 @@ def accessible_students_subquery(current_user: User):
         .where(Group.teacher_id == current_user.id)
     )
     return owned.union(grouped).subquery()
-
-
-async def fetch_answer_attachment_flags(
-    session: AsyncSession,
-    answer_ids: list[uuid.UUID],
-) -> set[uuid.UUID]:
-    """id ответов, у которых есть вложения (один запрос, без N+1)."""
-    if not answer_ids:
-        return set()
-    rows = await session.execute(
-        select(AnswerAttachment.answer_id)
-        .where(AnswerAttachment.answer_id.in_(answer_ids))
-        .distinct()
-    )
-    return set(rows.scalars().all())
 
 
 def status_for_points(points: Optional[float], max_points: float, raw_status: Optional[str], has_answer: bool) -> str:
@@ -546,19 +502,44 @@ async def fetch_all_time_attempt_counts(
     }
 
 
-def pick_attempts_by_rule(attempts: list, attempt_rule: str) -> list:
-    """Чистый выбор завершённых попыток по правилу (включая попытки без ответов)."""
-    finished = [a for a in attempts if a.finished_at is not None]
-    if not finished:
+def pick_attempts_by_rule(
+    attempts: list,
+    attempt_rule: str,
+    *,
+    assignment_modes: Optional[Dict[int, Optional[str]]] = None,
+    scores: Optional[Dict[uuid.UUID, Optional[float]]] = None,
+) -> list:
+    """Выбор stat-eligible попыток по правилу (включая попытки без ответов).
+
+    Для контроля (``exam``/``simulation``) берутся только завершённые попытки
+    (историческое поведение ``*_finished``); для ``trainer`` наравне с
+    завершёнными участвуют сохранённые черновики. ``scores`` — карта
+    производных баллов trainer-черновиков (из graded ``StudentAnswer.points``):
+    если ключ есть в карте, устаревший ``attempt.score`` не используется.
+    """
+    eligible = [
+        a for a in attempts
+        if attempt_stat_eligible(a, assignment_modes=assignment_modes)
+    ]
+    if not eligible:
         return []
+    moment = lambda a: (a.finished_at or a.started_at, a.started_at, str(a.id))
+
+    def effective_score(a):
+        if scores is not None and a.id in scores:
+            return scores[a.id]
+        return a.score
+
     if attempt_rule == "first_finished":
-        return [min(finished, key=lambda a: (a.finished_at, a.started_at, str(a.id)))]
+        return [min(eligible, key=moment)]
     if attempt_rule == "best_finished":
         return [
             max(
-                finished,
+                eligible,
                 key=lambda a: (
-                    a.score if a.score is not None else float("-inf"),
+                    effective_score(a)
+                    if effective_score(a) is not None
+                    else float("-inf"),
                     a.finished_at or a.started_at,
                     a.started_at,
                     str(a.id),
@@ -566,22 +547,25 @@ def pick_attempts_by_rule(attempts: list, attempt_rule: str) -> list:
             )
         ]
     if attempt_rule == "all":
-        return sorted(
-            finished,
-            key=lambda a: (a.finished_at or a.started_at, a.started_at, str(a.id)),
-        )
-    return [max(finished, key=lambda a: (a.finished_at or a.started_at, a.started_at, str(a.id)))]
+        return sorted(eligible, key=moment)
+    return [max(eligible, key=moment)]
 
 
 def allowed_attempt_ids_by_rule(
-    attempts: list, attempt_rule: str, *, by_series: bool = False
+    attempts: list,
+    attempt_rule: str,
+    *,
+    by_series: bool = False,
+    assignment_modes: Optional[Dict[int, Optional[str]]] = None,
+    scores: Optional[Dict[uuid.UUID, Optional[float]]] = None,
 ) -> Optional[set[uuid.UUID]]:
     """id попыток, выбранных правилом; ``None`` для ``all`` (без фильтра).
 
     По умолчанию группировка идёт по ``(student_id, assignment_id,
     test_template_id)`` (семантика overview/task-mastery). ``by_series=True``
     группирует по ``(student_id, test_template_id)`` — серия пересдач
-    динамики, не зависящая от назначения.
+    динамики, не зависящая от назначения. В выбор участвуют stat-eligible
+    попытки: завершённые и, для ``trainer``, сохранённые черновики.
     """
     if attempt_rule == "all":
         return None
@@ -598,9 +582,29 @@ def allowed_attempt_ids_by_rule(
         grouped[key].append(attempt)
     allowed: set[uuid.UUID] = set()
     for group in grouped.values():
-        for attempt in pick_attempts_by_rule(group, attempt_rule):
+        for attempt in pick_attempts_by_rule(
+            group, attempt_rule, assignment_modes=assignment_modes, scores=scores
+        ):
             allowed.add(attempt.id)
     return allowed
+
+
+async def load_assignment_modes(
+    session: AsyncSession,
+    attempts: list,
+) -> Dict[int, Optional[str]]:
+    """Карта ``assignment_id -> mode`` для Python-фильтрации попыток."""
+    assignment_ids = {
+        attempt.assignment_id
+        for attempt in attempts
+        if getattr(attempt, "assignment_id", None) is not None
+    }
+    if not assignment_ids:
+        return {}
+    rows = (await session.execute(
+        select(Assignment.id, Assignment.mode).where(Assignment.id.in_(assignment_ids))
+    )).all()
+    return {aid: mode for aid, mode in rows}
 
 
 async def fetch_subject_attempts_for_rule(
@@ -681,7 +685,20 @@ async def load_subject_baseline_aggregates(
             date_from=date_from, date_to=date_to,
             date_by_started_only=date_by_started_only,
         )
-        allowed_attempt_ids = allowed_attempt_ids_by_rule(attempts, attempt_rule)
+        if not include_drafts:
+            # include_drafts=false не должен давать trainer-черновику перекрыть
+            # завершённую попытку в last/best/first до SQL-фильтра finished_at.
+            attempts = [a for a in attempts if a.finished_at is not None]
+        assignment_modes = await load_assignment_modes(session, attempts)
+        selection_scores = await load_selection_scores_by_attempt(
+            session, attempts, assignment_modes=assignment_modes
+        )
+        allowed_attempt_ids = allowed_attempt_ids_by_rule(
+            attempts,
+            attempt_rule,
+            assignment_modes=assignment_modes,
+            scores=selection_scores,
+        )
 
     stmt = (
         select(
@@ -704,6 +721,12 @@ async def load_subject_baseline_aggregates(
     )
     if not include_drafts:
         stmt = stmt.where(TestAttempt.finished_at.isnot(None))
+    else:
+        # Mode-aware: trainer-черновики stat-eligible, незавершённые
+        # exam/simulation остаются live-only и в baseline не попадают.
+        stmt = stmt.where(stat_eligible_sql(
+            TestAttempt, func.coalesce(Assignment.mode, "exam")
+        ))
     # Период — по TestAttempt. По умолчанию контракт overview/task-mastery/tasks-stats,
     # для динамики обе границы идут по started_at.
     start = _dt_start(date_from)
@@ -765,8 +788,10 @@ def select_attempts_for_row(
     attempt_rule: str,
     date_from=None,
     date_to=None,
+    assignment_modes: Optional[Dict[int, Optional[str]]] = None,
+    scores: Optional[Dict[uuid.UUID, Optional[float]]] = None,
 ) -> tuple[list[TestAttempt], Optional[TestAttempt], int, Optional[TestAttempt]]:
-    """Выбранные завершённые попытки, попытка для отображения, их число и последняя любая."""
+    """Выбранные stat-eligible попытки, попытка для отображения, число завершённых и последняя любая."""
     start = _dt_start(date_from)
     end = _dt_end_exclusive(date_to)
     filtered = []
@@ -782,13 +807,17 @@ def select_attempts_for_row(
                 in_period = False
         if in_period:
             filtered.append(a)
-    finished = [a for a in filtered if a.finished_at is not None]
-    finished_count = len(finished)
+    finished_count = sum(1 for a in filtered if a.finished_at is not None)
     latest_any = filtered[-1] if filtered else None
-    if not finished:
-        return [], None, finished_count, latest_any
     # Общий helper с детерминированным tie-breaker (str(id)), как в других срезах.
-    picked = pick_attempts_by_rule(finished, attempt_rule)
+    # Для trainer сюда попадают и сохранённые черновики, для контроля — только
+    # завершённые попытки.
+    picked = pick_attempts_by_rule(
+        filtered,
+        attempt_rule,
+        assignment_modes=assignment_modes,
+        scores=scores,
+    )
     display = picked[-1] if picked else None
     return picked, display, finished_count, latest_any
 
@@ -912,6 +941,7 @@ async def build_variant_overview(
     date_to=None,
     page: int = 1,
     page_size: int = 50,
+    paginate: bool = True,
 ) -> dict:
     if attempt_rule not in ATTEMPT_RULES:
         raise HTTPException(status_code=422, detail='Некорректный attempt_rule')
@@ -919,7 +949,7 @@ async def build_variant_overview(
         raise HTTPException(status_code=422, detail='Некорректный status')
     if mode not in MODE_FILTERS:
         raise HTTPException(status_code=422, detail='Некорректный mode')
-    if page < 1 or page_size < 1 or page_size > 200:
+    if paginate and (page < 1 or page_size < 1 or page_size > 200):
         raise HTTPException(status_code=422, detail='Некорректная пагинация')
     validate_date_range(date_from, date_to)
 
@@ -931,6 +961,9 @@ async def build_variant_overview(
         mode=mode,
     )
     assignment_ids = [a.id for a in assignments]
+    assignment_modes: Dict[int, Optional[str]] = {
+        a.id: a.mode for a in assignments
+    }
     if assignment_ids:
         await finalize_expired_attempts(session, assignment_ids=assignment_ids)
     rows_scope = await build_scope_rows(
@@ -959,10 +992,10 @@ async def build_variant_overview(
         current_user,
         template.subject,
         modes=baseline_modes,
-        # Target-наблюдения overview считаются только по завершённым попыткам;
-        # baseline должен использовать тот же фильтр, иначе черновики искажают
-        # базовый уровень (особенно в режиме attempt_rule=all).
-        include_drafts=False,
+        # Target и baseline используют единое mode-aware правило: завершённые
+        # control-попытки + trainer-черновики; незавершённые exam/simulation
+        # остаются live-only и не искажают baseline.
+        include_drafts=True,
         date_from=date_from,
         date_to=date_to,
         attempt_rule=attempt_rule,
@@ -997,18 +1030,31 @@ async def build_variant_overview(
 
     needed_attempt_ids: list[uuid.UUID] = []
     per_row_selection = {}
+    selection_scores = await load_selection_scores_by_attempt(
+        session, attempts, assignment_modes=assignment_modes
+    )
     for row in rows_scope:
         key = (row['assignment_id'], row['student_id'])
+        row_mode = normalize_mode(row.get('mode'))
+        row_attempts = attempts_by_key.get(key, [])
         selected_finished, display_attempt, finished_count, latest_any = select_attempts_for_row(
-            attempts_by_key.get(key, []), attempt_rule=attempt_rule, date_from=date_from, date_to=date_to,
+            row_attempts,
+            attempt_rule=attempt_rule,
+            date_from=date_from,
+            date_to=date_to,
+            assignment_modes=assignment_modes,
+            scores=selection_scores,
         )
+        eligible_row_attempts = [
+            a for a in row_attempts
+            if attempt_is_stat_eligible(a.finished_at, row_mode)
+        ]
         per_row_selection[key] = (selected_finished, display_attempt, finished_count, latest_any)
         for a in selected_finished:
             needed_attempt_ids.append(a.id)
         if best_by_task:
-            for a in attempts_by_key.get(key, []):
-                if a.finished_at is not None:
-                    needed_attempt_ids.append(a.id)
+            for a in eligible_row_attempts:
+                needed_attempt_ids.append(a.id)
         if latest_any is not None:
             needed_attempt_ids.append(latest_any.id)
     task_ids_for_answers = [task.id for task, _ in task_rows]
@@ -1038,6 +1084,9 @@ async def build_variant_overview(
     in_progress_all = 0
     finished_scope_rows = 0
     finished_row_units = 0
+    trainer_drafts_all = 0
+    live_all = 0
+    stat_eligible_row_units = 0
     pending_all = 0
     reviewed_all = 0
     metrics_rows_count = 0
@@ -1050,11 +1099,35 @@ async def build_variant_overview(
     for row in rows_scope:
         key = (row['assignment_id'], row['student_id'])
         selected_finished, display_attempt, finished_count, latest_any = per_row_selection[key]
+        row_mode = normalize_mode(row.get('mode'))
+        row_attempts = attempts_by_key.get(key, [])
+        eligible_row_attempts = [
+            a for a in row_attempts
+            if attempt_is_stat_eligible(a.finished_at, row_mode)
+        ]
+        trainer_draft_attempts = [
+            a for a in row_attempts
+            if a.finished_at is None and is_trainer_mode(row_mode)
+        ]
+        live_only_attempts = [
+            a for a in row_attempts
+            if a.finished_at is None and not is_trainer_mode(row_mode)
+        ]
+        period_finished_count = sum(
+            1 for a in row_attempts if a.finished_at is not None
+        )
+        draft_attempts_count = len(trainer_draft_attempts)
+        live_attempts_count = len(live_only_attempts)
+        stat_eligible_attempts_count = len(eligible_row_attempts)
 
         if latest_any is not None:
             started_all += 1
         if latest_any is not None and latest_any.finished_at is None:
             in_progress_all += 1
+            if is_trainer_mode(row_mode):
+                trainer_drafts_all += 1
+            else:
+                live_all += 1
 
         # determine attempts to emit
         emit_attempts = []
@@ -1076,9 +1149,15 @@ async def build_variant_overview(
             has_graded = False
             best_map = None
             finished_in_scope: list[TestAttempt] = []
+            row_stat_eligible = bool(
+                att is not None
+                and attempt_is_stat_eligible(att.finished_at, row_mode)
+            )
             if best_by_task:
-                # attempts_by_key уже ограничены периодом в SQL
-                finished_in_scope = [a for a in attempts_by_key.get(key, []) if a.finished_at is not None]
+                # attempts_by_key уже ограничены периодом в SQL; для trainer
+                # в best_by_task участвуют и сохранённые черновики.
+                finished_in_scope = eligible_row_attempts
+                row_stat_eligible = bool(finished_in_scope)
                 best_map = _aggregate_best_by_task(
                     task_rows, finished_in_scope, answers_by_attempt, attached_answer_ids,
                 )
@@ -1118,17 +1197,27 @@ async def build_variant_overview(
 
             pending_row_count = sum(1 for flag in row_pending_flags if flag)
             if best_by_task:
-                is_finished = len(finished_in_scope) > 0
+                has_finished_physical = any(
+                    a.finished_at is not None for a in finished_in_scope
+                )
+                row_is_finished = has_finished_physical
+                row_physically_finished = has_finished_physical
+                if has_finished_physical:
+                    physical_status = 'finished'
+                elif latest_any is not None and latest_any.finished_at is None:
+                    physical_status = 'in_progress'
+                else:
+                    physical_status = 'not_started'
                 if pending_row_count:
                     result_status = 'pending_review'
-                elif is_finished:
+                elif has_finished_physical:
                     result_status = 'finished'
                 elif latest_any is not None and latest_any.finished_at is None:
                     result_status = 'in_progress'
                 else:
                     result_status = 'not_started'
                 # Знаменатель raw/distribution — только graded-ячейки, pending отдельно.
-                score = graded_points if (is_finished and has_graded) else None
+                score = graded_points if (row_stat_eligible and has_graded) else None
                 row_max_denominator = graded_max if score is not None else None
                 attempt_for_times = max(
                     finished_in_scope,
@@ -1136,13 +1225,33 @@ async def build_variant_overview(
                 ) if finished_in_scope else latest_any
                 attempt_ref_id = None
             else:
+                row_is_finished = bool(att is not None and att.finished_at is not None)
+                row_physically_finished = row_is_finished
+                if att is None:
+                    physical_status = 'not_started'
+                elif att.finished_at is not None:
+                    physical_status = 'finished'
+                else:
+                    physical_status = 'in_progress'
                 if att is not None and att.finished_at is not None:
                     result_status = attempt_display_status(att, row_statuses)
                     score = graded_points if has_graded else None
                     row_max_denominator = graded_max if score is not None else None
                     attempt_for_times = att
                     attempt_ref_id = att.id
-                elif att is not None and att.finished_at is None:
+                elif att is not None and row_stat_eligible:
+                    # Сохранённый trainer-черновик: физически незавершён,
+                    # но входит в статистику как полноценное наблюдение.
+                    # Pending-ответы классифицируются отдельно, баллы — только graded.
+                    result_status = (
+                        'pending_review' if pending_row_count else 'in_progress'
+                    )
+                    score = graded_points if has_graded else None
+                    row_max_denominator = graded_max if score is not None else None
+                    attempt_for_times = att
+                    attempt_ref_id = att.id
+                elif att is not None:
+                    # Незавершённая exam/simulation: только live-просмотр.
                     result_status = 'in_progress'
                     score = None
                     row_max_denominator = None
@@ -1162,21 +1271,33 @@ async def build_variant_overview(
                 else result_status
             )
             row_status = live_status
-            if result_status in {'finished', 'pending_review'}:
+            # Воронка finished — только по физически завершённым попыткам:
+            # pending trainer-черновик остаётся draft + pending, не finished.
+            if row_physically_finished:
                 if not row_has_finished_result:
                     finished_scope_rows += 1
                     row_has_finished_result = True
                 finished_row_units += 1
-                if result_status == 'pending_review':
+            if row_stat_eligible:
+                stat_eligible_row_units += 1
+                if pending_row_count:
                     pending_all += 1
                 else:
                     reviewed_all += 1
+            elif result_status == 'pending_review':
+                pending_all += 1
 
-            include_in_metrics = status_filter == 'all' or row_status == status_filter
-            # Черновые (in_progress) попытки остаются только в матрице для live-просмотра:
-            # их ответы не должны искажать task_acc/raw/mastery (distribution уже
-            # учитывает только завершённые/на проверке).
-            if include_in_metrics and result_status in {'finished', 'pending_review'}:
+            include_in_metrics = (
+                status_filter == 'all'
+                or row_status == status_filter
+                or (
+                    status_filter == 'pending_review'
+                    and result_status == 'pending_review'
+                )
+            )
+            # В метрики входят stat-eligible строки: завершённые control и
+            # trainer-черновики; live-only exam/simulation остаются в матрице.
+            if include_in_metrics and row_stat_eligible:
                 metrics_rows_count += 1
                 for idx, (task, order) in enumerate(task_rows):
                     st = row_statuses[idx]
@@ -1209,7 +1330,7 @@ async def build_variant_overview(
                         add_task_obs(task, st, pts or 0.0, mp, answered_at)
 
             test_score = None
-            if include_in_metrics and result_status in {'finished', 'pending_review'} and score is not None:
+            if include_in_metrics and row_stat_eligible and score is not None:
                 test_score = await _test_score_cached_local(
                     session, test_cache, template.subject, template.year, score
                 )
@@ -1226,7 +1347,7 @@ async def build_variant_overview(
             period_attempts_count = len(attempts_by_key.get(key, []))
             if best_by_task:
                 selected_attempts_count = len(finished_in_scope)
-            elif att is not None and att.finished_at is not None:
+            elif att is not None and attempt_is_stat_eligible(att.finished_at, row_mode):
                 selected_attempts_count = 1
             else:
                 selected_attempts_count = 0
@@ -1245,11 +1366,41 @@ async def build_variant_overview(
                 'mode': row.get('mode'),
                 'attempt_id': attempt_ref_id,
                 'live_attempt_id': latest_any.id if latest_any is not None else None,
+                # Метаданные физически последней попытки: фронтенд отличает
+                # новый trainer-черновик (stat-eligible) от live-only контроля.
+                'latest_attempt_mode': row_mode if latest_any is not None else None,
+                'latest_is_finished': bool(
+                    latest_any is not None and latest_any.finished_at is not None
+                ),
+                'latest_is_draft': bool(
+                    latest_any is not None and latest_any.finished_at is None
+                ),
+                'latest_is_live_only': bool(
+                    latest_any is not None
+                    and attempt_is_live_only(latest_any.finished_at, row_mode)
+                ),
+                'latest_stat_eligible': bool(
+                    latest_any is not None
+                    and attempt_is_stat_eligible(latest_any.finished_at, row_mode)
+                ),
                 'attempts_count': total_attempts,
                 'period_attempts_count': period_attempts_count,
                 'selected_attempts_count': selected_attempts_count,
                 'all_time_attempts_count': all_time_attempt_counts.get(key, 0),
                 'finished_attempts_count': finished_count,
+                'draft_attempts_count': draft_attempts_count,
+                'live_attempts_count': live_attempts_count,
+                'stat_eligible_attempts_count': stat_eligible_attempts_count,
+                'finished_count': finished_count,
+                'draft_count': draft_attempts_count,
+                'live_count': live_attempts_count,
+                'stat_eligible_count': stat_eligible_attempts_count,
+                'stat_eligible': row_stat_eligible,
+                'is_draft': bool(att is not None and att.finished_at is None),
+                'is_live_only': bool(
+                    att is not None
+                    and attempt_is_live_only(att.finished_at, row_mode)
+                ),
                 'score': score,
                 'max_score': max_score,
                 'graded_max_score': row_max_denominator,
@@ -1258,8 +1409,9 @@ async def build_variant_overview(
                 'status': row_status,
                 'result_status': result_status,
                 'live_status': live_status,
+                'physical_status': physical_status,
                 'pending_count': pending_row_count,
-                'is_finished': result_status in {'finished', 'pending_review'},
+                'is_finished': row_is_finished,
                 'execution_time_minutes': exec_minutes,
                 'started_at': attempt_for_times.started_at if attempt_for_times else None,
                 'finished_at': attempt_for_times.finished_at if attempt_for_times else None,
@@ -1288,20 +1440,42 @@ async def build_variant_overview(
             used_row_keys[suffix] += 1
             r['row_key'] = suffix if occurrence == 0 else f"{suffix}:{occurrence}"
 
-    # status filter
-    filtered_rows = [r for r in student_rows if status_filter == 'all' or r['status'] == status_filter]
+    # status filter: pending_review включает и trainer-черновик с pending-ответом
+    # (его физический status остаётся in_progress в physical_status).
+    filtered_rows = [
+        r for r in student_rows
+        if status_filter == 'all'
+        or r['status'] == status_filter
+        or (
+            status_filter == 'pending_review'
+            and r['result_status'] == 'pending_review'
+        )
+    ]
     filtered_rows.sort(key=lambda r: ((r.get('group_name') or '').lower(), (r.get('username') or '').lower(), str(r.get('student_id')), str(r.get('assignment_id')), str(r.get('attempt_id') or '')))
     total_rows = len(filtered_rows)
-    start_idx = (page - 1) * page_size
-    paged_rows = filtered_rows[start_idx:start_idx + page_size]
-    if len(paged_rows) * len(tasks_meta) > MAX_MATRIX_CELLS:
-        raise HTTPException(
-            status_code=422,
-            detail=(
-                f"Матрица слишком большая: максимум {MAX_MATRIX_CELLS} ячеек на странице, "
-                "уменьшите page_size"
-            ),
-        )
+    if paginate:
+        start_idx = (page - 1) * page_size
+        paged_rows = filtered_rows[start_idx:start_idx + page_size]
+        if len(paged_rows) * len(tasks_meta) > MAX_MATRIX_CELLS:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Матрица слишком большая: максимум {MAX_MATRIX_CELLS} ячеек на странице, "
+                    "уменьшите page_size"
+                ),
+            )
+    else:
+        # Legacy-контракт возвращает полный список без постраничной обрезки,
+        # но с тем же лимитом размера матрицы.
+        if len(filtered_rows) * len(tasks_meta) > MAX_MATRIX_CELLS:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Матрица слишком большая: максимум {MAX_MATRIX_CELLS} ячеек, "
+                    "уточните фильтры"
+                ),
+            )
+        paged_rows = filtered_rows
 
     tasks_out = []
     for t in tasks_meta:
@@ -1343,6 +1517,11 @@ async def build_variant_overview(
             'row_key': r['row_key'], 'key': r['row_key'], 'id': r['row_key'],
             'attempt_id': r['attempt_id'],
             'live_attempt_id': r['live_attempt_id'],
+            'latest_attempt_mode': r['latest_attempt_mode'],
+            'latest_is_finished': r['latest_is_finished'],
+            'latest_is_draft': r['latest_is_draft'],
+            'latest_is_live_only': r['latest_is_live_only'],
+            'latest_stat_eligible': r['latest_stat_eligible'],
             'assignment_id': r['assignment_id'],
             'assignment_group_id': r['assignment_group_id'],
             'group_id': r['group_id'], 'group_name': r['group_name'],
@@ -1354,9 +1533,21 @@ async def build_variant_overview(
             'period_attempts_count': r['period_attempts_count'],
             'selected_attempts_count': r['selected_attempts_count'],
             'all_time_attempts_count': r['all_time_attempts_count'],
+            'finished_attempts_count': r['finished_attempts_count'],
+            'draft_attempts_count': r['draft_attempts_count'],
+            'live_attempts_count': r['live_attempts_count'],
+            'stat_eligible_attempts_count': r['stat_eligible_attempts_count'],
+            'finished_count': r['finished_count'],
+            'draft_count': r['draft_count'],
+            'live_count': r['live_count'],
+            'stat_eligible_count': r['stat_eligible_count'],
+            'stat_eligible': r['stat_eligible'],
+            'is_draft': r['is_draft'],
+            'is_live_only': r['is_live_only'],
             'execution_time_minutes': r['execution_time_minutes'],
             'statuses': r['statuses'], 'points': r['points'], 'answers': r['answers'],
             'status': r['status'], 'result_status': r['result_status'], 'live_status': r['live_status'],
+            'physical_status': r['physical_status'],
             'pending_count': r['pending_count'], 'raw_score_percent': r['raw_score_percent'],
             'graded_max_score': r['graded_max_score'], 'cells': r['cells'],
         })
@@ -1374,13 +1565,25 @@ async def build_variant_overview(
         rows[0]['all_time_attempts_count'] for rows in filtered_by_key.values()
     )
     denominator_selected_attempts = sum(r['selected_attempts_count'] for r in filtered_rows)
+    denominator_finished_attempts = sum(
+        rows[0]['finished_attempts_count'] for rows in filtered_by_key.values()
+    )
+    denominator_draft_attempts = sum(
+        rows[0]['draft_attempts_count'] for rows in filtered_by_key.values()
+    )
+    denominator_live_attempts = sum(
+        rows[0]['live_attempts_count'] for rows in filtered_by_key.values()
+    )
+    denominator_stat_eligible_attempts = sum(
+        rows[0]['stat_eligible_attempts_count'] for rows in filtered_by_key.values()
+    )
     if attempt_rule == 'all':
         denominator_attempts_legacy = sum(len(rows) for rows in filtered_by_key.values())
     else:
         denominator_attempts_legacy = sum(
             rows[0]['period_attempts_count'] for rows in filtered_by_key.values()
         )
-    return {
+    result = {
         'context': {
             'test_template_id': template.id, 'variant_title': template.title, 'subject': template.subject,
             'assignment_id': assignment_id, 'group_id': group_id, 'without_group': without_group,
@@ -1397,6 +1600,14 @@ async def build_variant_overview(
             'period_attempts_count': denominator_period_attempts,
             'selected_attempts_count': denominator_selected_attempts,
             'attempts_all_time_count': denominator_all_time_attempts,
+            'finished_attempts_count': denominator_finished_attempts,
+            'draft_attempts_count': denominator_draft_attempts,
+            'live_attempts_count': denominator_live_attempts,
+            'stat_eligible_attempts_count': denominator_stat_eligible_attempts,
+            'finished_count': denominator_finished_attempts,
+            'draft_count': denominator_draft_attempts,
+            'live_count': denominator_live_attempts,
+            'stat_eligible_count': denominator_stat_eligible_attempts,
             'rows_count': total_rows,
             'metrics_rows_count': metrics_rows_count,
         },
@@ -1405,8 +1616,11 @@ async def build_variant_overview(
             'started': {'count': started_all, 'total': assigned},
             'in_progress': {'count': in_progress_all, 'total': assigned},
             'finished': {'count': finished_scope_rows, 'total': assigned},
-            'pending_review': {'count': pending_all, 'total': finished_row_units},
-            'reviewed': {'count': reviewed_all, 'total': finished_row_units},
+            'trainer_drafts': {'count': trainer_drafts_all, 'total': assigned},
+            'live': {'count': live_all, 'total': assigned},
+            'stat_eligible': {'count': stat_eligible_row_units, 'total': assigned},
+            'pending_review': {'count': pending_all, 'total': stat_eligible_row_units},
+            'reviewed': {'count': reviewed_all, 'total': stat_eligible_row_units},
         },
         'tasks': tasks_out,
         'matrix': {
@@ -1415,11 +1629,26 @@ async def build_variant_overview(
                 'student_id': r['student_id'], 'username': r['username'], 'group_id': r['group_id'],
                 'assignment_group_id': r['assignment_group_id'],
                 'group_name': r['group_name'], 'assignment_id': r['assignment_id'],
-                'attempt_id': r['attempt_id'], 'status': r['status'],
+                'attempt_id': r['attempt_id'],
+                'latest_attempt_mode': r['latest_attempt_mode'],
+                'latest_is_finished': r['latest_is_finished'],
+                'latest_is_draft': r['latest_is_draft'],
+                'latest_is_live_only': r['latest_is_live_only'],
+                'latest_stat_eligible': r['latest_stat_eligible'],
+                'status': r['status'],
+                'is_finished': r['is_finished'],
                 'result_status': r['result_status'], 'live_status': r['live_status'],
+                'physical_status': r['physical_status'],
                 'attempts_count': r['attempts_count'],
                 'period_attempts_count': r['period_attempts_count'],
                 'selected_attempts_count': r['selected_attempts_count'],
+                'finished_attempts_count': r['finished_attempts_count'],
+                'draft_attempts_count': r['draft_attempts_count'],
+                'live_attempts_count': r['live_attempts_count'],
+                'stat_eligible_attempts_count': r['stat_eligible_attempts_count'],
+                'stat_eligible': r['stat_eligible'],
+                'is_draft': r['is_draft'],
+                'is_live_only': r['is_live_only'],
             } for r in paged_rows],
             'tasks': [{'order': t['order'], 'number': t['number'], 'max_points': t['max_points']} for t in tasks_meta],
             'cells': {r['row_key']: r['cells'] for r in paged_rows},
@@ -1430,14 +1659,32 @@ async def build_variant_overview(
             'student_id': r['student_id'], 'username': r['username'], 'group_id': r['group_id'], 'group_name': r['group_name'],
             'assignment_id': r['assignment_id'], 'assignment_group_id': r['assignment_group_id'],
             'attempt_id': r['attempt_id'], 'live_attempt_id': r['live_attempt_id'],
+            'latest_attempt_mode': r['latest_attempt_mode'],
+            'latest_is_finished': r['latest_is_finished'],
+            'latest_is_draft': r['latest_is_draft'],
+            'latest_is_live_only': r['latest_is_live_only'],
+            'latest_stat_eligible': r['latest_stat_eligible'],
             'attempts_count': r['attempts_count'],
             'period_attempts_count': r['period_attempts_count'],
             'selected_attempts_count': r['selected_attempts_count'],
             'all_time_attempts_count': r['all_time_attempts_count'],
+            'finished_attempts_count': r['finished_attempts_count'],
+            'draft_attempts_count': r['draft_attempts_count'],
+            'live_attempts_count': r['live_attempts_count'],
+            'stat_eligible_attempts_count': r['stat_eligible_attempts_count'],
+            'finished_count': r['finished_count'],
+            'draft_count': r['draft_count'],
+            'live_count': r['live_count'],
+            'stat_eligible_count': r['stat_eligible_count'],
+            'stat_eligible': r['stat_eligible'],
+            'is_draft': r['is_draft'],
+            'is_live_only': r['is_live_only'],
             'score': r['score'], 'max_score': r['max_score'], 'graded_max_score': r['graded_max_score'],
             'raw_score_percent': r['raw_score_percent'], 'test_score': r['test_score'],
             'execution_time_minutes': r['execution_time_minutes'], 'status': r['status'],
+            'is_finished': r['is_finished'],
             'result_status': r['result_status'], 'live_status': r['live_status'],
+            'physical_status': r['physical_status'],
             'pending_count': r['pending_count'],
             'started_at': r['started_at'], 'finished_at': r['finished_at'],
         } for r in paged_rows],
@@ -1445,8 +1692,15 @@ async def build_variant_overview(
         'group_id': group_id, 'mode': next(iter(modes)) if len(modes) == 1 else None,
         'max_score': max_score, 'assigned_count': assigned, 'submissions_count': legacy_submissions_count,
         'submissions': submissions,
-        'pagination': {'page': page, 'page_size': page_size, 'total_rows': total_rows, 'total_pages': (total_rows + page_size - 1)//page_size},
     }
+    if paginate:
+        result['pagination'] = {
+            'page': page,
+            'page_size': page_size,
+            'total_rows': total_rows,
+            'total_pages': (total_rows + page_size - 1)//page_size,
+        }
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1700,13 +1954,13 @@ async def fetch_dynamics_attempts(
     date_from=None,
     date_to=None,
 ) -> list[tuple[TestAttempt, TestTemplate, Optional[Assignment]]]:
-    """Завершённые попытки среза динамики: только доступные ученики и предмет.
+    """Stat-eligible попытки среза динамики: доступные ученики и предмет.
 
     Период задаёт когорту по дате начала: ``started_at >= date_from`` и
     ``started_at < date_to + 1 день`` (день включительно, naive UTC). Возвращаются
-    только завершённые попытки этой когорты, в том числе начатые в периоде и
-    завершённые позже ``date_to``; начатые до периода исключаются, даже если
-    завершены внутри него.
+    stat-eligible попытки этой когорты: завершённые и trainer-черновики; live-only
+    незавершённые exam/simulation в точки/метрики не попадают (видны только в
+    счётчиках period/group_time_series).
     """
     stmt = (
         select(TestAttempt, TestTemplate, Assignment)
@@ -1714,7 +1968,7 @@ async def fetch_dynamics_attempts(
         .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
         .where(
             TestTemplate.subject == subject,
-            TestAttempt.finished_at.isnot(None),
+            stat_eligible_sql(TestAttempt, func.coalesce(Assignment.mode, "exam")),
         )
     )
     modes = mode_query_values(mode)
@@ -1751,11 +2005,12 @@ async def fetch_dynamics_attempts(
                 "Уточните период, вариант, группу или ученика"
             ),
         )
-    # Точки сортируются по finished_at, started_at, attempt_id — как в
-    # pick_attempts_by_rule, чтобы выбор попытки не зависел от плана запроса.
+    # Точки сортируются по моменту (finished_at или started_at для trainer-
+    # черновика), started_at, attempt_id — как в pick_attempts_by_rule. Нельзя
+    # сравнивать None (черновик) с datetime (завершённая попытка).
     rows.sort(
         key=lambda row: (
-            row[0].finished_at,
+            row[0].finished_at or row[0].started_at,
             row[0].started_at,
             str(row[0].id),
         )
@@ -1817,11 +2072,31 @@ async def fetch_dynamics_period_counts(
     применяется — это показатель активности среза.
     """
     period = func.date_trunc(granularity, TestAttempt.started_at)
+    mode_expr = func.coalesce(Assignment.mode, "exam")
+    trainer_draft_expr = func.sum(case(
+        (
+            and_(TestAttempt.finished_at.is_(None), mode_expr == "trainer"),
+            1,
+        ),
+        else_=0,
+    ))
+    live_expr = func.sum(case(
+        (
+            and_(
+                TestAttempt.finished_at.is_(None),
+                mode_expr != "trainer",
+            ),
+            1,
+        ),
+        else_=0,
+    ))
     stmt = (
         select(
             period,
             func.count(TestAttempt.id),
             func.count(TestAttempt.finished_at),
+            trainer_draft_expr,
+            live_expr,
         )
         .join(TestTemplate, TestTemplate.id == TestAttempt.test_template_id)
         .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
@@ -1852,11 +2127,22 @@ async def fetch_dynamics_period_counts(
         stmt = stmt.where(TestAttempt.student_id.in_(select(accessible.c.student_id)))
     stmt = stmt.group_by(period).order_by(period)
     rows = (await session.execute(stmt)).all()
-    return {
-        period_start.date(): {"started": int(started), "completed": int(completed)}
-        for period_start, started, completed in rows
-        if period_start is not None
-    }
+    out: Dict[date, dict] = {}
+    for period_start, started, completed, trainer_drafts, live in rows:
+        if period_start is None:
+            continue
+        started_count = int(started or 0)
+        completed_count = int(completed or 0)
+        draft_count = int(trainer_drafts or 0)
+        live_count = int(live or 0)
+        out[period_start.date()] = {
+            "started": started_count,
+            "completed": completed_count,
+            "trainer_drafts": draft_count,
+            "live": live_count,
+            "stat_eligible": started_count - live_count,
+        }
+    return out
 
 
 async def build_dynamics_report(
@@ -1949,14 +2235,29 @@ async def build_dynamics_report(
         date_to=date_to,
     )
 
-    # Серии пересдач и выбранные правилом попытки.
+    # Серии пересдач и выбранные правилом stat-eligible попытки.
     attempts_by_series: Dict[str, list[TestAttempt]] = defaultdict(list)
-    for attempt, row_template, _ in rows:
+    assignment_modes: Dict[int, Optional[str]] = {}
+    for attempt, row_template, row_assignment in rows:
         key = dynamics_series_key(attempt.student_id, row_template.subject, attempt.test_template_id)
         attempts_by_series[key].append(attempt)
+        if attempt.assignment_id is not None:
+            assignment_modes[attempt.assignment_id] = (
+                row_assignment.mode if row_assignment is not None else None
+            )
+    selection_scores = await load_selection_scores_by_attempt(
+        session,
+        [attempt for attempt, _, _ in rows],
+        assignment_modes=assignment_modes,
+    )
     selected_attempt_ids: set[uuid.UUID] = set()
     for series_attempts in attempts_by_series.values():
-        for attempt in pick_attempts_by_rule(series_attempts, attempt_rule):
+        for attempt in pick_attempts_by_rule(
+            series_attempts,
+            attempt_rule,
+            assignment_modes=assignment_modes,
+            scores=selection_scores,
+        ):
             selected_attempt_ids.add(attempt.id)
 
     template_ids = sorted({attempt.test_template_id for attempt, _, _ in rows})
@@ -2016,15 +2317,25 @@ async def build_dynamics_report(
             date_to=date_to,
             date_by_started_only=True,
         )
+        baseline_assignment_modes = await load_assignment_modes(
+            session, baseline_attempts
+        )
+        baseline_selection_scores = await load_selection_scores_by_attempt(
+            session, baseline_attempts, assignment_modes=baseline_assignment_modes
+        )
         baseline_allowed_ids = allowed_attempt_ids_by_rule(
-            baseline_attempts, attempt_rule, by_series=True
+            baseline_attempts,
+            attempt_rule,
+            by_series=True,
+            assignment_modes=baseline_assignment_modes,
+            scores=baseline_selection_scores,
         )
     baseline_by_number = await load_subject_baseline_aggregates(
         session,
         current_user,
         subject,
         modes=baseline_modes,
-        include_drafts=False,
+        include_drafts=True,
         date_from=date_from,
         date_to=date_to,
         attempt_rule=attempt_rule,
@@ -2086,7 +2397,13 @@ async def build_dynamics_report(
         graded_max = 0.0
         graded_count = 0
         pending_count = 0
+        seen_task_ids: set[uuid.UUID] = set()
         for task, order in tasks_by_template.get(attempt.test_template_id, []):
+            # Наблюдение уникально по паре (attempt_id, task_id): дубли позиций
+            # одного задания не должны удваивать вклад попытки.
+            if task.id in seen_task_ids:
+                continue
+            seen_task_ids.add(task.id)
             max_points = task_max_points_for(task.number, task.key, task.max_score)
             answer = answer_map.get(task.id)
             has_answer = answer is not None and answer_has_content(
@@ -2166,6 +2483,10 @@ async def build_dynamics_report(
                 "attempt_number": attempt.attempt_number,
                 "started_at": attempt.started_at,
                 "finished_at": attempt.finished_at,
+                "is_finished": attempt.finished_at is not None,
+                "is_draft": attempt.finished_at is None,
+                "status": "finished" if attempt.finished_at is not None else "in_progress",
+                "stat_eligible": True,
                 "execution_time_minutes": execution_minutes,
                 "score": round(earned_points, 2),
                 "graded_max_score": round(graded_max, 2),
@@ -2365,6 +2686,9 @@ async def build_dynamics_report(
             counts = period_counts.get(period_start, {})
             started = counts.get("started", 0)
             completed = counts.get("completed", 0)
+            trainer_drafts = counts.get("trainer_drafts", 0)
+            live_only = counts.get("live", 0)
+            stat_eligible = counts.get("stat_eligible", 0)
             scored_attempts = sum(
                 1 for point in period_points if point["graded_count"] > 0
             )
@@ -2394,6 +2718,9 @@ async def build_dynamics_report(
                     ).isoformat(),
                     "started": started,
                     "completed": completed,
+                    "trainer_drafts": trainer_drafts,
+                    "live": live_only,
+                    "stat_eligible": stat_eligible,
                     "completion_rate": (
                         round(completed / started * 100, 1) if started > 0 else None
                     ),
@@ -2426,6 +2753,16 @@ async def build_dynamics_report(
     graded_student_ids = {
         point["student_id"] for point in selected_points if point["graded_count"] > 0
     }
+    period_finished_total = sum(
+        item["completed"] for item in period_counts.values()
+    )
+    period_trainer_drafts_total = sum(
+        item["trainer_drafts"] for item in period_counts.values()
+    )
+    period_live_total = sum(item["live"] for item in period_counts.values())
+    period_stat_eligible_total = sum(
+        item["stat_eligible"] for item in period_counts.values()
+    )
     modes_out = mode_query_values(mode) or ["exam", "simulation", "trainer"]
     return {
         "context": {
@@ -2445,8 +2782,17 @@ async def build_dynamics_report(
         },
         "period_granularity": period_granularity,
         "denominator": {
-            # Реальные завершённые попытки среза (каждая точка — TestAttempt).
+            # Stat-eligible попытки среза (каждая точка — TestAttempt):
+            # завершённые control + trainer-черновики.
             "attempts_count": len(points),
+            "finished_attempts_count": period_finished_total,
+            "trainer_draft_attempts_count": period_trainer_drafts_total,
+            "live_attempts_count": period_live_total,
+            "stat_eligible_attempts_count": period_stat_eligible_total,
+            "finished_count": period_finished_total,
+            "draft_count": period_trainer_drafts_total,
+            "live_count": period_live_total,
+            "stat_eligible_count": period_stat_eligible_total,
             "selected_attempts_count": len(selected_attempt_ids),
             "series_count": len(attempts_by_series),
             "students_count": len(student_ids),

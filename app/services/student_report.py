@@ -4,7 +4,7 @@ import json
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, distinct, exists, func, or_, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
@@ -12,7 +12,29 @@ from app.models.models import (
     ParentMessage, StudentAnswer, StudentReport, Task, TestAttempt, TestTemplate,
     TestTemplateTask, TeacherGradeScale, User, group_students,
 )
+from app.core.grading import STATUS_AWAITING_REVIEW
+from app.services.answer_content import (
+    answer_has_content,
+    fetch_answer_attachment_flags,
+)
 from app.services.attempt_finalizer import finalize_expired_attempts
+from app.services.attempt_scoring import (
+    effective_attempt_score,
+    graded_score_from_answers,
+    load_graded_scores_by_attempt,
+)
+from app.services.homework_stats import (
+    journal_attempt_fields,
+    load_last_physical_attempts,
+    load_last_stat_eligible_attempts,
+    load_solved_task_ids,
+)
+from app.services.stat_eligibility import (
+    attempt_is_live_only,
+    attempt_is_stat_eligible,
+    normalize_mode,
+    stat_eligible_sql,
+)
 
 
 async def build_journal(
@@ -38,32 +60,93 @@ async def build_journal(
         .order_by(TestAttempt.started_at)
     )).all()
 
-    results, durations, dynamic = [], [], []
-    for attempt, assignment, variant in attempts:
-        item = {
-            "attempt_id": str(attempt.id), "assignment_id": attempt.assignment_id,
-            "date": attempt.started_at.date().isoformat(), "subject": variant.subject,
-            "variant": {"id": variant.id, "title": variant.title},
-            "score": attempt.score, "finished": attempt.finished_at is not None,
-        }
-        results.append(item)
-        if attempt.finished_at is not None:
-            seconds = (attempt.finished_at - attempt.started_at).total_seconds()
-            durations.append({"attempt_id": str(attempt.id), "seconds": seconds})
-            dynamic.append({"date": item["date"], "score": attempt.score})
-
     answer_rows = (await session.execute(
         select(StudentAnswer, TestAttempt, Task)
         .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
         .join(Task, Task.id == StudentAnswer.task_id)
-        .where(TestAttempt.student_id == student_id, TestAttempt.started_at >= start,
-               TestAttempt.started_at < end)
+        .outerjoin(Assignment, Assignment.id == TestAttempt.assignment_id)
+        .where(
+            TestAttempt.student_id == student_id,
+            TestAttempt.started_at >= start,
+            TestAttempt.started_at < end,
+            stat_eligible_sql(
+                TestAttempt, func.coalesce(Assignment.mode, "exam")
+            ),
+        )
     )).all()
+    answer_attachment_flags = await fetch_answer_attachment_flags(
+        session, [answer.id for answer, _, _ in answer_rows]
+    )
+    answers_by_attempt: dict[UUID, list[StudentAnswer]] = {}
+    for answer, answer_attempt, _task in answer_rows:
+        answers_by_attempt.setdefault(answer_attempt.id, []).append(answer)
+    # Незавершённый trainer-черновик: attempt.score может быть не обновлён
+    # после PUT /answers, поэтому балл выводим из graded StudentAnswer.points.
+    graded_scores_by_attempt = {
+        attempt.id: graded_score_from_answers(
+            answers_by_attempt.get(attempt.id, []),
+            answer_attachment_flags,
+        )
+        for attempt, _assignment, _variant in attempts
+        if attempt.finished_at is None
+    }
+
+    results, durations, dynamic = [], [], []
+    for attempt, assignment, variant in attempts:
+        mode = normalize_mode(assignment.mode if assignment is not None else None)
+        eligible = attempt_is_stat_eligible(attempt.finished_at, mode)
+        score = effective_attempt_score(
+            attempt, mode, graded_scores_by_attempt.get(attempt.id)
+        )
+        item = {
+            "attempt_id": str(attempt.id), "assignment_id": attempt.assignment_id,
+            "date": attempt.started_at.date().isoformat(), "subject": variant.subject,
+            "variant": {"id": variant.id, "title": variant.title},
+            # Live-only контроль не выдаём как итоговый балл; trainer-черновик
+            # участвует в статистике.
+            "score": score,
+            "finished": attempt.finished_at is not None,
+            "is_finished": attempt.finished_at is not None,
+            "mode": mode,
+            "status": "finished" if attempt.finished_at is not None else "in_progress",
+            "is_draft": attempt.finished_at is None,
+            "stat_eligible": eligible,
+            "is_live_only": attempt_is_live_only(attempt.finished_at, mode),
+        }
+        results.append(item)
+        # Длительность — только по физически завершённым попыткам.
+        if attempt.finished_at is not None:
+            seconds = (attempt.finished_at - attempt.started_at).total_seconds()
+            durations.append({"attempt_id": str(attempt.id), "seconds": seconds})
+        if eligible:
+            dynamic.append({
+                "date": item["date"],
+                "score": score,
+                "attempt_id": str(attempt.id),
+                "mode": mode,
+                "finished": attempt.finished_at is not None,
+                "is_finished": attempt.finished_at is not None,
+                "status": item["status"],
+                "stat_eligible": True,
+            })
+
     task_numbers: dict[int, dict] = {}
     for answer, attempt, task in answer_rows:
-        row = task_numbers.setdefault(task.number, {"number": task.number, "solved": 0, "correct": 0, "total": 0})
+        row = task_numbers.setdefault(task.number, {
+            "number": task.number, "solved": 0, "correct": 0, "total": 0,
+            "pending_count": 0,
+        })
+        has_content = answer_has_content(
+            answer, has_attachments=answer.id in answer_attachment_flags
+        )
+        if answer.status == STATUS_AWAITING_REVIEW:
+            # Pending — отдельный статус, не ошибка и не graded-знаменатель;
+            # пустой черновик на проверке не считается ожидающим проверки.
+            if has_content:
+                row["pending_count"] += 1
+            continue
         row["total"] += 1
-        if answer.user_answer:
+        if has_content:
             row["solved"] += 1
         if answer.is_correct:
             row["correct"] += 1
@@ -79,10 +162,17 @@ async def build_journal(
         key = (day, task.number, task.answer_type)
         row = task_activity.setdefault(key, {
             "date": day, "number": task.number, "answer_type": task.answer_type,
-            "solved": 0, "correct": 0, "total": 0,
+            "solved": 0, "correct": 0, "total": 0, "pending_count": 0,
         })
+        has_content = answer_has_content(
+            answer, has_attachments=answer.id in answer_attachment_flags
+        )
+        if answer.status == STATUS_AWAITING_REVIEW:
+            if has_content:
+                row["pending_count"] += 1
+            continue
         row["total"] += 1
-        if answer.user_answer:
+        if has_content:
             row["solved"] += 1
         if answer.is_correct:
             row["correct"] += 1
@@ -108,7 +198,6 @@ async def build_journal(
     ).order_by(ParentMessage.updated_at.desc()))
 
     homework = []
-    homework_stats = {}
     student_group = exists(
         select(group_students.c.group_id).where(
             group_students.c.group_id == CalendarEvent.group_id,
@@ -116,11 +205,9 @@ async def build_journal(
         )
     )
     homework_rows = (await session.execute(
-        select(CalendarHomework, Assignment, TestAttempt)
+        select(CalendarHomework, Assignment)
         .join(CalendarEvent, CalendarEvent.id == CalendarHomework.event_id)
         .join(Assignment, Assignment.id == CalendarHomework.assignment_id, isouter=True)
-        .join(TestAttempt, and_(TestAttempt.assignment_id == Assignment.id,
-                                TestAttempt.student_id == student_id), isouter=True)
         .where(
             CalendarHomework.occurrence_start >= start,
             CalendarHomework.occurrence_start < end,
@@ -130,29 +217,47 @@ async def build_journal(
                 CalendarEvent.created_by == teacher_id if teacher_id else False,
             ),
         )
-        .order_by(
-            CalendarHomework.id,
-            TestAttempt.finished_at.desc().nullslast(),
-            TestAttempt.started_at.desc(),
-        )
+        .order_by(CalendarHomework.id)
     )).all()
-    homework_ids = list({row[0].id for row in homework_rows})
-    stats_rows = (await session.execute(
-        select(CalendarHomework.id, func.count(distinct(StudentAnswer.task_id)))
-        .join(Assignment, Assignment.id == CalendarHomework.assignment_id)
-        .join(TestAttempt, and_(TestAttempt.assignment_id == Assignment.id,
-                                TestAttempt.student_id == student_id), isouter=True)
-        .join(StudentAnswer, and_(StudentAnswer.attempt_id == TestAttempt.id,
-                                  StudentAnswer.user_answer != ""), isouter=True)
-        .where(CalendarHomework.id.in_(homework_ids))
-        .group_by(CalendarHomework.id)
-    )).all()
-    for hw_id, solved in stats_rows:
-        homework_stats[hw_id] = int(solved or 0)
+    homework_assignment_ids = sorted({
+        row[1].id for row in homework_rows if row[1] is not None
+    })
+    # Общая с групповым журналом mode-aware логика: trainer-черновик с
+    # сохранёнными ответами участвует в прогрессе/ДЗ, live-only exam/simulation
+    # не перекрывает сданный результат.
+    last_eligible = await load_last_stat_eligible_attempts(
+        session, homework_assignment_ids, [student_id]
+    )
+    last_physical = await load_last_physical_attempts(
+        session, homework_assignment_ids, [student_id]
+    )
+    latest_finished: dict[int, TestAttempt] = {
+        assignment_id: attempt
+        for (assignment_id, _student), attempt in last_eligible.items()
+    }
+    latest_physical: dict[int, TestAttempt] = {
+        assignment_id: attempt
+        for (assignment_id, _student), attempt in last_physical.items()
+    }
+    selected_attempt_ids = [attempt.id for attempt in latest_finished.values()]
+    solved_by_attempt = await load_solved_task_ids(session, selected_attempt_ids)
+    solved_by_assignment = {
+        assignment_id: solved_by_attempt.get(attempt.id, set())
+        for assignment_id, attempt in latest_finished.items()
+    }
+    homework_graded_scores = await load_graded_scores_by_attempt(
+        session,
+        [attempt.id for attempt in latest_finished.values() if attempt.finished_at is None],
+    )
+    graded_scores_by_attempt.update(homework_graded_scores)
     assignment_total_cache: dict[int, int] = {}
 
     seen_homework = set()
-    for hw, assignment, attempt in homework_rows:
+    for hw, assignment in homework_rows:
+        attempt = latest_finished.get(hw.assignment_id) if hw.assignment_id else None
+        physical_attempt = (
+            latest_physical.get(hw.assignment_id) if hw.assignment_id else None
+        )
         if hw.id in seen_homework:
             continue
         seen_homework.add(hw.id)
@@ -164,16 +269,23 @@ async def build_journal(
                     .where(TestTemplateTask.test_template_id == assignment.test_template_id)
                 ) or 0)
             total_tasks = assignment_total_cache[assignment.test_template_id]
-        solved_tasks = homework_stats.get(hw.id, 0)
+        solved_tasks = len(solved_by_assignment.get(hw.assignment_id, ())) if hw.assignment_id else 0
         completed = total_tasks > 0 and solved_tasks >= total_tasks
         # Срок ДЗ берётся из календаря: дата занятия — итоговая дата сдачи.
         submitted = completed
         on_time = completed and (attempt is None or attempt.finished_at is None or attempt.finished_at <= hw.occurrence_start)
+        mode = normalize_mode(assignment.mode if assignment is not None else None)
+        # Статус — по последней физической попытке (включая live-only),
+        # прогресс/содержимое/балл — по последней stat-eligible.
+        attempt_fields = journal_attempt_fields(physical_attempt, mode)
         homework.append({
             "id": hw.id, "occurrence_start": hw.occurrence_start.isoformat(),
             "assigned": True, "submitted": submitted, "on_time": on_time,
             "total_tasks": total_tasks, "solved_tasks": solved_tasks,
-            "score": attempt.score if attempt else None,
+            "score": effective_attempt_score(
+                attempt, mode, graded_scores_by_attempt.get(attempt.id)
+            ) if attempt is not None else None,
+            **attempt_fields,
         })
     student = await session.get(User, student_id)
     return {
@@ -193,7 +305,9 @@ async def build_journal(
 
 async def create_snapshot(session: AsyncSession, report: StudentReport, *, teacher_id: UUID | None = None) -> dict:
     teacher_id = teacher_id or report.created_by_id
-    previous_from = report.period_from - (report.period_to - report.period_from)
+    # Периоды включительные: сравнение ровно той же длины без overlap.
+    period_days = (report.period_to - report.period_from).days + 1
+    previous_from = report.period_from - timedelta(days=period_days)
     current = await build_journal(session, report.student_id, report.period_from, report.period_to, teacher_id, finalize=False)
     previous = await build_journal(
         session, report.student_id, previous_from,

@@ -21,9 +21,20 @@ import {
   formatMinutes,
   lineChartOptions
 } from '~/utils/charts'
-import { parseUtc } from '~/utils/datetime'
+import {
+  assignmentModeLabel,
+  attemptDurationMinutes,
+  attemptStatusColor,
+  attemptStatusLabel,
+  attemptStatusTitle,
+  averageStatEligibleFinishedDuration,
+  homeworkOnTimeCount,
+  presentHomeworkStatus,
+  presentJournalResult
+} from '~/utils/attemptStats'
+import { formatDateTime, parseUtc } from '~/utils/datetime'
 import { subjectName } from '~/utils/subjects'
-import { calendarEndExclusive, previousJournalPeriod } from '~/utils/studentJournal'
+import { calendarEndExclusive, defaultStudentJournalPeriod, previousJournalPeriod } from '~/utils/studentJournal'
 
 definePageMeta({ title: 'Ученик', roles: ['teacher', 'admin'] })
 
@@ -51,8 +62,9 @@ const reviewLoading = ref(false)
 const review = ref<AttemptDetail | null>(null)
 const reviewTitle = ref('Разбор попытки')
 
-const journalFrom = ref(new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10))
-const journalTo = ref(new Date().toISOString().slice(0, 10))
+const { from: defaultJournalFrom, to: defaultJournalTo } = defaultStudentJournalPeriod()
+const journalFrom = ref(defaultJournalFrom)
+const journalTo = ref(defaultJournalTo)
 const journal = ref<StudentJournal | null>(null)
 const previousJournal = ref<StudentJournal | null>(null)
 const journalLoading = ref(false)
@@ -201,9 +213,18 @@ async function copyReportLink() {
   if (reportToken.value) await navigator.clipboard.writeText(`${window.location.origin}/report/${reportToken.value}`)
 }
 
-async function copyStoredReportLink(token: string) {
-  await navigator.clipboard.writeText(`${reportOrigin}/report/${token}`)
-  toast.add({ title: 'Ссылка скопирована', color: 'success' })
+function reportStatus(report: StudentReportListItem) {
+  if (report.revoked_at) return 'Отозван'
+  const expiresAt = parseUtc(report.expires_at)
+  if (expiresAt && expiresAt.getTime() <= Date.now()) return 'Истёк'
+  return 'Активен'
+}
+
+function formatDate(value?: string | null) {
+  if (!value) return '—'
+  const date = new Date(`${value}T00:00:00`)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleDateString('ru-RU')
 }
 
 const subjectCodes = computed(() => {
@@ -233,12 +254,15 @@ const filteredAttempts = computed(() =>
   )
 )
 
-/** Попытки с баллом, по возрастанию даты — для линейного графика. */
+/**
+ * Stat-eligible попытки с баллом (завершённые + черновики тренажёра),
+ * по возрастанию даты — для линейного графика. Live-only control не входят.
+ */
 const scoredAttempts = computed(() =>
   filteredAttempts.value
-    .filter(attempt => attempt.finished_at && attempt.score != null)
+    .filter(attempt => attempt.stat_eligible && attempt.score != null)
     .slice()
-    .sort((a, b) => (a.finished_at ?? '').localeCompare(b.finished_at ?? ''))
+    .sort((a, b) => String(a.finished_at ?? a.started_at ?? '').localeCompare(String(b.finished_at ?? b.started_at ?? '')))
 )
 
 const filteredTasks = computed(() =>
@@ -275,12 +299,22 @@ const averageTest = computed(() =>
 )
 
 const averageDuration = computed(() =>
-  average(
-    scoredAttempts.value
-      .map(attempt => attempt.execution_time_minutes)
-      .filter((value): value is number => value != null)
-  )
+  averageStatEligibleFinishedDuration(filteredAttempts.value)
 )
+
+function homeworkView(item: StudentJournal['homework'][number]) {
+  return presentHomeworkStatus(item)
+}
+
+function attemptDuration(attempt: StudentAnalyticsAttempt): string {
+  return formatMinutes(attemptDurationMinutes(attempt.execution_time_minutes, attempt.is_finished))
+}
+
+function attemptDurationTitle(attempt: StudentAnalyticsAttempt): string {
+  return attempt.is_finished
+    ? 'Длительность = finished_at − started_at; только завершённые попытки'
+    : 'Черновик/live-попытка: длительность показывается только для завершённых попыток'
+}
 
 function scoreLabel(value: number | null): string {
   return value == null
@@ -315,7 +349,7 @@ const scoreTimelineData = computed<ChartData<'line'>>(() => {
   }
   return {
     labels: scoredAttempts.value.map((attempt) => {
-      const date = parseUtc(attempt.finished_at)
+      const date = parseUtc(attempt.finished_at ?? attempt.started_at)
       return date
         ? date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
         : '—'
@@ -620,7 +654,8 @@ watch(studentId, async () => {
             {{ scoredAttempts.length }}
           </p>
           <p class="text-sm text-muted">
-            Завершено с баллом
+            В статистике с баллом
+            <span class="block text-xs text-muted">завершённые + черновики тренажёра</span>
           </p>
         </UCard>
         <UCard>
@@ -628,7 +663,7 @@ watch(studentId, async () => {
             {{ averagePrimaryLabel }}
           </p>
           <p class="text-sm text-muted">
-            Средний первичный
+            Средний первичный (в статистике)
           </p>
         </UCard>
         <UCard>
@@ -647,7 +682,7 @@ watch(studentId, async () => {
             {{ averageDurationLabel }}
           </p>
           <p class="text-sm text-muted">
-            Среднее время
+            Среднее время (завершённые)
           </p>
         </UCard>
       </div>
@@ -661,7 +696,8 @@ watch(studentId, async () => {
             Графики
           </h2>
           <p class="text-xs text-muted">
-            Первичный и тестовый баллы; полоса задания — доля от его максимума.
+            Первичный и тестовый баллы по stat-eligible попыткам (завершённые + черновики тренажёра);
+            полоса задания — доля от его максимума.
           </p>
         </div>
 
@@ -669,7 +705,7 @@ watch(studentId, async () => {
           <AnalyticsChartCard
             v-if="scoredAttempts.length"
             title="Баллы по попыткам"
-            subtitle="Хронология завершённых попыток; тестовый балл — на правой оси."
+            subtitle="Хронология stat-eligible попыток (завершённые + черновики тренажёра); live-only контроль не входит; тестовый балл — на правой оси."
             icon="i-lucide-chart-line"
             class="lg:col-span-2"
           >
@@ -709,7 +745,7 @@ watch(studentId, async () => {
           <AnalyticsChartCard
             v-if="hasSolvedData"
             title="Итог по ответам"
-            subtitle="Суммарно по всем заданиям за завершённые попытки."
+            subtitle="Суммарно по всем заданиям за stat-eligible попытки (завершённые + черновики тренажёра)."
             icon="i-lucide-pie-chart"
           >
             <AnalyticsDoughnutChart
@@ -737,7 +773,7 @@ watch(studentId, async () => {
         variant="subtle"
         icon="i-lucide-chart-column"
         title="Данных для графиков пока нет"
-        description="Графики появятся после первой завершённой попытки ученика."
+        description="Графики появятся после первой stat-eligible попытки ученика (завершённой или черновика тренажёра)."
       />
 
       <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-sm">
@@ -815,8 +851,9 @@ watch(studentId, async () => {
               >
                 <span class="truncate text-slate-700">{{ result.variant.title || `Вариант #${result.variant.id}` }}</span>
                 <UBadge
-                  :label="result.finished ? `${result.score ?? '—'} (перв.)` : 'Не завершён'"
-                  :color="result.finished ? 'success' : 'neutral'"
+                  :label="presentJournalResult(result).label"
+                  :color="presentJournalResult(result).color"
+                  :title="presentJournalResult(result).title"
                 />
               </div>
             </div>
@@ -834,7 +871,8 @@ watch(studentId, async () => {
                   Динамика
                 </h3>
                 <p class="text-xs text-slate-500">
-                  Первичные баллы по завершённым попыткам по датам.
+                  Первичные баллы по stat-eligible попыткам (завершённые + черновики тренажёра) по датам;
+                  live-only проверочные/станция КЕГЭ не входят.
                 </p>
               </div>
             </template>
@@ -852,7 +890,7 @@ watch(studentId, async () => {
                   <div
                     class="w-full max-w-10 rounded-t-md bg-sky-500"
                     :style="{ height: `${Math.max(8, ((Number(point.score ?? 0) / Math.max(1, ...journal.dynamics.map(item => Number(item.score ?? 0))))) * 100)}%` }"
-                    :title="`${formatDate(point.date)}: ${point.score ?? '—'} перв. балл.`"
+                    :title="`${formatDate(point.date)}: ${point.score ?? '—'} перв. балл.${point.is_finished === false || point.finished === false ? ' · черновик тренажёра (учтён)' : ''}`"
                   />
                   <span class="w-full truncate text-center text-[10px] text-slate-500">{{ formatDate(point.date) }}</span>
                 </div>
@@ -862,7 +900,7 @@ watch(studentId, async () => {
               v-else
               class="text-sm text-slate-500"
             >
-              Нет завершённых попыток.
+              Нет stat-eligible попыток (завершённые + черновики тренажёра).
             </p>
             <p class="mt-2 text-xs text-slate-600">
               Средний первичный балл сейчас: {{ journal.dynamics.length ? (journal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / journal.dynamics.length).toFixed(1) : '—' }}; ранее: {{ previousJournal?.dynamics.length ? (previousJournal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / previousJournal.dynamics.length).toFixed(1) : '—' }}.
@@ -875,28 +913,14 @@ watch(studentId, async () => {
                   Номера заданий
                 </h3>
                 <p class="text-xs text-slate-500">
-                  Доля верных ответов от всех встреченных заданий этого номера в попытках за период.
+                  Доля верных ответов от проверенных заданий номера; задания на проверке учитываются отдельно.
                 </p>
               </div>
             </template>
-            <div
+            <StudentJournalTaskNumbers
               v-if="journal.task_numbers.length"
-              class="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2"
-            >
-              <div
-                v-for="task in journal.task_numbers"
-                :key="task.number"
-                class="rounded-lg border border-slate-200 bg-slate-50 p-2"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-medium text-slate-900">№{{ task.number }}</span>
-                  <span class="text-slate-700">{{ Math.round(task.correct_share * 100) }}%</span>
-                </div>
-                <p class="mt-1 text-xs text-slate-500">
-                  верно {{ task.correct }} из {{ task.total }} (решено {{ task.solved }})
-                </p>
-              </div>
-            </div>
+              :tasks="journal.task_numbers"
+            />
             <p
               v-else
               class="text-sm text-slate-500"
@@ -977,7 +1001,8 @@ watch(studentId, async () => {
               </div>
             </template>
             <p class="text-sm text-slate-700">
-              Сдано в срок: {{ journal.homework.filter(item => item.submitted && item.on_time).length }} / {{ journal.homework.length || 0 }}
+              Сдано в срок: {{ homeworkOnTimeCount(journal.homework ?? []) }} / {{ journal.homework.length || 0 }}
+              (включая черновики тренажёра)
             </p>
             <p class="mt-1 text-xs text-slate-500">
               Длительность попыток скрыта, чтобы не перегружать журнал второстепенной метрикой.
@@ -997,11 +1022,16 @@ watch(studentId, async () => {
                     v-if="item.total_tasks"
                     class="text-xs text-slate-500"
                   >решено {{ item.solved_tasks }}/{{ item.total_tasks }}</span>
+                  <span
+                    v-if="item.is_draft"
+                    class="block text-[11px] text-slate-500"
+                  >попытка не завершена</span>
                 </span>
                 <UBadge
-                  :label="item.submitted ? (item.on_time ? 'Сдано в срок' : 'Сдано с опозданием') : 'Не сдано'"
-                  :color="item.submitted ? (item.on_time ? 'success' : 'warning') : 'neutral'"
+                  :label="homeworkView(item).label"
+                  :color="homeworkView(item).color"
                   variant="subtle"
+                  :title="homeworkView(item).title"
                 />
               </div>
             </div>
@@ -1108,7 +1138,7 @@ watch(studentId, async () => {
               Отчёт для родителя
             </h3>
             <p class="text-xs text-slate-500">
-              Ссылка показывает только выбранные разделы. Активную ссылку можно скопировать повторно из истории.
+              Ссылка показывает только выбранные разделы. Токен показывается один раз при создании; для новой ссылки создайте новый отчёт.
             </p>
           </div>
         </template>
@@ -1161,25 +1191,10 @@ watch(studentId, async () => {
           >
             <div class="min-w-0">
               <p class="text-slate-800">
-                {{ report.revoked_at ? 'Отозван' : 'Активен' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}
-              </p>
-              <p
-                v-if="report.public_token && !report.revoked_at"
-                class="truncate text-xs text-slate-500"
-              >
-                {{ `${reportOrigin}/report/${report.public_token}` }}
+                {{ reportStatus(report) }} · создан {{ report.created_at ? formatDateTime(report.created_at) : '—' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}
               </p>
             </div>
             <div class="flex items-center gap-1">
-              <UButton
-                v-if="report.public_token && !report.revoked_at"
-                label="Копировать"
-                color="neutral"
-                variant="ghost"
-                size="xs"
-                icon="i-lucide-copy"
-                @click="copyStoredReportLink(report.public_token)"
-              />
               <UButton
                 v-if="!report.revoked_at"
                 label="Отозвать"
@@ -1247,7 +1262,13 @@ watch(studentId, async () => {
                 <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
                   Предмет
                 </th>
-                <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                  Режим / статус
+                </th>
+                <th
+                  class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap"
+                  title="Длительность только для физически завершённых попыток"
+                >
                   Время
                 </th>
                 <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
@@ -1274,8 +1295,21 @@ watch(studentId, async () => {
                 <td class="px-3 py-2 text-muted whitespace-nowrap">
                   {{ attempt.subject ? subjectName(attempt.subject, subjectCatalog) : '—' }}
                 </td>
-                <td class="px-3 py-2 text-right text-muted whitespace-nowrap">
-                  {{ formatMinutes(attempt.execution_time_minutes) }}
+                <td class="px-3 py-2 whitespace-nowrap">
+                  <span class="block text-xs text-muted">{{ assignmentModeLabel(attempt.mode) }}</span>
+                  <UBadge
+                    :label="attemptStatusLabel(attempt)"
+                    :color="attemptStatusColor(attempt)"
+                    variant="subtle"
+                    class="mt-1"
+                    :title="attemptStatusTitle(attempt)"
+                  />
+                </td>
+                <td
+                  class="px-3 py-2 text-right text-muted whitespace-nowrap"
+                  :title="attemptDurationTitle(attempt)"
+                >
+                  {{ attemptDuration(attempt) }}
                 </td>
                 <td class="px-3 py-2 text-right font-mono text-toned whitespace-nowrap">
                   {{ attempt.score ?? '—' }}<span

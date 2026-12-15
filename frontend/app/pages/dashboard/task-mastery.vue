@@ -339,8 +339,11 @@ watch(
         Успешность по номерам заданий
       </h1>
       <p class="mt-1 text-sm text-muted">
-        Как ученики решают номера полного варианта по всем сохранённым ответам — включая
-        черновики и тренажёр. Слабые номера определяются по отставанию от уровня предмета.
+        Как ученики решают номера полного варианта. Учитываются завершённые попытки и
+        черновики тренажёра как полноценные тренировочные наблюдения; незавершённые
+        проверочная/станция КЕГЭ (live-only) в отчёт не входят. Ответы «на проверке»
+        показываются отдельно и не считаются ошибкой. Слабые номера определяются по
+        отставанию от уровня предмета.
       </p>
     </div>
 
@@ -452,15 +455,26 @@ watch(
           </select>
         </UFormField>
 
-        <label class="flex items-center gap-2 pb-2 text-sm text-default">
+        <label class="flex items-start gap-2 pb-2 text-sm text-default">
           <input
             v-model="includeDrafts"
             type="checkbox"
-            class="size-4 rounded border-default"
+            class="mt-0.5 size-4 rounded border-default"
           >
-          Включать черновики
+          <span>
+            Учитывать черновики тренажёра
+            <span class="block text-xs text-muted">
+              Незавершённые проверочная/станция КЕГЭ не входят никогда
+            </span>
+          </span>
         </label>
       </div>
+      <p class="mt-2 text-xs text-muted">
+        {{ includeDrafts
+          ? 'В расчёт входят завершённые попытки и черновики тренажёра; live-only контроль исключён.'
+          : 'В расчёт входят только физически завершённые попытки; черновики тренажёра и live-only контроль исключены.' }}
+        Live-only проверочная/станция КЕГЭ (stat_eligible=false) не попадают в ответ никогда.
+      </p>
 
       <div
         v-if="availableNumbers.length"
@@ -539,6 +553,12 @@ watch(
     </div>
 
     <template v-else-if="report">
+      <p class="text-xs text-muted">
+        Режимы: {{ report.filters.modes.join(', ') }} · черновики:
+        {{ report.filters.include_drafts ? 'тренажёр учитывается' : 'только завершённые' }}
+        (незавершённые exam/simulation не входят) · попыток/ответов на проверке:
+        {{ report.totals.pending_answers }} (отдельно, не ошибка).
+      </p>
       <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <UCard class="p-4">
           <div class="text-xs text-muted">

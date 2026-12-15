@@ -6,7 +6,17 @@ import uuid
 from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
-from app.models.models import StudentAnswer, Task, TestAttempt, TestTemplate
+from app.models.models import (
+    Assignment,
+    Role,
+    StudentAnswer,
+    Task,
+    TestAttempt,
+    TestTemplate,
+    TestTemplateTask,
+    User,
+    group_students,
+)
 from app.services.analytics import answer_has_content
 from tests.conftest import (
     create_assignment,
@@ -448,6 +458,54 @@ async def test_variant_analytics_isolated_for_other_teacher(
     )
     assert resp.status_code == 200, resp.text
     assert resp.json()["assigned_count"] == 0
+
+
+async def test_legacy_variant_analytics_returns_all_rows_over_50(
+    client, teacher_headers, enrolled_assignment
+):
+    """Legacy /analytics/variants/{id} не теряет строки после 50-й."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    async with AsyncSessionLocal() as session:
+        role = (
+            await session.execute(select(Role).where(Role.name == "student"))
+        ).scalar_one()
+        for index in range(55):
+            user = User(
+                username=f"legacy_student_{index}",
+                password_hash="x",
+                is_active=True,
+            )
+            user.roles.append(role)
+            session.add(user)
+            await session.flush()
+            await session.execute(
+                group_students.insert().values(
+                    group_id=group_id,
+                    student_id=user.id,
+                    joined_at=datetime.utcnow(),
+                )
+            )
+        await session.commit()
+
+    legacy = await client.get(
+        f"/api/v1/analytics/variants/{template_id}", headers=teacher_headers
+    )
+    assert legacy.status_code == 200, legacy.text
+    body = legacy.json()
+    assert body["assigned_count"] == 56
+    assert len(body["submissions"]) == 56
+    assert "pagination" not in body
+
+    overview = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert overview.status_code == 200, overview.text
+    overview_body = overview.json()
+    assert overview_body["pagination"]["total_rows"] == 56
+    assert overview_body["pagination"]["page_size"] == 50
+    assert len(overview_body["submissions"]) == 50
 
 
 # ------------------------------------------------- доступ к данным ученика
@@ -1540,9 +1598,18 @@ async def test_variant_overview_in_progress_only_draft_does_not_affect_metrics(
     assert row["live_status"] == "in_progress"
     assert row["attempt_id"] == draft_id
     assert row["live_attempt_id"] == draft_id
+    assert row["latest_attempt_mode"] == "exam"
+    assert row["latest_is_finished"] is False
+    assert row["latest_is_draft"] is True
+    assert row["latest_is_live_only"] is True
+    assert row["latest_stat_eligible"] is False
     assert row["score"] is None
     assert row["pending_count"] == 0
     assert body["submissions"][0]["is_finished"] is False
+    assert body["submissions"][0]["latest_is_live_only"] is True
+    assert body["submissions"][0]["latest_stat_eligible"] is False
+    assert body["matrix"]["students"][0]["latest_is_live_only"] is True
+    assert body["matrix"]["students"][0]["latest_stat_eligible"] is False
 
     # Live-ячейка черновика сохраняется для просмотра учителем.
     cell = body["matrix"]["cells"][row["row_key"]]["1"]
@@ -1936,3 +2003,606 @@ async def test_variant_overview_matrix_limit_uses_actual_page(
         headers=teacher_headers,
     )
     assert too_big.status_code == 422
+
+
+async def test_legacy_variant_analytics_matrix_limit(
+    client, teacher_headers, enrolled_assignment, monkeypatch
+):
+    """Legacy без пагинации тоже ограничен MAX_MATRIX_CELLS (422)."""
+    import app.services.analytics as analytics_service
+
+    template_id = enrolled_assignment["test_template_id"]
+    monkeypatch.setattr(analytics_service, "MAX_MATRIX_CELLS", 1)
+    too_big = await client.get(
+        f"/api/v1/analytics/variants/{template_id}",
+        headers=teacher_headers,
+    )
+    assert too_big.status_code == 422, too_big.text
+
+    monkeypatch.setattr(analytics_service, "MAX_MATRIX_CELLS", 2)
+    legacy = await client.get(
+        f"/api/v1/analytics/variants/{template_id}",
+        headers=teacher_headers,
+    )
+    assert legacy.status_code == 200, legacy.text
+    body = legacy.json()
+    assert "pagination" not in body
+    assert len(body["submissions"]) == 1
+    assert body["assigned_count"] == 1
+
+async def test_variant_overview_trainer_draft_is_stat_eligible_across_attempt_rules(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """trainer-черновик входит в raw/mastery/distribution, pending отдельно."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "group_id": group_id, "mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    trainer_assignment_id = trainer.json()["id"]
+
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": trainer_assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    checked = await client.post(
+        f"/api/v1/attempts/{attempt_id}/check",
+        json={"task_id": t1, "user_answer": "42"},
+        headers=student_headers,
+    )
+    assert checked.status_code == 200, checked.text
+
+    # Второй ответ оставляем на ручной проверке: он не graded, но виден отдельно.
+    async with AsyncSessionLocal() as session:
+        answer = StudentAnswer(
+            attempt_id=uuid.UUID(attempt_id),
+            task_id=uuid.UUID(t2),
+            user_answer="пишу решение",
+            is_correct=False,
+            status="на_проверке",
+            points=0.0,
+            answered_at=datetime.utcnow(),
+        )
+        session.add(answer)
+        await session.commit()
+
+    for rule in ("last_finished", "best_finished", "first_finished", "all"):
+        resp = await client.get(
+            f"/api/v1/analytics/variants/{template_id}/overview",
+            params={"mode": "trainer", "attempt_rule": rule},
+            headers=teacher_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        row = body["students"][0]
+        assert row["attempt_id"] == attempt_id
+        assert row["status"] == "in_progress"
+        assert row["result_status"] == "pending_review"
+        assert row["live_status"] == "in_progress"
+        assert row["physical_status"] == "in_progress"
+        assert row["pending_count"] == 1
+        assert row["is_finished"] is False
+        assert row["is_draft"] is True
+        assert row["stat_eligible"] is True
+        assert row["latest_attempt_mode"] == "trainer"
+        assert row["latest_is_finished"] is False
+        assert row["latest_is_draft"] is True
+        assert row["latest_is_live_only"] is False
+        assert row["latest_stat_eligible"] is True
+        assert row["draft_count"] == 1
+        assert row["finished_count"] == 0
+        assert row["stat_eligible_count"] == 1
+        assert row["execution_time_minutes"] is None
+        matrix_student = body["matrix"]["students"][0]
+        assert matrix_student["latest_attempt_mode"] == "trainer"
+        assert matrix_student["latest_is_draft"] is True
+        assert matrix_student["latest_is_live_only"] is False
+        assert matrix_student["latest_stat_eligible"] is True
+        submission = body["submissions"][0]
+        assert submission["latest_attempt_mode"] == "trainer"
+        assert submission["latest_is_draft"] is True
+        assert submission["latest_is_live_only"] is False
+        assert submission["latest_stat_eligible"] is True
+        task_one = next(t for t in body["tasks"] if t["number"] == 1)
+        assert task_one["correct_count"] == 1
+        assert task_one["max_points_total"] == 1.0
+        assert task_one["earned_points"] == 1.0
+        assert task_one["mastery_percent"] is not None
+        assert body["distribution"]["total_finished"] == 1
+        pending_task = next(t for t in body["tasks"] if t["number"] == 2)
+        assert pending_task["pending_count"] == 1
+        assert pending_task["max_points_total"] == 0.0
+        assert body["funnel"]["trainer_drafts"]["count"] == 1
+        assert body["funnel"]["live"]["count"] == 0
+        assert body["denominator"]["stat_eligible_attempts_count"] == 1
+        assert body["denominator"]["live_attempts_count"] == 0
+
+    # Статус-фильтр pending_review включает trainer-черновик с pending-ответом,
+    # сохраняя физический draft-статус в status/physical_status.
+    pending_filtered = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"mode": "trainer", "status": "pending_review"},
+        headers=teacher_headers,
+    )
+    assert pending_filtered.status_code == 200, pending_filtered.text
+    pending_body = pending_filtered.json()
+    assert pending_body["pagination"]["total_rows"] == 1
+    pending_row = pending_body["students"][0]
+    assert pending_row["attempt_id"] == attempt_id
+    assert pending_row["status"] == "in_progress"
+    assert pending_row["physical_status"] == "in_progress"
+    assert pending_row["result_status"] == "pending_review"
+    assert pending_row["is_finished"] is False
+    assert pending_row["is_draft"] is True
+    assert pending_row["stat_eligible"] is True
+    assert pending_row["pending_count"] == 1
+
+    # best_by_task: pending trainer-черновик остаётся draft+pending, не finished.
+    best_resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"mode": "trainer", "best_by_task": "true"},
+        headers=teacher_headers,
+    )
+    assert best_resp.status_code == 200, best_resp.text
+    best_body = best_resp.json()
+    best_row = best_body["students"][0]
+    assert best_row["is_finished"] is False
+    assert best_row["status"] == "in_progress"
+    assert best_row["result_status"] == "pending_review"
+    assert best_body["funnel"]["finished"]["count"] == 0
+    assert best_body["funnel"]["pending_review"] == {"count": 1, "total": 1}
+    assert best_body["funnel"]["trainer_drafts"]["count"] == 1
+    assert best_body["denominator"]["finished_attempts_count"] == 0
+
+
+async def test_trainer_pending_only_draft_is_pending_not_graded(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Pending trainer-черновик: pending_review отдельно, без graded/raw/балла."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "group_id": group_id, "mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    assignment_id = trainer.json()["id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+    async with AsyncSessionLocal() as session:
+        session.add(StudentAnswer(
+            attempt_id=uuid.UUID(attempt_id),
+            task_id=uuid.UUID(t1),
+            user_answer="пишу решение",
+            is_correct=False,
+            status="на_проверке",
+            points=0.0,
+            answered_at=datetime.utcnow(),
+        ))
+        await session.commit()
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    row = body["students"][0]
+    assert row["attempt_id"] == attempt_id
+    assert row["status"] == "in_progress"
+    assert row["physical_status"] == "in_progress"
+    assert row["result_status"] == "pending_review"
+    assert row["is_finished"] is False
+    assert row["is_draft"] is True
+    assert row["stat_eligible"] is True
+    assert row["pending_count"] == 1
+    assert row["score"] is None
+    assert row["graded_max_score"] is None
+    assert row["raw_score_percent"] is None
+    task_one = next(t for t in body["tasks"] if t["number"] == 1)
+    assert task_one["pending_count"] == 1
+    assert task_one["max_points_total"] == 0.0
+    assert task_one["earned_points"] == 0.0
+    assert task_one["raw_score_percent"] is None
+    assert body["funnel"]["pending_review"] == {"count": 1, "total": 1}
+    assert body["funnel"]["reviewed"] == {"count": 0, "total": 1}
+    assert body["distribution"]["total_finished"] == 0
+
+    # Статус-фильтр pending_review включает trainer-черновик в метрики:
+    # tasks/pending_count/metrics_rows_count, без graded-утечки.
+    filtered = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"mode": "trainer", "status": "pending_review"},
+        headers=teacher_headers,
+    )
+    assert filtered.status_code == 200, filtered.text
+    filtered_body = filtered.json()
+    assert filtered_body["denominator"]["rows_count"] == 1
+    assert filtered_body["denominator"]["metrics_rows_count"] == 1
+    filtered_row = filtered_body["students"][0]
+    assert filtered_row["status"] == "in_progress"
+    assert filtered_row["result_status"] == "pending_review"
+    assert filtered_row["is_finished"] is False
+    assert filtered_row["is_draft"] is True
+    assert filtered_row["stat_eligible"] is True
+    filtered_task = next(t for t in filtered_body["tasks"] if t["number"] == 1)
+    assert filtered_task["pending_count"] == 1
+    assert filtered_task["max_points_total"] == 0.0
+    assert filtered_task["earned_points"] == 0.0
+    assert filtered_task["raw_score_percent"] is None
+    assert filtered_body["distribution"]["total_finished"] == 0
+    assert filtered_body["distribution"]["primary"] == []
+
+
+async def test_trainer_best_finished_uses_graded_answer_points_not_stale_score(
+    client, teacher_headers, enrolled_assignment
+):
+    """best_finished выбирает trainer-черновик по graded StudentAnswer.points."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    student_id = uuid.UUID(await get_user_id("student"))
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "group_id": group_id, "mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    assignment_id = trainer.json()["id"]
+
+    now = datetime.utcnow().replace(microsecond=0)
+    async with AsyncSessionLocal() as session:
+        task_ids = [
+            row[0]
+            for row in (
+                await session.execute(
+                    select(Task.id)
+                    .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                    .where(TestTemplateTask.test_template_id == template_id)
+                    .order_by(TestTemplateTask.order)
+                )
+            ).all()
+        ]
+        assert len(task_ids) >= 1
+        older = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=now - timedelta(hours=2),
+            finished_at=None,
+            score=0.0,  # устаревший: реально graded-ответов на 1.0
+        )
+        newer = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=now - timedelta(hours=1),
+            finished_at=None,
+            score=1.0,  # устаревший: реально graded-ответов на 0.0
+        )
+        session.add_all([older, newer])
+        await session.flush()
+        session.add_all([
+            StudentAnswer(
+                attempt_id=older.id,
+                task_id=task_ids[0],
+                user_answer="42",
+                is_correct=True,
+                status="correct",
+                points=1.0,
+                answered_at=now - timedelta(hours=2),
+            ),
+            StudentAnswer(
+                attempt_id=newer.id,
+                task_id=task_ids[0],
+                user_answer="ABC",
+                is_correct=False,
+                status="incorrect",
+                points=0.0,
+                answered_at=now - timedelta(hours=1),
+            ),
+        ])
+        await session.commit()
+        older_id, newer_id = str(older.id), str(newer.id)
+
+    best_resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"mode": "trainer", "attempt_rule": "best_finished"},
+        headers=teacher_headers,
+    )
+    assert best_resp.status_code == 200, best_resp.text
+    best_body = best_resp.json()
+    best_row = best_body["students"][0]
+    assert best_row["attempt_id"] == older_id
+    assert best_row["score"] == 1.0
+    assert best_row["graded_max_score"] == 1.0
+    assert best_row["raw_score_percent"] == 100.0
+    task_one = next(t for t in best_body["tasks"] if t["number"] == 1)
+    assert task_one["correct_count"] == 1
+    assert task_one["earned_points"] == 1.0
+
+    last_resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"mode": "trainer", "attempt_rule": "last_finished"},
+        headers=teacher_headers,
+    )
+    assert last_resp.status_code == 200, last_resp.text
+    last_row = last_resp.json()["students"][0]
+    assert last_row["attempt_id"] == newer_id
+    assert last_row["score"] == 0.0
+
+    dynamics = await client.get(
+        "/api/v1/analytics/dynamics",
+        params={
+            "subject": "informatics",
+            "mode": "trainer",
+            "attempt_rule": "best_finished",
+            "student_id": str(student_id),
+        },
+        headers=teacher_headers,
+    )
+    assert dynamics.status_code == 200, dynamics.text
+    points = {p["attempt_id"]: p for p in dynamics.json()["attempts"]}
+    assert points[older_id]["selected_by_rule"] is True
+    assert points[newer_id]["selected_by_rule"] is False
+    assert points[older_id]["score"] == 1.0
+
+    mastery = await client.get(
+        "/api/v1/analytics/task-mastery",
+        params={
+            "subject": "informatics",
+            "scope": "student",
+            "student_id": str(student_id),
+            "modes": "trainer",
+            "attempt_rule": "best_finished",
+        },
+        headers=teacher_headers,
+    )
+    assert mastery.status_code == 200, mastery.text
+    item = next(n for n in mastery.json()["numbers"] if n["task_number"] == 1)
+    assert item["samples"] == 1
+    assert item["correct"] == 1
+    assert item["incorrect"] == 0
+
+    stats = await client.get(
+        f"/api/v1/analytics/groups/{group_id}/tasks-stats",
+        params={"subject": "informatics", "attempt_rule": "best_finished"},
+        headers=teacher_headers,
+    )
+    assert stats.status_code == 200, stats.text
+    stat_one = next(
+        s for s in stats.json()["tasks_statistics"] if s["task_number"] == 1
+    )
+    assert stat_one["total_answers"] == 1
+    assert stat_one["correct_answers"] == 1
+
+
+async def test_exam_draft_is_live_only_while_trainer_draft_survives_deadline(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """trainer-черновик не финализируется по дедлайну, exam — финализируется."""
+    from app.services.attempt_finalizer import finalize_expired_attempts
+
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    past = datetime.utcnow() - timedelta(minutes=5)
+
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={
+            "test_template_id": template_id,
+            "group_id": group_id,
+            "mode": "trainer",
+        },
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    trainer_assignment_id = trainer.json()["id"]
+    trainer_attempt = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": trainer_assignment_id},
+            headers=student_headers,
+        )
+    ).json()["attempt_id"]
+    patched_trainer = await client.patch(
+        f"/api/v1/assignments/{trainer_assignment_id}",
+        json={"deadline": past.isoformat()},
+        headers=teacher_headers,
+    )
+    assert patched_trainer.status_code == 200, patched_trainer.text
+    # Обращение к аналитике запускает finalize_expired_attempts, но trainer
+    # не должен закрываться.
+    trainer_overview = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer_overview.status_code == 200, trainer_overview.text
+    row = trainer_overview.json()["students"][0]
+    assert row["attempt_id"] == trainer_attempt
+    assert row["stat_eligible"] is True
+    async with AsyncSessionLocal() as session:
+        attempt = await session.get(TestAttempt, uuid.UUID(trainer_attempt))
+        assert attempt is not None and attempt.finished_at is None
+
+    # Контрольный черновик финализируется существующим механизмом и входит в итог.
+    exam_assignment_id = await create_assignment(
+        client, teacher_headers, template_id, group_id
+    )
+    exam_attempt = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": exam_assignment_id},
+            headers=student_headers,
+        )
+    ).json()["attempt_id"]
+    patched = await client.patch(
+        f"/api/v1/assignments/{exam_assignment_id}",
+        json={"deadline": past.isoformat()},
+        headers=teacher_headers,
+    )
+    assert patched.status_code == 200, patched.text
+    async with AsyncSessionLocal() as session:
+        finalized = await finalize_expired_attempts(
+            session, assignment_ids=[exam_assignment_id]
+        )
+        assert finalized == 1
+        attempt = await session.get(TestAttempt, uuid.UUID(exam_attempt))
+        assert attempt is not None and attempt.finished_at is not None
+
+
+async def test_student_tasks_analytics_ignores_empty_draft_and_pending_only(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Пустые ответы черновика не считаются; pending вне graded-знаменателя."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "group_id": group_id, "mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    assignment_id = trainer.json()["id"]
+
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+    t2 = started["tasks"][1]["task_id"]
+    saved = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={
+            "answers": [
+                {"task_id": t1, "user_answer": "42"},
+                {"task_id": t2, "user_answer": ""},
+            ]
+        },
+        headers=student_headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+    student_id = await get_user_id("student")
+    first = await client.get(
+        f"/api/v1/analytics/students/{student_id}/tasks",
+        headers=teacher_headers,
+    )
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["total_answers"] == 1
+    assert body["correct_answers"] == 1
+    assert body["incorrect_answers"] == 0
+    assert body["pending_answers"] == 0
+    tasks = {item["task_number"]: item for item in body["tasks"]}
+    assert set(tasks) == {1}
+    assert tasks[1]["total_answers"] == 1
+    assert tasks[1]["points_earned"] == 1.0
+
+    # Тот же ответ становится pending с содержимым: учитывается отдельно,
+    # не в total/success/points_max и не как ошибка.
+    await _update_answer(
+        attempt_id, t2,
+        user_answer="пишу решение",
+        status="на_проверке",
+        points=0.0,
+        is_correct=False,
+    )
+    second = await client.get(
+        f"/api/v1/analytics/students/{student_id}/tasks",
+        headers=teacher_headers,
+    )
+    assert second.status_code == 200, second.text
+    body = second.json()
+    assert body["total_answers"] == 1
+    assert body["pending_answers"] == 1
+    assert body["incorrect_answers"] == 0
+    tasks = {item["task_number"]: item for item in body["tasks"]}
+    assert tasks[2]["total_answers"] == 0
+    assert tasks[2]["pending_answers"] == 1
+    assert tasks[2]["incorrect_answers"] == 0
+    assert tasks[2]["points_earned"] == 0.0
+    assert tasks[2]["points_max"] == 0.0
+    assert tasks[2]["success_rate_percent"] == 0.0
+    assert tasks[2]["score_ratio_percent"] == 0.0
+
+
+async def test_students_average_uses_trainer_draft_answers_score(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Средний/последний балл trainer-черновика — из graded StudentAnswer.points."""
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "group_id": group_id, "mode": "trainer"},
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+    assignment_id = trainer.json()["id"]
+
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+    saved = await client.put(
+        f"/api/v1/attempts/{attempt_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert saved.status_code == 200, saved.text
+    async with AsyncSessionLocal() as session:
+        attempt = await session.get(TestAttempt, uuid.UUID(attempt_id))
+        assert attempt is not None
+        assert attempt.finished_at is None
+        assert attempt.score is None
+
+    student_id = await get_user_id("student")
+    detail = await client.get(
+        f"/api/v1/analytics/students/{student_id}", headers=teacher_headers
+    )
+    assert detail.status_code == 200, detail.text
+    detail_body = detail.json()
+    assert detail_body["average_score"] == 1.0
+    assert detail_body["finished_attempts"] == 0
+    assert detail_body["draft_attempts_count"] == 1
+    attempt_row = next(
+        item for item in detail_body["attempts"] if item["attempt_id"] == attempt_id
+    )
+    assert attempt_row["score"] == 1.0
+    assert attempt_row["is_finished"] is False
+    assert attempt_row["execution_time_minutes"] is None
+
+    listed = await client.get("/api/v1/analytics/students", headers=teacher_headers)
+    assert listed.status_code == 200, listed.text
+    row = listed.json()["students"][0]
+    assert row["average_score"] == 1.0
+    assert row["last_score"] == 1.0
+    assert row["draft_attempts_count"] == 1
+    assert row["stat_eligible_attempts_count"] == 1

@@ -17,6 +17,15 @@ import {
 } from '~/utils/charts'
 import { formatDateTime } from '~/utils/datetime'
 import {
+  attemptCountsCaption,
+  attemptDurationMinutes,
+  attemptStatKind,
+  attemptStatusColor,
+  attemptStatusLabel,
+  attemptStatusTitle,
+  resolveAttemptCounts
+} from '~/utils/attemptStats'
+import {
   BEST_BY_TASK_HINT,
   BEST_BY_TASK_LABEL,
   attemptRuleLabel,
@@ -27,13 +36,16 @@ import {
   displayFunnel,
   isRealAttemptId,
   modeFilterLabel,
+  newerUnfinishedAttemptNotice,
   overviewModeLabel,
   periodLabel,
   resolveCellAttemptId,
   reviewQueueLink,
   rowStatusColor,
   rowStatusLabel,
-  sortTasksByDifficulty
+  sortTasksByDifficulty,
+  statEligibleIncludesTrainerDrafts,
+  statEligibleModeLabel
 } from '~/utils/analyticsOverview'
 
 const props = withDefaults(defineProps<{
@@ -51,7 +63,17 @@ const emit = defineEmits<{
 
 const distributionScale = ref<'primary' | 'test'>('primary')
 
-const funnelSteps = computed(() => displayFunnel(props.overview.funnel))
+const statEligibleLabel = computed(() =>
+  statEligibleModeLabel(props.overview.context.mode)
+)
+const distributionEmptyDescription = computed(() =>
+  statEligibleIncludesTrainerDrafts(props.overview.context.mode)
+    ? 'Гистограмма появится после первой завершённой попытки или черновика тренажёра в выбранном срезе.'
+    : 'Гистограмма появится после первой завершённой попытки в выбранном срезе.'
+)
+const funnelSteps = computed(() =>
+  displayFunnel(props.overview.funnel, props.overview.context.mode)
+)
 const tasksSorted = computed(() => sortTasksByDifficulty(props.overview.tasks))
 const pendingTasks = computed(() =>
   [...props.overview.tasks]
@@ -123,7 +145,7 @@ const scopeCaption = computed(() => {
   const context = props.overview.context
   const rule = props.overview.best_by_task
     ? BEST_BY_TASK_LABEL
-    : `Правило попыток: ${attemptRuleLabel(props.overview.attempt_rule)}`
+    : `Правило попыток: ${attemptRuleLabel(props.overview.attempt_rule, context.mode)}`
   return [
     `Режим: ${modeFilterLabel(context.mode)}`,
     `Период: ${periodLabel(context.date_from, context.date_to)}`,
@@ -148,6 +170,19 @@ const denominatorCaption = computed(() => {
   if (denominator.attempts_all_time_count != null) {
     parts.push(`попыток всего за время: ${denominator.attempts_all_time_count}`)
   }
+  const counts = resolveAttemptCounts(denominator)
+  if (counts.finished != null) {
+    parts.push(`завершено: ${counts.finished}`)
+  }
+  if (counts.trainerDrafts != null) {
+    parts.push(`черновиков тренажёра: ${counts.trainerDrafts}`)
+  }
+  if (counts.liveOnly != null) {
+    parts.push(`live-only (не в зачёте): ${counts.liveOnly}`)
+  }
+  if (counts.statEligible != null) {
+    parts.push(`в статистике: ${counts.statEligible}`)
+  }
   return parts.join(' · ')
 })
 
@@ -155,7 +190,8 @@ const sampleCaption = computed(() => `${scopeCaption.value} · ${denominatorCapt
 
 const modeCaption = computed(() => overviewModeLabel(
   props.overview.best_by_task,
-  props.overview.attempt_rule
+  props.overview.attempt_rule,
+  props.overview.context.mode
 ))
 
 function formatScore(value: number | null | undefined): string {
@@ -186,10 +222,102 @@ function rowAttemptsTitle(row: VariantOverviewStudent): string {
     `Попыток в выбранном срезе: ${periodAttempts}`,
     `выбрано в расчёт строки: ${selectedAttempts}`
   ]
+  const breakdown = attemptCountsCaption(row)
+  if (breakdown) {
+    parts.push(breakdown)
+  }
   if (row.all_time_attempts_count != null && row.all_time_attempts_count !== periodAttempts) {
     parts.push(`всего за всё время: ${row.all_time_attempts_count}`)
   }
   return parts.join('; ')
+}
+
+function rowCountsTitle(row: VariantOverviewStudent | VariantOverviewMatrixStudent): string {
+  const caption = attemptCountsCaption(row)
+  if (caption) {
+    return caption
+  }
+  return rowAttemptsTitle(row as VariantOverviewStudent)
+}
+
+function rowAttemptBadge(row: VariantOverviewStudent | VariantOverviewMatrixStudent) {
+  // «На проверке» — отдельный pending-статус, не смешиваем с «Завершена».
+  if (row.status === 'pending_review' || row.result_status === 'pending_review') {
+    return null
+  }
+  const kind = attemptStatKind({
+    is_finished: row.is_finished,
+    is_draft: row.is_draft,
+    is_live_only: row.is_live_only,
+    stat_eligible: row.stat_eligible,
+    status: row.status
+  })
+  if (kind === 'none') {
+    return null
+  }
+  return {
+    kind,
+    label: attemptStatusLabel({
+      is_finished: row.is_finished,
+      is_draft: row.is_draft,
+      is_live_only: row.is_live_only,
+      stat_eligible: row.stat_eligible,
+      status: row.status
+    }),
+    color: attemptStatusColor({
+      is_finished: row.is_finished,
+      is_draft: row.is_draft,
+      is_live_only: row.is_live_only,
+      stat_eligible: row.stat_eligible,
+      status: row.status
+    }),
+    title: attemptStatusTitle({
+      is_finished: row.is_finished,
+      is_draft: row.is_draft,
+      is_live_only: row.is_live_only,
+      stat_eligible: row.stat_eligible,
+      status: row.status
+    })
+  }
+}
+
+function newerAttemptNotice(row: VariantOverviewStudent | VariantOverviewMatrixStudent) {
+  return newerUnfinishedAttemptNotice(row)
+}
+
+function rowDurationMinutes(row: VariantOverviewStudent): number | null {
+  return attemptDurationMinutes(row.execution_time_minutes, row.is_finished)
+}
+
+function rowDurationTitle(row: VariantOverviewStudent): string {
+  if (row.status === 'not_started') {
+    return 'Попытка не начата'
+  }
+  if (!row.is_finished) {
+    const kind = attemptStatKind({
+      is_finished: row.is_finished,
+      is_draft: row.is_draft,
+      is_live_only: row.is_live_only,
+      stat_eligible: row.stat_eligible,
+      status: row.status
+    })
+    // В best_by_task выбранная попытка отсутствует (is_draft=false), поэтому
+    // trainer-черновик определяем по stat_eligible и метаданным latest-попытки.
+    const trainerDraft = kind === 'trainer_draft'
+      || (
+        !row.is_live_only
+        && row.latest_is_live_only !== true
+        && (
+          row.stat_eligible === true
+          || row.latest_stat_eligible === true
+          || row.latest_attempt_mode === 'trainer'
+        )
+      )
+    return trainerDraft
+      ? 'Черновик тренажёра: длительность только по завершённым попыткам'
+      : 'Live-only попытка: длительность только по завершённым попыткам'
+  }
+  return 'Длительность = finished_at − started_at (только завершённые попытки)'
 }
 
 function matrixCells(rowKey: string): Record<string, VariantOverviewCell> {
@@ -381,8 +509,10 @@ function emitPage(nextPage: number) {
               {{ scopeCaption }} · {{ denominatorCaption }}
             </p>
             <p class="mt-1 text-xs text-muted">
-              Воронка считается по полному срезу до фильтра статуса; показатели заданий, mastery и распределение — по строкам после фильтра
-              ({{ overview.denominator.metrics_rows_count ?? overview.denominator.rows_count }}).
+              Воронка считается по полному срезу до фильтра статуса; показатели заданий, mastery и распределение — по stat-eligible строкам после фильтра
+              ({{ overview.denominator.metrics_rows_count ?? overview.denominator.rows_count }}):
+              {{ statEligibleLabel }}; live-only проверочные/станция КЕГЭ в метрики не входят.
+              «На проверке» остаётся отдельным pending-статусом.
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -401,7 +531,7 @@ function emitPage(nextPage: number) {
         </div>
       </template>
 
-      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5">
         <div
           v-for="step in funnelSteps"
           :key="step.key"
@@ -527,11 +657,35 @@ function emitPage(nextPage: number) {
                   size="xs"
                   class="mt-1"
                 />
+                <UBadge
+                  v-if="rowAttemptBadge(row)"
+                  :label="rowAttemptBadge(row)?.label"
+                  :color="rowAttemptBadge(row)?.color ?? 'neutral'"
+                  variant="subtle"
+                  size="xs"
+                  class="mt-1"
+                  :title="rowAttemptBadge(row)?.title"
+                />
+                <span
+                  v-if="newerAttemptNotice(row)"
+                  class="mt-0.5 block text-[10px]"
+                  :class="newerAttemptNotice(row)?.tone === 'warning' ? 'text-warning' : 'text-muted'"
+                  :title="newerAttemptNotice(row)?.title"
+                >
+                  {{ newerAttemptNotice(row)?.label }}
+                </span>
                 <span
                   v-if="row.result_status && row.result_status !== row.status"
                   class="mt-0.5 block text-[10px] text-muted"
                 >
                   Результат: {{ rowStatusLabel(row.result_status) }}
+                </span>
+                <span
+                  v-if="attemptCountsCaption(row)"
+                  class="mt-0.5 block max-w-44 text-[10px] text-muted"
+                  :title="rowCountsTitle(row)"
+                >
+                  {{ attemptCountsCaption(row) }}
                 </span>
               </th>
               <td
@@ -625,7 +779,7 @@ function emitPage(nextPage: number) {
         <AnalyticsChartCard
           v-if="distributionBuckets.length"
           title="Распределение результатов"
-          :subtitle="`Завершённых результатов: ${overview.distribution.total_finished}. Шкала: ${effectiveDistributionScale === 'test' ? 'тестовый балл' : 'первичный балл'}. ${sampleCaption}`"
+          :subtitle="`Stat-eligible результатов (${statEligibleLabel}): ${overview.distribution.total_finished}. Шкала: ${effectiveDistributionScale === 'test' ? 'тестовый балл' : 'первичный балл'}. ${sampleCaption}`"
           icon="i-lucide-chart-column"
         >
           <template #actions>
@@ -658,8 +812,8 @@ function emitPage(nextPage: number) {
           color="neutral"
           variant="subtle"
           icon="i-lucide-chart-column"
-          title="Нет завершённых результатов"
-          description="Гистограмма появится после первой завершённой попытки в выбранном срезе."
+          title="Нет stat-eligible результатов"
+          :description="distributionEmptyDescription"
         />
       </div>
     </section>
@@ -771,7 +925,8 @@ function emitPage(nextPage: number) {
             </h2>
             <p class="mt-1 text-xs text-muted">
               Показано {{ overview.students.length }} из {{ overview.pagination.total_rows }}.
-              Длительность считается только для завершённых попыток (finished_at − started_at).
+              Длительность считается только для физически завершённых попыток (finished_at − started_at).
+              В статистику входят: {{ statEligibleLabel }}; live-only проверочные/станция КЕГЭ — нет.
               {{ sampleCaption }}
             </p>
           </div>
@@ -829,6 +984,12 @@ function emitPage(nextPage: number) {
               <th class="px-3 py-2 text-right font-medium whitespace-nowrap">
                 Попыток
               </th>
+              <th
+                class="px-3 py-2 text-right font-medium whitespace-nowrap"
+                :title="`В статистике: ${statEligibleLabel}; live-only exam/simulation не входят`"
+              >
+                В статистике
+              </th>
               <th class="px-3 py-2 text-left font-medium whitespace-nowrap">
                 Статус
               </th>
@@ -867,17 +1028,27 @@ function emitPage(nextPage: number) {
               </td>
               <td
                 class="px-3 py-2 text-right text-muted whitespace-nowrap"
-                :title="row.status === 'not_started'
-                  ? 'Попытка не начата'
-                  : (row.execution_time_minutes == null ? 'Длительность есть только у завершённой попытки' : 'finished_at − started_at')"
+                :title="rowDurationTitle(row)"
               >
-                {{ formatMinutes(row.execution_time_minutes) }}
+                {{ formatMinutes(rowDurationMinutes(row)) }}
               </td>
               <td
                 class="px-3 py-2 text-right font-mono"
                 :title="rowAttemptsTitle(row)"
               >
-                {{ row.attempts_count }}
+                <span>{{ row.attempts_count }}</span>
+                <span
+                  v-if="attemptCountsCaption(row)"
+                  class="mt-0.5 block text-[10px] font-sans text-muted"
+                >
+                  {{ attemptCountsCaption(row) }}
+                </span>
+              </td>
+              <td
+                class="px-3 py-2 text-right font-mono"
+                :title="rowCountsTitle(row)"
+              >
+                {{ row.stat_eligible_attempts_count ?? row.stat_eligible_count ?? '—' }}
               </td>
               <td class="px-3 py-2 whitespace-nowrap">
                 <UBadge
@@ -885,6 +1056,22 @@ function emitPage(nextPage: number) {
                   :color="rowStatusColor(row.status)"
                   variant="subtle"
                 />
+                <UBadge
+                  v-if="rowAttemptBadge(row)"
+                  :label="rowAttemptBadge(row)?.label"
+                  :color="rowAttemptBadge(row)?.color ?? 'neutral'"
+                  variant="subtle"
+                  class="mt-1"
+                  :title="rowAttemptBadge(row)?.title"
+                />
+                <span
+                  v-if="newerAttemptNotice(row)"
+                  class="mt-0.5 block text-[10px]"
+                  :class="newerAttemptNotice(row)?.tone === 'warning' ? 'text-warning' : 'text-muted'"
+                  :title="newerAttemptNotice(row)?.title"
+                >
+                  {{ newerAttemptNotice(row)?.label }}
+                </span>
                 <span
                   v-if="row.result_status && row.result_status !== row.status"
                   class="mt-0.5 block text-[10px] text-muted"

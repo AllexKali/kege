@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type { StudentPublicReport } from '~/types/api'
+import { homeworkOnTimeCount, presentJournalResult } from '~/utils/attemptStats'
 import { formatDateTime } from '~/utils/datetime'
 import { httpStatus } from '~/utils/httpRetry'
 
@@ -24,7 +25,8 @@ function averageScore(results?: StudentPublicReport['results']): string {
 
 function formatReportDate(value?: string | null): string {
   if (!value) return '—'
-  const date = new Date(value)
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value)
+  const date = new Date(dateOnly ? `${value}T00:00:00` : value)
   if (Number.isNaN(date.getTime())) return value
   return date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
 }
@@ -117,7 +119,10 @@ onMounted(async () => {
                 :key="result.attempt_id"
                 class="flex justify-between gap-3"
               >
-                <span>{{ result.variant.title || 'Вариант' }}</span><span>{{ result.finished ? (result.score ?? '—') : 'Не завершён' }}</span>
+                <span>{{ result.variant.title || 'Вариант' }}</span>
+                <span :title="presentJournalResult(result).title">
+                  {{ presentJournalResult(result).label }}
+                </span>
               </div>
             </div>
           </UCard>
@@ -128,7 +133,8 @@ onMounted(async () => {
               </h2>
             </template>
             <p class="mb-2 text-xs text-muted">
-              Первичные баллы по завершённым попыткам по датам.
+              Первичные баллы по stat-eligible попыткам (завершённые + черновики тренажёра) по датам;
+              live-only проверочные/станция КЕГЭ не входят.
             </p>
             <div class="flex h-32 items-end gap-1 border-b border-l border-slate-200 px-2 pb-2">
               <div
@@ -140,7 +146,7 @@ onMounted(async () => {
                 <div
                   class="w-full max-w-8 rounded-t bg-sky-500"
                   :style="{ height: `${Math.max(8, ((Number(point.score ?? 0) / Math.max(1, ...report.dynamics.map(item => Number(item.score ?? 0))))) * 100)}%` }"
-                  :title="`${formatReportDate(point.date)}: ${point.score ?? '—'} перв. балл.`"
+                  :title="`${formatReportDate(point.date)}: ${point.score ?? '—'} перв. балл.${point.is_finished === false || point.finished === false ? ' · черновик тренажёра (учтён)' : ''}`"
                 />
                 <span class="w-full truncate text-center text-[10px] text-muted">{{ formatReportDate(point.date) }}</span>
               </div>
@@ -153,23 +159,9 @@ onMounted(async () => {
               </h2>
             </template>
             <p class="mb-2 text-xs text-muted">
-              Доля верных от всех встреченных заданий номера, а не только от решённых.
+              Доля верных от проверенных заданий номера; задания на проверке учитываются отдельно.
             </p>
-            <div class="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
-              <div
-                v-for="task in report.task_numbers"
-                :key="task.number"
-                class="rounded border border-slate-200 bg-slate-50 p-2"
-              >
-                <div class="flex items-center justify-between gap-2">
-                  <span class="font-medium">№{{ task.number }}</span>
-                  <span>{{ Math.round(task.correct_share * 100) }}%</span>
-                </div>
-                <p class="text-xs text-muted">
-                  верно {{ task.correct }} из {{ task.total }} (решено {{ task.solved }})
-                </p>
-              </div>
-            </div>
+            <StudentJournalTaskNumbers :tasks="report.task_numbers" />
           </UCard>
           <UCard v-if="report.visibility.homework && report.homework">
             <template #header>
@@ -178,10 +170,13 @@ onMounted(async () => {
               </h2>
             </template>
             <p class="text-sm">
-              Сдано в срок: {{ report.homework.filter(item => item.submitted && item.on_time).length }} / {{ report.homework.length }}
+              Сдано в срок: {{ homeworkOnTimeCount(report.homework) }} / {{ report.homework.length }}
+              (включая черновики тренажёра)
             </p>
             <p class="mt-1 text-xs text-muted">
               Срок — дата занятия в календаре; выполнено — по числу решённых заданий.
+              Черновик тренажёра учитывается как прогресс/выполнение и помечается как незавершённый;
+              live-only проверочная/станция КЕГЭ не засчитывается как сданное ДЗ.
             </p>
           </UCard>
           <UCard v-if="report.visibility.attendance && report.attendance">

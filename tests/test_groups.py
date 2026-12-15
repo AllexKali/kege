@@ -1,4 +1,20 @@
 """Тесты эндпоинтов групп: /api/v1/groups/*"""
+from datetime import datetime, timedelta
+import uuid
+
+from sqlalchemy import select
+
+from app.core.database import AsyncSessionLocal
+from app.models.models import (
+    AnswerAttachment,
+    CalendarEvent,
+    CalendarHomework,
+    MediaAsset,
+    StudentAnswer,
+    Task,
+    TestAttempt,
+    TestTemplateTask,
+)
 from tests.conftest import create_group, get_user_id
 
 
@@ -168,3 +184,122 @@ async def test_add_student_requires_identifier(client, teacher_headers):
     group_id = await create_group(client, teacher_headers, "Группа без ученика")
     resp = await client.post(f"/api/v1/groups/{group_id}/students", json={}, headers=teacher_headers)
     assert resp.status_code == 422
+
+
+async def test_group_journal_homework_uses_last_finished_and_content_fields(
+    client, teacher_headers, enrolled_assignment
+):
+    """ДЗ: последняя завершённая попытка и ответы только кодом/файлом считаются решёнными."""
+    group_id = enrolled_assignment["group_id"]
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    student_id = uuid.UUID(await get_user_id("student"))
+    teacher_id = uuid.UUID(await get_user_id("teacher"))
+    now = datetime.utcnow().replace(microsecond=0)
+
+    async with AsyncSessionLocal() as session:
+        task_ids = [
+            row[0]
+            for row in (
+                await session.execute(
+                    select(Task.id)
+                    .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                    .where(TestTemplateTask.test_template_id == template_id)
+                    .order_by(TestTemplateTask.order)
+                )
+            ).all()
+        ]
+        assert len(task_ids) == 2
+        event = CalendarEvent(
+            created_by=teacher_id,
+            group_id=group_id,
+            title="Занятие с ДЗ",
+            event_type="Занятие",
+            starts_at=now,
+            ends_at=now + timedelta(hours=1),
+            color="blue",
+        )
+        session.add(event)
+        await session.flush()
+        session.add(
+            CalendarHomework(
+                event_id=event.id,
+                occurrence_start=now,
+                assignment_id=assignment_id,
+                title="ДЗ",
+            )
+        )
+        finished = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=now - timedelta(hours=2),
+            finished_at=now - timedelta(minutes=30),
+            score=0.0,
+        )
+        draft = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=now - timedelta(minutes=10),
+            finished_at=None,
+            score=None,
+        )
+        session.add_all([finished, draft])
+        await session.flush()
+        code_answer = StudentAnswer(
+            attempt_id=finished.id,
+            task_id=task_ids[0],
+            user_answer="",
+            is_correct=False,
+            status="incorrect",
+            points=0.0,
+            code="print(1)",
+            answered_at=now - timedelta(minutes=60),
+        )
+        file_answer = StudentAnswer(
+            attempt_id=finished.id,
+            task_id=task_ids[1],
+            user_answer="",
+            is_correct=False,
+            status="incorrect",
+            points=0.0,
+            answered_at=now - timedelta(minutes=50),
+        )
+        session.add_all([code_answer, file_answer])
+        await session.flush()
+        asset = MediaAsset(
+            filename="solution.png",
+            content_type="image/png",
+            size=10,
+            storage_path="test/group-journal-solution.png",
+            scope="answer",
+            answer_id=file_answer.id,
+        )
+        session.add(asset)
+        await session.flush()
+        session.add(
+            AnswerAttachment(
+                answer_id=file_answer.id,
+                media_asset_id=asset.id,
+                kind="solution",
+            )
+        )
+        await session.commit()
+
+    response = await client.get(
+        f"/api/v1/groups/{group_id}/journal",
+        params={
+            "date_from": (now - timedelta(days=1)).date().isoformat(),
+            "date_to": (now + timedelta(days=1)).date().isoformat(),
+        },
+        headers=teacher_headers,
+    )
+    assert response.status_code == 200, response.text
+    statuses = response.json()["homework_status"]
+    assert len(statuses) == 1
+    row = statuses[0]
+    assert row["total_tasks"] == 2
+    assert row["solved_tasks"] == 2
+    assert row["submitted"] is True
+    assert row["on_time"] is True

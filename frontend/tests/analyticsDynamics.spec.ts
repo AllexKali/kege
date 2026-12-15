@@ -22,6 +22,10 @@ import {
   dynamicsAssignmentTargetApplies,
   dynamicsFiltersForAssignment,
   dynamicsGranularityLabel,
+  dynamicsPointDurationMinutes,
+  dynamicsPointMoment,
+  dynamicsPointStatusColor,
+  dynamicsPointStatusLabel,
   dynamicsQuery,
   dynamicsSampleCaption,
   dynamicsSeriesKey,
@@ -75,6 +79,10 @@ function makeAttempt(overrides: Partial<DynamicsAttemptPoint> = {}): DynamicsAtt
     attempt_number: 1,
     started_at: '2026-01-10T09:00:00',
     finished_at: '2026-01-10T10:00:00',
+    is_finished: true,
+    is_draft: false,
+    status: 'finished',
+    stat_eligible: true,
     execution_time_minutes: 60,
     score: 3,
     graded_max_score: 4,
@@ -119,6 +127,9 @@ function makeTimePoint(overrides: Partial<DynamicsGroupTimePoint> = {}): Dynamic
     period_end: '2026-01-06',
     started: 3,
     completed: 2,
+    trainer_drafts: 1,
+    live: 0,
+    stat_eligible: 3,
     completion_rate: 66.7,
     attempts: 2,
     scored_attempts: 2,
@@ -135,6 +146,9 @@ function makeEmptyTimePoint(overrides: Partial<DynamicsGroupTimePoint> = {}): Dy
     period_end: '2026-01-07',
     started: 0,
     completed: 0,
+    trainer_drafts: 0,
+    live: 0,
+    stat_eligible: 0,
     completion_rate: null,
     attempts: 0,
     scored_attempts: 0,
@@ -465,12 +479,30 @@ describe('динамика: знаменатель и pending', () => {
       graded_observations: 21,
       pending_observations: 3
     })
-    expect(caption).toContain('Группа 1')
-    expect(caption).toContain('учеников: 4')
     expect(caption).toContain('завершённых попыток: 9')
-    expect(caption).toContain('выбрано правилом: 6')
-    expect(caption).toContain('серий: 4')
-    expect(caption).toContain('на проверке: 3')
+    const withCounts = dynamicsSampleCaption('Группа 1', {
+      attempts_count: 9,
+      selected_attempts_count: 6,
+      series_count: 4,
+      students_count: 4,
+      variants_count: 2,
+      graded_observations: 21,
+      pending_observations: 3,
+      finished_attempts_count: 7,
+      trainer_draft_attempts_count: 2,
+      live_attempts_count: 3,
+      stat_eligible_attempts_count: 9
+    })
+    expect(withCounts).toContain('Группа 1')
+    expect(withCounts).toContain('учеников: 4')
+    expect(withCounts).toContain('точек в статистике: 9')
+    expect(withCounts).toContain('завершённых попыток: 7')
+    expect(withCounts).toContain('черновиков тренажёра: 2')
+    expect(withCounts).toContain('live-only (не в зачёте): 3')
+    expect(withCounts).toContain('stat-eligible: 9')
+    expect(withCounts).toContain('выбрано правилом: 6')
+    expect(withCounts).toContain('серий: 4')
+    expect(withCounts).toContain('на проверке: 3')
   })
 
   it('для групповой серии разделяет знаменатель среднего и участников', () => {
@@ -584,6 +616,43 @@ describe('динамика: переходы только к реальным п
 
   it('возвращает реальный attempt_id', () => {
     expect(attemptDrilldown({ attempt_id: '5f0a1b2c' })).toBe('5f0a1b2c')
+  })
+
+  it('черновик тренажёра — реальная точка с подписью, но без длительности', () => {
+    const draft = makeAttempt({
+      attempt_id: 'draft-1',
+      mode: 'trainer',
+      finished_at: null,
+      is_finished: false,
+      is_draft: true,
+      status: 'in_progress',
+      stat_eligible: true,
+      execution_time_minutes: 42
+    })
+    expect(dynamicsPointStatusLabel(draft)).toContain('Черновик тренажёра')
+    expect(dynamicsPointStatusLabel(draft)).toContain('учтён в статистике')
+    expect(dynamicsPointStatusColor(draft)).toBe('info')
+    expect(dynamicsPointMoment(draft)).toBe(draft.started_at)
+    expect(dynamicsPointDurationMinutes(draft)).toBeNull()
+    // id остаётся настоящим: черновик тренажёра — сохранённая попытка.
+    expect(attemptDrilldown(draft)).toBe('draft-1')
+  })
+
+  it('live-only точка exam/simulation не входит в статистику', () => {
+    const live = makeAttempt({
+      attempt_id: 'live-1',
+      mode: 'exam',
+      finished_at: null,
+      is_finished: false,
+      is_draft: true,
+      status: 'in_progress',
+      stat_eligible: false,
+      execution_time_minutes: 10
+    })
+    expect(dynamicsPointStatusLabel(live)).toContain('Live-only')
+    expect(dynamicsPointStatusLabel(live)).toContain('не в зачёте')
+    expect(dynamicsPointStatusColor(live)).toBe('warning')
+    expect(dynamicsPointDurationMinutes(live)).toBeNull()
   })
 })
 
@@ -749,6 +818,9 @@ describe('динамика группы по периодам', () => {
       avgScoreText: '75,5%',
       completionRateText: '66,7%',
       completionFractionText: '2/3',
+      trainerDraftsText: '1',
+      liveText: '0',
+      statEligibleText: '3',
       isEmpty: false
     })
   })
@@ -766,6 +838,9 @@ describe('динамика группы по периодам', () => {
       avgScoreText: '—',
       completionRateText: '—',
       completionFractionText: '0/0',
+      trainerDraftsText: '0',
+      liveText: '0',
+      statEligibleText: '0',
       isEmpty: true
     })
   })
@@ -774,6 +849,9 @@ describe('динамика группы по периодам', () => {
     const point = makeTimePoint({
       started: 2,
       completed: 0,
+      trainer_drafts: 0,
+      live: 2,
+      stat_eligible: 0,
       completion_rate: 0,
       attempts: 0,
       scored_attempts: 0,
@@ -797,7 +875,10 @@ describe('динамика группы по периодам', () => {
     )
     expect(caption).toContain('Периоды: 2 (По неделям UTC)')
     expect(caption).toContain('пустых периодов: 1')
-    expect(caption).toContain('completion_rate = завершённые / начатые × 100')
+    expect(caption).toContain('completed / started × 100 — физически завершённые / начатые')
+    expect(caption).toContain('trainer_drafts')
+    expect(caption).toContain('live — live-only exam/simulation')
+    expect(caption).toContain('stat_eligible')
     expect(caption).toContain('avg_score = среднее по ученикам')
     expect(caption).toContain('знаменатель avg_score — students_count')
     expect(caption).toContain('participants_count — все участники периода')
@@ -846,7 +927,13 @@ describe('групповая time-series: рендер', () => {
     expect(rows[0]!.text()).toContain('3')
     expect(wrapper.text()).toContain('Ученики с оценкой (avg)')
     expect(wrapper.text()).toContain('Участники')
+    expect(wrapper.text()).toContain('Завершено (физ.) / начато')
+    expect(wrapper.text()).toContain('Черновики тренажёра')
+    expect(wrapper.text()).toContain('Live-only (не в зачёте)')
+    expect(wrapper.text()).toContain('В статистике')
     expect(wrapper.text()).toContain('знаменатель avg_score — students_count')
+    const ruleAttemptsHeader = wrapper.findAll('th').find(th => th.text().includes('Попыток (правило)'))
+    expect(ruleAttemptsHeader?.attributes('title')).toContain('Stat-eligible попытки (завершённые + черновики тренажёра)')
     expect(rows[1]!.text()).toContain('06.01.2026')
     expect(rows[1]!.text()).toContain('пустой период')
     expect(rows[1]!.text()).toContain('0/0')
@@ -854,7 +941,7 @@ describe('групповая time-series: рендер', () => {
     expect(rows[1]!.attributes('data-empty')).toBe('true')
 
     expect(wrapper.find('.line-chart-stub').text())
-      .toContain('Средний балл (avg_score, ученики с оценкой), %|Completion rate, %')
+      .toContain('Средний балл (avg_score, stat-eligible, ученики с оценкой), %|Completion rate (физически завершённые / начатые), %')
     expect(wrapper.find('.bar-chart-stub').text())
       .toBe('05.01.2026|06.01.2026')
     expect(wrapper.text()).toContain('пустых периодов: 1')
@@ -1079,6 +1166,143 @@ describe('динамика: deep-link по назначению', () => {
     const cells = aggregate.findAll('tbody tr td').map(cell => cell.text())
     expect(cells[0]).toBe('1')
     expect(cells[1]).toBe('2')
+    vi.unstubAllGlobals()
+  })
+
+  it('показывает trainer-черновик в таблице попыток с подписью и без длительности', async () => {
+    const draft = makeAttempt({
+      attempt_id: 'draft-1',
+      mode: 'trainer',
+      finished_at: null,
+      started_at: '2026-01-11T09:00:00',
+      is_finished: false,
+      is_draft: true,
+      status: 'in_progress',
+      stat_eligible: true,
+      execution_time_minutes: 30
+    })
+    const request = vi.fn(async () => ({
+      context: {
+        subject: 'informatics',
+        test_template_id: 5,
+        variant_title: 'Вариант 5',
+        student_id: 'student-1',
+        group_id: null,
+        assignment_id: 12,
+        mode: 'trainer',
+        modes: ['trainer'],
+        attempt_rule: 'all',
+        period_granularity: 'day',
+        date_from: null,
+        date_to: null,
+        series_key_format: 'student_id:subject:test_template_id'
+      },
+      period_granularity: 'day',
+      denominator: {
+        attempts_count: 1,
+        finished_attempts_count: 0,
+        trainer_draft_attempts_count: 1,
+        live_attempts_count: 0,
+        stat_eligible_attempts_count: 1,
+        selected_attempts_count: 1,
+        series_count: 1,
+        students_count: 1,
+        variants_count: 1,
+        graded_observations: 1,
+        pending_observations: 0,
+        periods_count: 1
+      },
+      attempts: [draft],
+      group_series: null,
+      group_time_series: [],
+      task_heatmap: null
+    }))
+    vi.stubGlobal('useApi', () => ({ request }))
+
+    const wrapper = mount(Dynamics, {
+      props: {
+        subjects: [{ code: 'informatics', name: 'Информатика' } as never],
+        groups: [],
+        assignments: [makeAssignment({ id: 12, student_id: 'student-1', student_username: 'ivan', mode: 'trainer' }) as never],
+        students: [{ student_id: 'student-1', username: 'ivan' }],
+        initialAssignmentId: 12
+      },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('Черновик тренажёра (учтён в статистике)')
+    expect(text).toContain('черновиков тренажёра: 1')
+    expect(text).toContain('Результаты ученика или группы по stat-eligible попыткам (завершённые + черновики тренажёра)')
+    const draftCaption = wrapper.find('caption.sr-only')
+    expect(draftCaption.text()).toContain('черновики тренажёра')
+    expect(draftCaption.text()).toContain('с переходом в разбор')
+    const rows = wrapper.findAll('tbody tr')
+    const draftRow = rows.find(row => row.text().includes('Черновик тренажёра'))
+    expect(draftRow).toBeTruthy()
+    expect(draftRow!.text()).toContain('—')
+    expect(draftRow!.text()).not.toContain('30')
+    vi.unstubAllGlobals()
+  })
+
+  it('в контрольном режиме подписи stat-eligible не обещают черновики тренажёра, а sr-only caption — только завершённые', async () => {
+    const request = vi.fn(async () => ({
+      context: {
+        subject: 'informatics',
+        test_template_id: 5,
+        variant_title: 'Вариант 5',
+        student_id: 'student-1',
+        group_id: null,
+        assignment_id: 11,
+        mode: 'control',
+        modes: ['exam', 'simulation'],
+        attempt_rule: 'all',
+        period_granularity: 'day',
+        date_from: null,
+        date_to: null,
+        series_key_format: 'student_id:subject:test_template_id'
+      },
+      period_granularity: 'day',
+      denominator: {
+        attempts_count: 1,
+        finished_attempts_count: 1,
+        trainer_draft_attempts_count: 0,
+        live_attempts_count: 0,
+        stat_eligible_attempts_count: 1,
+        selected_attempts_count: 1,
+        series_count: 1,
+        students_count: 1,
+        variants_count: 1,
+        graded_observations: 1,
+        pending_observations: 0,
+        periods_count: 1
+      },
+      attempts: [makeAttempt()],
+      group_series: null,
+      group_time_series: [],
+      task_heatmap: null
+    }))
+    vi.stubGlobal('useApi', () => ({ request }))
+
+    const wrapper = mount(Dynamics, {
+      props: {
+        subjects: [{ code: 'informatics', name: 'Информатика' } as never],
+        groups: [],
+        assignments: [makeAssignment({ id: 11, group_id: 3, group_name: 'Группа 3', mode: 'exam' }) as never],
+        students: [{ student_id: 'student-1', username: 'ivan' }],
+        initialAssignmentId: 11
+      },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+
+    const text = wrapper.text()
+    expect(text).toContain('Результаты ученика или группы по stat-eligible попыткам (только завершённые)')
+    expect(text).not.toContain('Результаты ученика или группы по stat-eligible попыткам (завершённые + черновики тренажёра)')
+    const caption = wrapper.find('caption.sr-only')
+    expect(caption.text()).toBe('Завершённые попытки среза динамики с переходом в разбор.')
+    expect(caption.text()).not.toContain('черновики тренажёра')
     vi.unstubAllGlobals()
   })
 

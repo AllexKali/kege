@@ -11,13 +11,18 @@ import type { VariantOverviewParams, VariantOverviewResponse } from '../app/type
 import {
   BEST_BY_TASK_LABEL,
   assignmentMatchesMode,
+  attemptRuleHint,
   attemptRuleLabel,
+  attemptRuleOptions,
   buildVariantOverviewParams,
   cellDisplayStatus,
   cellStatusLabel,
   clampPageSizeToOptions,
   defaultOverviewFilters,
+  displayFunnel,
   isMatrixTooLargeError,
+  newerUnfinishedAttemptKind,
+  newerUnfinishedAttemptNotice,
   nextPageSizeAfterMatrixError,
   overviewModeLabel,
   pruneDependentVariantFilters,
@@ -25,6 +30,8 @@ import {
   resolveCellAttemptId,
   safePageSizeOptions,
   sortTasksByDifficulty,
+  statEligibleIncludesTrainerDrafts,
+  statEligibleModeLabel,
   studentActivitySummary,
   variantOverviewQuery,
   type AnalyticsTab
@@ -73,6 +80,14 @@ function makeOverview(overrides: Partial<VariantOverviewResponse> = {}): Variant
       period_attempts_count: 1,
       selected_attempts_count: 1,
       attempts_all_time_count: 1,
+      finished_attempts_count: 1,
+      draft_attempts_count: 0,
+      live_attempts_count: 0,
+      stat_eligible_attempts_count: 1,
+      finished_count: 1,
+      draft_count: 0,
+      live_count: 0,
+      stat_eligible_count: 1,
       rows_count: 1,
       metrics_rows_count: 1
     },
@@ -81,6 +96,9 @@ function makeOverview(overrides: Partial<VariantOverviewResponse> = {}): Variant
       started: { count: 1, total: 1 },
       in_progress: { count: 0, total: 1 },
       finished: { count: 1, total: 1 },
+      trainer_drafts: { count: 0, total: 1 },
+      live: { count: 0, total: 1 },
+      stat_eligible: { count: 1, total: 1 },
       pending_review: { count: 0, total: 1 },
       reviewed: { count: 1, total: 1 }
     },
@@ -109,12 +127,25 @@ function makeOverview(overrides: Partial<VariantOverviewResponse> = {}): Variant
         assignment_group_id: 1,
         assignment_id: 1,
         attempt_id: 'attempt-1',
+        latest_attempt_mode: 'exam',
+        latest_is_finished: true,
+        latest_is_draft: false,
+        latest_is_live_only: false,
+        latest_stat_eligible: true,
         status: 'finished',
         result_status: 'finished',
         live_status: 'finished',
+        is_finished: true,
+        stat_eligible: true,
+        is_draft: false,
+        is_live_only: false,
         attempts_count: 1,
         period_attempts_count: 1,
-        selected_attempts_count: 1
+        selected_attempts_count: 1,
+        finished_attempts_count: 1,
+        draft_attempts_count: 0,
+        live_attempts_count: 0,
+        stat_eligible_attempts_count: 1
       }],
       tasks: [{ order: 1, number: 1, max_points: 1 }],
       cells: {
@@ -145,10 +176,27 @@ function makeOverview(overrides: Partial<VariantOverviewResponse> = {}): Variant
       assignment_group_id: 1,
       attempt_id: 'attempt-1',
       live_attempt_id: 'attempt-1',
+      latest_attempt_mode: 'exam',
+      latest_is_finished: true,
+      latest_is_draft: false,
+      latest_is_live_only: false,
+      latest_stat_eligible: true,
       attempts_count: 1,
       period_attempts_count: 1,
       selected_attempts_count: 1,
       all_time_attempts_count: 2,
+      finished_attempts_count: 1,
+      draft_attempts_count: 0,
+      live_attempts_count: 0,
+      stat_eligible_attempts_count: 1,
+      finished_count: 1,
+      draft_count: 0,
+      live_count: 0,
+      stat_eligible_count: 1,
+      stat_eligible: true,
+      is_draft: false,
+      is_live_only: false,
+      is_finished: true,
       score: 1,
       max_score: 2,
       graded_max_score: 2,
@@ -700,6 +748,122 @@ describe('статусы матрицы и режимы попыток', () => {
     expect(resolveCellAttemptId({ attempt_id: '   ' }, false)).toBeNull()
   })
 
+  it('подписи правила попыток mode-aware: в тренажёре участвуют черновики', () => {
+    expect(attemptRuleLabel('last_finished')).toBe('Последняя завершённая попытка')
+    expect(attemptRuleLabel('last_finished', 'trainer')).toContain('черновики тренажёра')
+    expect(attemptRuleLabel('all', 'trainer')).toContain('stat-eligible')
+    expect(attemptRuleOptions('control')[0]?.label).toBe('Последняя завершённая')
+    expect(attemptRuleOptions('trainer')[0]?.label).toContain('черновики тренажёра')
+    expect(attemptRuleHint('trainer')).toContain('черновики')
+    expect(attemptRuleHint('control')).toBe('')
+  })
+
+  it('подписи правила попыток в режиме all включают контрольные и черновики тренажёра', () => {
+    const allOption = attemptRuleOptions('all').find(option => option.value === 'all')
+    expect(allOption?.label).toContain('завершённые контрольные')
+    expect(allOption?.label).toContain('черновики тренажёра')
+    expect(allOption?.label).not.toBe('Все завершённые попытки')
+    for (const option of attemptRuleOptions('all')) {
+      expect(option.label).toContain('черновики тренажёра')
+    }
+
+    const labelAll = attemptRuleLabel('all', 'all')
+    expect(labelAll).toContain('завершённые контрольные')
+    expect(labelAll).toContain('черновики тренажёра')
+    expect(labelAll).not.toBe('Все завершённые попытки')
+    expect(attemptRuleLabel('last_finished', 'all')).toContain('черновики тренажёра')
+  })
+
+  it('не считает pending trainer draft (в т.ч. best_by_task) более новой попыткой', () => {
+    const sameBestByTaskDraft = {
+      status: 'in_progress' as const,
+      result_status: 'pending_review' as const,
+      attempt_id: null,
+      live_attempt_id: 'attempt-1',
+      is_finished: false,
+      latest_attempt_mode: 'trainer' as const,
+      latest_is_finished: false,
+      latest_is_draft: true,
+      latest_is_live_only: false,
+      latest_stat_eligible: true
+    }
+    expect(newerUnfinishedAttemptKind(sameBestByTaskDraft)).toBeNull()
+    expect(newerUnfinishedAttemptNotice(sameBestByTaskDraft)).toBeNull()
+
+    // Незавершённый выбранный черновик с тем же id, что и latest, — не «более новая» попытка.
+    expect(newerUnfinishedAttemptKind({
+      status: 'in_progress',
+      result_status: 'pending_review',
+      attempt_id: 'attempt-1',
+      live_attempt_id: 'attempt-1',
+      is_finished: false,
+      latest_is_draft: true,
+      latest_stat_eligible: true
+    })).toBeNull()
+
+    // Реально другая (более новая) попытка остаётся заметной.
+    expect(newerUnfinishedAttemptKind({
+      status: 'in_progress',
+      result_status: 'pending_review',
+      attempt_id: 'attempt-1',
+      live_attempt_id: 'attempt-2',
+      is_finished: true,
+      latest_attempt_mode: 'trainer',
+      latest_is_draft: true,
+      latest_stat_eligible: true
+    })).toBe('trainer_draft')
+  })
+
+  it('различает более новую live-only и trainer-черновик по метаданным latest-попытки', () => {
+    const base = {
+      status: 'in_progress' as const,
+      result_status: 'finished' as const
+    }
+    expect(newerUnfinishedAttemptKind(base)).toBeNull()
+    expect(newerUnfinishedAttemptKind({
+      ...base,
+      latest_is_live_only: true,
+      latest_stat_eligible: false,
+      latest_is_draft: true
+    })).toBe('live_only')
+    expect(newerUnfinishedAttemptKind({
+      ...base,
+      latest_is_live_only: false,
+      latest_stat_eligible: true,
+      latest_is_draft: true,
+      latest_attempt_mode: 'trainer'
+    })).toBe('trainer_draft')
+    expect(newerUnfinishedAttemptNotice({
+      ...base,
+      latest_is_live_only: true
+    })?.label).toContain('live')
+    expect(newerUnfinishedAttemptNotice({
+      ...base,
+      latest_stat_eligible: true,
+      latest_is_draft: true
+    })?.label).toBe('Есть более новая незавершённая попытка (учтена)')
+  })
+
+  it('подписи stat-eligible mode-aware: контроль — только завершённые, тренажёр/all — с черновиками', () => {
+    expect(statEligibleModeLabel('control')).toBe('только завершённые')
+    expect(statEligibleModeLabel('exam')).toBe('только завершённые')
+    expect(statEligibleModeLabel('simulation')).toBe('только завершённые')
+    expect(statEligibleModeLabel('trainer')).toBe('завершённые + черновики тренажёра')
+    expect(statEligibleModeLabel('all')).toBe('завершённые + черновики тренажёра')
+    expect(statEligibleIncludesTrainerDrafts('control')).toBe(false)
+    expect(statEligibleIncludesTrainerDrafts('trainer')).toBe(true)
+    expect(statEligibleIncludesTrainerDrafts('all')).toBe(true)
+
+    const controlFunnel = displayFunnel(makeOverview().funnel, 'control')
+    const statStepControl = controlFunnel.find(step => step.key === 'stat_eligible')
+    expect(statStepControl?.hint).toContain('только завершённые')
+    expect(statStepControl?.hint).not.toContain('черновики тренажёра')
+
+    const trainerFunnel = displayFunnel(makeOverview().funnel, 'trainer')
+    const statStepTrainer = trainerFunnel.find(step => step.key === 'stat_eligible')
+    expect(statStepTrainer?.hint).toContain('завершённые + черновики тренажёра')
+  })
+
   it('сортирует задания от проблемных к успешным, без оценки — первыми', () => {
     const sorted = sortTasksByDifficulty([
       { ...makeOverview().tasks[0], order: 1, raw_score_percent: 90 },
@@ -738,12 +902,18 @@ describe('VariantOverview', () => {
     overview.matrix.students[0]!.status = 'in_progress'
     overview.matrix.students[0]!.live_status = 'in_progress'
     overview.matrix.students[0]!.result_status = 'finished'
+    overview.matrix.students[0]!.latest_is_live_only = true
+    overview.matrix.students[0]!.latest_stat_eligible = false
+    overview.matrix.students[0]!.latest_is_draft = true
     overview.students[0]!.group_id = null
     overview.students[0]!.group_name = null
     overview.students[0]!.assignment_group_id = 5
     overview.students[0]!.status = 'in_progress'
     overview.students[0]!.live_status = 'in_progress'
     overview.students[0]!.result_status = 'finished'
+    overview.students[0]!.latest_is_live_only = true
+    overview.students[0]!.latest_stat_eligible = false
+    overview.students[0]!.latest_is_draft = true
     overview.students[0]!.pending_count = 2
     overview.funnel.in_progress = { count: 1, total: 1 }
 
@@ -752,8 +922,31 @@ describe('VariantOverview', () => {
     expect(wrapper.text()).toContain('В процессе')
     expect(wrapper.text()).toContain('Результат: Завершил')
     expect(wrapper.text()).toContain('На проверке: 2')
+    expect(wrapper.text()).toContain('Есть новая live-попытка (не в зачёте)')
     expect(wrapper.find('tbody th[scope="row"]').text()).toContain('Без группы · назначение группы #5')
     expect(wrapper.text()).toContain('Без группы · назначение группы #5')
+  })
+
+  it('новый trainer-черновик поверх результата помечается нейтрально как учтённый, а не live-only', () => {
+    const overview = makeOverview()
+    for (const row of [overview.students[0]!, overview.matrix.students[0]!]) {
+      row.status = 'in_progress'
+      row.result_status = 'finished'
+      row.latest_attempt_mode = 'trainer'
+      row.latest_is_finished = false
+      row.latest_is_draft = true
+      row.latest_is_live_only = false
+      row.latest_stat_eligible = true
+    }
+
+    const wrapper = mountOverview(overview)
+    const text = wrapper.text()
+
+    expect(text).toContain('Есть более новая незавершённая попытка (учтена)')
+    expect(text).not.toContain('Есть новая live-попытка (не в зачёте)')
+    const notice = wrapper.findAll('span').find(span => span.text() === 'Есть более новая незавершённая попытка (учтена)')
+    expect(notice?.classes()).toContain('text-muted')
+    expect(notice?.attributes('title')).toContain('учтён в статистике')
   })
 
   it('матрица берёт assignment_group_id из students по row_key, если backend не прислал его в строке матрицы', () => {
@@ -795,6 +988,14 @@ describe('VariantOverview', () => {
         period_attempts_count: 0,
         selected_attempts_count: 0,
         attempts_all_time_count: 0,
+        finished_attempts_count: 0,
+        draft_attempts_count: 0,
+        live_attempts_count: 0,
+        stat_eligible_attempts_count: 0,
+        finished_count: 0,
+        draft_count: 0,
+        live_count: 0,
+        stat_eligible_count: 0,
         rows_count: 0,
         metrics_rows_count: 0
       },
@@ -807,7 +1008,7 @@ describe('VariantOverview', () => {
     const wrapper = mountOverview(overview)
 
     expect(wrapper.text()).toContain('В выбранном срезе нет учеников')
-    expect(wrapper.text()).toContain('Нет завершённых результатов')
+    expect(wrapper.text()).toContain('Нет stat-eligible результатов')
     expect(wrapper.text()).toContain('В варианте нет заданий')
   })
 
@@ -1004,6 +1205,205 @@ describe('VariantOverview', () => {
     expect(cell.attributes('aria-label')).toContain('Открыть разбор попытки')
     await cell.trigger('click')
     expect(clickableWrapper.emitted('open-attempt')).toEqual([[{ attemptId: 'attempt-1', username: 'ivan' }]])
+  })
+
+  it('показывает trainer-черновик как учтённый в статистике, с counters и без длительности', () => {
+    const overview = makeOverview()
+    const row = overview.students[0]!
+    row.status = 'in_progress'
+    row.result_status = 'in_progress'
+    row.is_finished = false
+    row.is_draft = true
+    row.stat_eligible = true
+    row.is_live_only = false
+    row.score = 1
+    row.execution_time_minutes = null
+    row.finished_attempts_count = 0
+    row.draft_attempts_count = 1
+    row.live_attempts_count = 0
+    row.stat_eligible_attempts_count = 1
+    row.finished_count = 0
+    row.draft_count = 1
+    row.live_count = 0
+    row.stat_eligible_count = 1
+
+    const matrixRow = overview.matrix.students[0]!
+    matrixRow.status = 'in_progress'
+    matrixRow.result_status = 'in_progress'
+    matrixRow.is_finished = false
+    matrixRow.is_draft = true
+    matrixRow.stat_eligible = true
+    matrixRow.is_live_only = false
+    matrixRow.finished_attempts_count = 0
+    matrixRow.draft_attempts_count = 1
+    matrixRow.live_attempts_count = 0
+    matrixRow.stat_eligible_attempts_count = 1
+
+    overview.denominator.finished_attempts_count = 0
+    overview.denominator.draft_attempts_count = 1
+    overview.denominator.live_attempts_count = 0
+    overview.denominator.stat_eligible_attempts_count = 1
+    overview.funnel.finished = { count: 0, total: 1 }
+    overview.funnel.trainer_drafts = { count: 1, total: 1 }
+    overview.funnel.stat_eligible = { count: 1, total: 1 }
+
+    const wrapper = mountOverview(overview)
+    const text = wrapper.text()
+
+    expect(text).toContain('Черновик тренажёра')
+    expect(text).toContain('черновиков тренажёра: 1')
+    expect(text).toContain('в статистике: 1')
+    expect(text).toContain('завершено: 0')
+    expect(text).toContain('В статистике')
+    const durationHeader = wrapper.findAll('th').find(th => th.text().includes('Длительность'))
+    expect(durationHeader?.attributes('title')).toContain('только для завершённых')
+  })
+
+  it('best_by_task trainer draft со stat_eligible и is_draft=false подписывает длительность как черновик тренажёра', () => {
+    const overview = makeOverview({ best_by_task: true })
+    const row = overview.students[0]!
+    row.status = 'in_progress'
+    row.result_status = 'in_progress'
+    row.is_finished = false
+    row.is_draft = false
+    row.stat_eligible = true
+    row.is_live_only = false
+    row.latest_attempt_mode = 'trainer'
+    row.latest_is_finished = false
+    row.latest_is_draft = true
+    row.latest_is_live_only = false
+    row.latest_stat_eligible = true
+
+    const wrapper = mountOverview(overview)
+    const durationCell = wrapper.findAll('td').find(cell =>
+      cell.attributes('title')?.includes('длительность только по завершённым попыткам')
+    )
+    expect(durationCell?.attributes('title')).toContain('Черновик тренажёра')
+    expect(durationCell?.attributes('title')).not.toContain('Live-only попытка')
+  })
+
+  it('best_by_task pending trainer draft не показывает уведомление о более новой попытке', () => {
+    const overview = makeOverview({ best_by_task: true })
+    const row = overview.students[0]!
+    row.status = 'in_progress'
+    row.result_status = 'pending_review'
+    row.is_finished = false
+    row.is_draft = false
+    row.stat_eligible = true
+    row.is_live_only = false
+    row.latest_attempt_mode = 'trainer'
+    row.latest_is_finished = false
+    row.latest_is_draft = true
+    row.latest_is_live_only = false
+    row.latest_stat_eligible = true
+    row.live_attempt_id = row.attempt_id
+    row.attempt_id = null
+
+    const wrapper = mountOverview(overview)
+    expect(wrapper.text()).not.toContain('Есть более новая незавершённая попытка (учтена)')
+  })
+
+  it('показывает exam/simulation live-only отдельно и не считает в знаменателе', () => {
+    const overview = makeOverview()
+    const row = overview.students[0]!
+    row.status = 'in_progress'
+    row.result_status = 'in_progress'
+    row.is_finished = false
+    row.is_draft = true
+    row.stat_eligible = false
+    row.is_live_only = true
+    row.score = null
+    row.execution_time_minutes = null
+    row.finished_attempts_count = 0
+    row.draft_attempts_count = 0
+    row.live_attempts_count = 1
+    row.stat_eligible_attempts_count = 0
+    for (const key of ['finished_count', 'draft_count', 'stat_eligible_count'] as const) {
+      row[key] = 0
+    }
+    row.live_count = 1
+
+    const matrixRow = overview.matrix.students[0]!
+    matrixRow.status = 'in_progress'
+    matrixRow.is_finished = false
+    matrixRow.is_draft = true
+    matrixRow.stat_eligible = false
+    matrixRow.is_live_only = true
+    matrixRow.finished_attempts_count = 0
+    matrixRow.draft_attempts_count = 0
+    matrixRow.live_attempts_count = 1
+    matrixRow.stat_eligible_attempts_count = 0
+
+    overview.denominator.finished_attempts_count = 0
+    overview.denominator.draft_attempts_count = 0
+    overview.denominator.live_attempts_count = 1
+    overview.denominator.stat_eligible_attempts_count = 0
+    overview.funnel.finished = { count: 0, total: 1 }
+    overview.funnel.live = { count: 1, total: 1 }
+    overview.funnel.stat_eligible = { count: 0, total: 1 }
+
+    const wrapper = mountOverview(overview)
+    const text = wrapper.text()
+
+    expect(text).toContain('Live-only (не в зачёте)')
+    expect(text).toContain('live-only (не в зачёте): 1')
+    expect(text).toContain('в статистике: 0')
+    expect(text).toContain('черновиков тренажёра: 0')
+    expect(text).not.toContain('Черновик тренажёра')
+  })
+
+  it('pending «на проверке» остаётся отдельным статусом без подмены черновиком/live', () => {
+    const overview = makeOverview()
+    const row = overview.students[0]!
+    row.status = 'pending_review'
+    row.result_status = 'pending_review'
+    row.pending_count = 2
+    row.score = null
+    row.raw_score_percent = null
+    overview.matrix.students[0]!.status = 'pending_review'
+    overview.matrix.students[0]!.result_status = 'pending_review'
+    overview.funnel.pending_review = { count: 1, total: 1 }
+    overview.funnel.reviewed = { count: 0, total: 1 }
+
+    const wrapper = mountOverview(overview)
+    const text = wrapper.text()
+    const rowsText = wrapper.findAll('tbody').map(tbody => tbody.text()).join(' ')
+
+    expect(text).toContain('Ожидают проверки')
+    expect(text).toContain('На проверке: 2')
+    expect(rowsText).not.toContain('Черновик тренажёра')
+    expect(rowsText).not.toContain('Live-only (не в зачёте)')
+  })
+
+  it('подписи stat-eligible в VariantOverview mode-aware (контроль vs тренажёр)', () => {
+    const control = mountOverview(makeOverview())
+    const controlText = control.text()
+    expect(controlText).toContain('Stat-eligible результатов (только завершённые)')
+    expect(controlText).not.toContain('завершённые + черновики тренажёра')
+    const controlTh = control.findAll('th').find(th => th.text() === 'В статистике')
+    expect(controlTh?.attributes('title')).toContain('только завершённые')
+
+    const controlEmpty = mountOverview(makeOverview({
+      distribution: { primary: [], test: [], total_finished: 0 }
+    }))
+    expect(controlEmpty.text())
+      .toContain('Гистограмма появится после первой завершённой попытки в выбранном срезе.')
+    expect(controlEmpty.text()).not.toContain('или черновика тренажёра')
+
+    const trainerOverview = makeOverview()
+    trainerOverview.context.mode = 'trainer'
+    const trainer = mountOverview(trainerOverview)
+    expect(trainer.text())
+      .toContain('Stat-eligible результатов (завершённые + черновики тренажёра)')
+    const trainerTh = trainer.findAll('th').find(th => th.text() === 'В статистике')
+    expect(trainerTh?.attributes('title')).toContain('завершённые + черновики тренажёра')
+
+    const trainerEmpty = mountOverview(makeOverview({
+      context: { ...makeOverview().context, mode: 'trainer' },
+      distribution: { primary: [], test: [], total_finished: 0 }
+    }))
+    expect(trainerEmpty.text())
+      .toContain('Гистограмма появится после первой завершённой попытки или черновика тренажёра в выбранном срезе.')
   })
 
   it('в основном срезе варианта нет scatter и дублирующих doughnut-графиков', () => {

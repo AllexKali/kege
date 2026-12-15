@@ -17,6 +17,14 @@ export function parseUtc(value?: string | null): Date | null {
   return Number.isNaN(date.getTime()) ? null : date
 }
 
+/** Локальная календарная дата YYYY-MM-DD без UTC-конверсии. */
+export function formatLocalDate(date: Date): string {
+  if (Number.isNaN(date.getTime())) {
+    return ''
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
 /** Значение для <input type="datetime-local"> из UTC-строки бэкенда. */
 export function utcToLocalInput(value?: string | null): string {
   const date = parseUtc(value)

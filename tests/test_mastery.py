@@ -175,6 +175,29 @@ def test_pick_attempts_by_rule_includes_finished_attempts_without_answers():
     assert allowed_attempt_ids_by_rule(attempts, "last_finished") == {"a2"}
 
 
+def test_pick_attempts_by_rule_uses_derived_scores_for_trainer_drafts():
+    """best_finished для trainer-черновиков сравнивает производные баллы, не attempt.score."""
+    older = SimpleNamespace(
+        id="d1", student_id="s1", assignment_id=1, test_template_id=1,
+        started_at=NOW - timedelta(hours=2), finished_at=None, score=0.0,
+    )
+    newer = SimpleNamespace(
+        id="d2", student_id="s1", assignment_id=1, test_template_id=1,
+        started_at=NOW - timedelta(hours=1), finished_at=None, score=9.0,
+    )
+    attempts = [older, newer]
+    modes = {1: "trainer"}
+    scores = {"d1": 2.0, "d2": 0.0}
+    assert [
+        a.id for a in pick_attempts_by_rule(
+            attempts, "best_finished", assignment_modes=modes, scores=scores
+        )
+    ] == ["d1"]
+    assert allowed_attempt_ids_by_rule(
+        attempts, "best_finished", assignment_modes=modes, scores=scores
+    ) == {"d1"}
+
+
 def test_select_attempts_for_row_uses_deterministic_id_tie_breaker():
     """Одинаковые таймстемпы/баллы: выбор попытки совпадает с pick_attempts_by_rule."""
     def _attempt(attempt_id: str, score: float = 1.0):
