@@ -15,6 +15,7 @@ export function useDashboardNav() {
     if (auth.isTeacher.value) {
       main.push(
         { label: 'Календарь', icon: 'i-lucide-calendar-days', to: '/dashboard/calendar' },
+        { label: 'Журнал', icon: 'i-lucide-book-user', to: '/dashboard/journal' },
         { label: 'Группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
         { label: 'База знаний', icon: 'i-lucide-book-open', to: '/dashboard/knowledge' },
         { label: 'Варианты (КИМ)', icon: 'i-lucide-file-stack', to: '/dashboard/variants' },

@@ -75,7 +75,6 @@ const journalSections: { key: JournalSection, label: string }[] = [
   { key: 'task_numbers', label: 'Номера заданий' },
   { key: 'dynamics', label: 'Динамика' },
   { key: 'homework', label: 'Домашние задания и сроки' },
-  { key: 'durations', label: 'Длительность попыток' },
   { key: 'attendance', label: 'Посещение' },
   { key: 'lesson_work', label: 'Работа на занятиях' },
   { key: 'parent_message', label: 'Сообщение родителю' }
@@ -83,11 +82,6 @@ const journalSections: { key: JournalSection, label: string }[] = [
 
 function previousPeriod() {
   return previousJournalPeriod(journalFrom.value, journalTo.value)
-}
-
-function formatSeconds(seconds: number): string {
-  const minutes = Math.round(seconds / 60)
-  return minutes < 60 ? `${minutes} мин` : `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`
 }
 
 function lessonRecord(item: CalendarItem) {
@@ -205,6 +199,11 @@ async function revokeReport(report: StudentReportListItem) {
 
 async function copyReportLink() {
   if (reportToken.value) await navigator.clipboard.writeText(`${window.location.origin}/report/${reportToken.value}`)
+}
+
+async function copyStoredReportLink(token: string) {
+  await navigator.clipboard.writeText(`${reportOrigin}/report/${token}`)
+  toast.add({ title: 'Ссылка скопирована', color: 'success' })
 }
 
 const subjectCodes = computed(() => {
@@ -741,32 +740,45 @@ watch(studentId, async () => {
         description="Графики появятся после первой завершённой попытки ученика."
       />
 
-      <section class="space-y-4">
+      <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-sm">
         <div class="flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h2 class="text-lg font-semibold text-highlighted">
+            <h2 class="text-lg font-semibold text-slate-900">
               Журнал ученика
             </h2>
-            <p class="text-sm text-muted">
+            <p class="text-sm text-slate-600">
               Текущий период сравнивается с предыдущим аналогичным периодом.
             </p>
           </div>
           <div class="flex flex-wrap items-end gap-2">
-            <UFormField label="С">
+            <UFormField
+              label="С"
+              class="text-slate-700"
+            >
               <UInput
                 v-model="journalFrom"
                 type="date"
+                color="neutral"
+                variant="outline"
+                class="bg-white"
               />
             </UFormField>
-            <UFormField label="По">
+            <UFormField
+              label="По"
+              class="text-slate-700"
+            >
               <UInput
                 v-model="journalTo"
                 type="date"
+                color="neutral"
+                variant="outline"
+                class="bg-white"
               />
             </UFormField>
             <UButton
               label="Обновить журнал"
               icon="i-lucide-calendar-days"
+              color="primary"
               :loading="journalLoading"
               @click="loadJournal"
             />
@@ -781,11 +793,16 @@ watch(studentId, async () => {
           v-if="journal"
           class="grid gap-4 md:grid-cols-2"
         >
-          <UCard>
+          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
             <template #header>
-              <h3 class="font-semibold">
-                Результаты по вариантам
-              </h3>
+              <div>
+                <h3 class="font-semibold text-slate-900">
+                  Результаты по вариантам
+                </h3>
+                <p class="text-xs text-slate-500">
+                  Первичные баллы по попыткам за выбранный период.
+                </p>
+              </div>
             </template>
             <div
               v-if="journal.results.length"
@@ -796,98 +813,217 @@ watch(studentId, async () => {
                 :key="result.attempt_id"
                 class="flex justify-between gap-3 text-sm"
               >
-                <span class="truncate">{{ result.variant.title || `Вариант #${result.variant.id}` }}</span>
+                <span class="truncate text-slate-700">{{ result.variant.title || `Вариант #${result.variant.id}` }}</span>
                 <UBadge
-                  :label="result.finished ? String(result.score ?? '—') : 'Не завершён'"
+                  :label="result.finished ? `${result.score ?? '—'} (перв.)` : 'Не завершён'"
                   :color="result.finished ? 'success' : 'neutral'"
                 />
               </div>
             </div>
             <p
               v-else
-              class="text-sm text-muted"
+              class="text-sm text-slate-500"
             >
               Нет данных за период.
             </p>
           </UCard>
-          <UCard>
+          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
             <template #header>
-              <h3 class="font-semibold">
-                Динамика
-              </h3>
+              <div>
+                <h3 class="font-semibold text-slate-900">
+                  Динамика
+                </h3>
+                <p class="text-xs text-slate-500">
+                  Первичные баллы по завершённым попыткам по датам.
+                </p>
+              </div>
             </template>
             <div
               v-if="journal.dynamics.length"
-              class="flex h-32 items-end gap-1"
+              class="space-y-3"
             >
-              <div
-                v-for="point in journal.dynamics"
-                :key="`${point.date}-${point.score}`"
-                class="flex-1 rounded-t bg-primary/70"
-                :style="{ height: `${Math.max(8, Math.min(100, Number(point.score ?? 0) * 4))}%` }"
-                :title="`${point.date}: ${point.score ?? '—'}`"
-              />
+              <div class="flex h-40 items-end gap-2 border-b border-l border-slate-200 px-2 pb-2">
+                <div
+                  v-for="(point, index) in journal.dynamics"
+                  :key="`${point.date}-${index}`"
+                  class="flex min-w-0 flex-1 flex-col items-center gap-1"
+                >
+                  <span class="text-[11px] font-medium text-slate-700">{{ point.score ?? '—' }}</span>
+                  <div
+                    class="w-full max-w-10 rounded-t-md bg-sky-500"
+                    :style="{ height: `${Math.max(8, ((Number(point.score ?? 0) / Math.max(1, ...journal.dynamics.map(item => Number(item.score ?? 0))))) * 100)}%` }"
+                    :title="`${formatDate(point.date)}: ${point.score ?? '—'} перв. балл.`"
+                  />
+                  <span class="w-full truncate text-center text-[10px] text-slate-500">{{ formatDate(point.date) }}</span>
+                </div>
+              </div>
             </div>
             <p
               v-else
-              class="text-sm text-muted"
+              class="text-sm text-slate-500"
             >
               Нет завершённых попыток.
             </p>
-            <p class="mt-2 text-xs text-muted">
-              Средний балл сейчас: {{ journal.dynamics.length ? (journal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / journal.dynamics.length).toFixed(1) : '—' }}; ранее: {{ previousJournal?.dynamics.length ? (previousJournal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / previousJournal.dynamics.length).toFixed(1) : '—' }}
+            <p class="mt-2 text-xs text-slate-600">
+              Средний первичный балл сейчас: {{ journal.dynamics.length ? (journal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / journal.dynamics.length).toFixed(1) : '—' }}; ранее: {{ previousJournal?.dynamics.length ? (previousJournal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / previousJournal.dynamics.length).toFixed(1) : '—' }}.
             </p>
           </UCard>
-          <UCard>
+          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
             <template #header>
-              <h3 class="font-semibold">
-                Номера заданий
-              </h3>
+              <div>
+                <h3 class="font-semibold text-slate-900">
+                  Номера заданий
+                </h3>
+                <p class="text-xs text-slate-500">
+                  Доля верных ответов от всех встреченных заданий этого номера в попытках за период.
+                </p>
+              </div>
             </template>
-            <div class="grid grid-cols-2 gap-2 text-sm">
+            <div
+              v-if="journal.task_numbers.length"
+              class="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2"
+            >
               <div
                 v-for="task in journal.task_numbers"
                 :key="task.number"
-                class="rounded bg-elevated p-2"
+                class="rounded-lg border border-slate-200 bg-slate-50 p-2"
               >
-                №{{ task.number }} — {{ Math.round(task.correct_share * 100) }}%
-              </div>
-            </div>
-          </UCard>
-          <UCard>
-            <template #header>
-              <h3 class="font-semibold">
-                ДЗ и длительность попыток
-              </h3>
-            </template>
-            <p class="text-sm">
-              Сдано в срок: {{ journal.homework.filter(item => item.submitted && item.on_time).length }} / {{ journal.homework.length || 0 }}
-            </p>
-            <div class="mt-2 space-y-1 text-sm">
-              <div
-                v-for="duration in journal.durations"
-                :key="duration.attempt_id"
-                class="flex justify-between"
-              >
-                <span>Попытка</span><span>{{ formatSeconds(duration.seconds) }}</span>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium text-slate-900">№{{ task.number }}</span>
+                  <span class="text-slate-700">{{ Math.round(task.correct_share * 100) }}%</span>
+                </div>
+                <p class="mt-1 text-xs text-slate-500">
+                  верно {{ task.correct }} из {{ task.total }} (решено {{ task.solved }})
+                </p>
               </div>
             </div>
             <p
-              v-if="!journal.durations.length"
-              class="mt-2 text-sm text-muted"
+              v-else
+              class="text-sm text-slate-500"
             >
-              Длительность завершённых попыток не измерена.
+              Нет данных по заданиям за период.
             </p>
+          </UCard>
+          <UCard
+            v-if="journal.task_activity?.length"
+            class="bg-white text-slate-900 ring-1 ring-slate-200"
+          >
+            <template #header>
+              <div>
+                <h3 class="font-semibold text-slate-900">
+                  Решённые задания по датам
+                </h3>
+                <p class="text-xs text-slate-500">
+                  Сколько заданий каждого номера и типа встречалось и было решено в каждый день.
+                </p>
+              </div>
+            </template>
+            <div class="max-h-64 overflow-y-auto text-sm">
+              <table class="w-full border-collapse text-left">
+                <thead class="text-xs text-slate-500">
+                  <tr>
+                    <th class="border-b border-slate-200 py-1">
+                      Дата
+                    </th>
+                    <th class="border-b border-slate-200 py-1">
+                      №
+                    </th>
+                    <th class="border-b border-slate-200 py-1">
+                      Тип
+                    </th>
+                    <th class="border-b border-slate-200 py-1">
+                      Решено
+                    </th>
+                    <th class="border-b border-slate-200 py-1">
+                      Верно
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="(row, index) in journal.task_activity"
+                    :key="`${row.date}-${row.number}-${row.answer_type}-${index}`"
+                    class="border-b border-slate-100"
+                  >
+                    <td class="py-1">
+                      {{ formatDate(row.date) }}
+                    </td>
+                    <td class="py-1">
+                      {{ row.number }}
+                    </td>
+                    <td class="py-1">
+                      {{ row.answer_type }}
+                    </td>
+                    <td class="py-1">
+                      {{ row.solved }} / {{ row.total }}
+                    </td>
+                    <td class="py-1">
+                      {{ row.correct }}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </UCard>
+          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
+            <template #header>
+              <div>
+                <h3 class="font-semibold text-slate-900">
+                  Домашние задания
+                </h3>
+                <p class="text-xs text-slate-500">
+                  Статус по ДЗ из календаря: выполнено по числу решённых заданий, срок — дата занятия.
+                </p>
+              </div>
+            </template>
+            <p class="text-sm text-slate-700">
+              Сдано в срок: {{ journal.homework.filter(item => item.submitted && item.on_time).length }} / {{ journal.homework.length || 0 }}
+            </p>
+            <p class="mt-1 text-xs text-slate-500">
+              Длительность попыток скрыта, чтобы не перегружать журнал второстепенной метрикой.
+            </p>
+            <div
+              v-if="journal.homework.length"
+              class="mt-3 space-y-2"
+            >
+              <div
+                v-for="item in journal.homework"
+                :key="item.id"
+                class="flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-sm"
+              >
+                <span class="text-slate-700">
+                  {{ formatDateTime(item.occurrence_start) }}
+                  <span
+                    v-if="item.total_tasks"
+                    class="text-xs text-slate-500"
+                  >решено {{ item.solved_tasks }}/{{ item.total_tasks }}</span>
+                </span>
+                <UBadge
+                  :label="item.submitted ? (item.on_time ? 'Сдано в срок' : 'Сдано с опозданием') : 'Не сдано'"
+                  :color="item.submitted ? (item.on_time ? 'success' : 'warning') : 'neutral'"
+                  variant="subtle"
+                />
+              </div>
+            </div>
           </UCard>
         </div>
       </section>
 
-      <UCard v-if="journal">
+      <UCard
+        v-if="journal"
+        class="bg-white text-slate-900 ring-1 ring-slate-200"
+      >
         <template #header>
-          <div class="flex items-center justify-between">
-            <h3 class="font-semibold">
-              Занятия и ручные записи
-            </h3><span class="text-sm text-muted">Шкала {{ scaleMin }}–{{ scaleMax }}</span>
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <h3 class="font-semibold text-slate-900">
+                Занятия и ручные записи
+              </h3>
+              <p class="text-xs text-slate-500">
+                Посещение и оценка за занятие из календаря. Для групп удобнее использовать общий журнал группы.
+              </p>
+            </div>
+            <span class="text-sm text-slate-500">Шкала {{ scaleMin }}–{{ scaleMax }}</span>
           </div>
         </template>
         <div class="mb-4 flex flex-wrap items-end gap-2">
@@ -965,11 +1101,16 @@ watch(studentId, async () => {
         </div>
       </UCard>
 
-      <UCard>
+      <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
         <template #header>
-          <h3 class="font-semibold">
-            Отчёт для родителя
-          </h3>
+          <div>
+            <h3 class="font-semibold text-slate-900">
+              Отчёт для родителя
+            </h3>
+            <p class="text-xs text-slate-500">
+              Ссылка показывает только выбранные разделы. Активную ссылку можно скопировать повторно из истории.
+            </p>
+          </div>
         </template>
         <div class="grid gap-2 sm:grid-cols-2">
           <label
@@ -1016,17 +1157,38 @@ watch(studentId, async () => {
           <div
             v-for="report in reports"
             :key="report.id"
-            class="flex flex-wrap items-center justify-between gap-2 rounded border border-default p-2 text-sm"
+            class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 p-2 text-sm"
           >
-            <span>{{ report.revoked_at ? 'Отозван' : 'Активен' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}</span>
-            <UButton
-              v-if="!report.revoked_at"
-              label="Отозвать"
-              color="error"
-              variant="ghost"
-              size="xs"
-              @click="revokeReport(report)"
-            />
+            <div class="min-w-0">
+              <p class="text-slate-800">
+                {{ report.revoked_at ? 'Отозван' : 'Активен' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}
+              </p>
+              <p
+                v-if="report.public_token && !report.revoked_at"
+                class="truncate text-xs text-slate-500"
+              >
+                {{ `${reportOrigin}/report/${report.public_token}` }}
+              </p>
+            </div>
+            <div class="flex items-center gap-1">
+              <UButton
+                v-if="report.public_token && !report.revoked_at"
+                label="Копировать"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                icon="i-lucide-copy"
+                @click="copyStoredReportLink(report.public_token)"
+              />
+              <UButton
+                v-if="!report.revoked_at"
+                label="Отозвать"
+                color="error"
+                variant="ghost"
+                size="xs"
+                @click="revokeReport(report)"
+              />
+            </div>
           </div>
         </div>
       </UCard>

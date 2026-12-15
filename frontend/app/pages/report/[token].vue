@@ -13,11 +13,6 @@ const loading = ref(true)
 const notFound = ref(false)
 const rateLimited = ref(false)
 
-function formatDuration(seconds: number) {
-  const minutes = Math.round(seconds / 60)
-  return minutes < 60 ? `${minutes} мин` : `${Math.floor(minutes / 60)} ч ${minutes % 60} мин`
-}
-
 function averageScore(results?: StudentPublicReport['results']): string {
   const scores = (results ?? [])
     .map(item => item.score)
@@ -25,6 +20,13 @@ function averageScore(results?: StudentPublicReport['results']): string {
   return scores.length
     ? (scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1)
     : '—'
+}
+
+function formatReportDate(value?: string | null): string {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
 }
 
 function attendanceLabel(value: string): string {
@@ -107,7 +109,7 @@ onMounted(async () => {
               </h2>
             </template>
             <p class="mb-3 text-sm text-muted">
-              Средний балл: {{ averageScore(report.results) }} · ранее: {{ averageScore(report.comparison?.results) }}
+              Средний первичный балл за вариант: {{ averageScore(report.results) }} · ранее: {{ averageScore(report.comparison?.results) }}
             </p>
             <div class="space-y-2 text-sm">
               <div
@@ -125,14 +127,23 @@ onMounted(async () => {
                 Динамика
               </h2>
             </template>
-            <div class="flex h-32 items-end gap-1">
+            <p class="mb-2 text-xs text-muted">
+              Первичные баллы по завершённым попыткам по датам.
+            </p>
+            <div class="flex h-32 items-end gap-1 border-b border-l border-slate-200 px-2 pb-2">
               <div
-                v-for="point in report.dynamics"
-                :key="`${point.date}-${point.score}`"
-                class="flex-1 rounded-t bg-primary/70"
-                :style="{ height: `${Math.max(8, Math.min(100, Number(point.score ?? 0) * 4))}%` }"
-                :title="`${point.date}: ${point.score ?? '—'}`"
-              />
+                v-for="(point, index) in report.dynamics"
+                :key="`${point.date}-${index}`"
+                class="flex min-w-0 flex-1 flex-col items-center gap-1"
+              >
+                <span class="text-[11px] font-medium text-highlighted">{{ point.score ?? '—' }}</span>
+                <div
+                  class="w-full max-w-8 rounded-t bg-sky-500"
+                  :style="{ height: `${Math.max(8, ((Number(point.score ?? 0) / Math.max(1, ...report.dynamics.map(item => Number(item.score ?? 0))))) * 100)}%` }"
+                  :title="`${formatReportDate(point.date)}: ${point.score ?? '—'} перв. балл.`"
+                />
+                <span class="w-full truncate text-center text-[10px] text-muted">{{ formatReportDate(point.date) }}</span>
+              </div>
             </div>
           </UCard>
           <UCard v-if="report.visibility.task_numbers && report.task_numbers">
@@ -141,13 +152,22 @@ onMounted(async () => {
                 Номера заданий
               </h2>
             </template>
-            <div class="grid grid-cols-2 gap-2 text-sm">
+            <p class="mb-2 text-xs text-muted">
+              Доля верных от всех встреченных заданий номера, а не только от решённых.
+            </p>
+            <div class="grid grid-cols-1 gap-2 text-sm sm:grid-cols-2">
               <div
                 v-for="task in report.task_numbers"
                 :key="task.number"
-                class="rounded bg-elevated p-2"
+                class="rounded border border-slate-200 bg-slate-50 p-2"
               >
-                №{{ task.number }} — {{ Math.round(task.correct_share * 100) }}%
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium">№{{ task.number }}</span>
+                  <span>{{ Math.round(task.correct_share * 100) }}%</span>
+                </div>
+                <p class="text-xs text-muted">
+                  верно {{ task.correct }} из {{ task.total }} (решено {{ task.solved }})
+                </p>
               </div>
             </div>
           </UCard>
@@ -160,21 +180,9 @@ onMounted(async () => {
             <p class="text-sm">
               Сдано в срок: {{ report.homework.filter(item => item.submitted && item.on_time).length }} / {{ report.homework.length }}
             </p>
-          </UCard>
-          <UCard v-if="report.visibility.durations && report.durations">
-            <template #header>
-              <h2 class="font-semibold">
-                Длительность попыток
-              </h2>
-            </template>
-            <div class="space-y-1 text-sm">
-              <div
-                v-for="item in report.durations"
-                :key="item.attempt_id"
-              >
-                Завершённая попытка: {{ formatDuration(item.seconds) }}
-              </div>
-            </div>
+            <p class="mt-1 text-xs text-muted">
+              Срок — дата занятия в календаре; выполнено — по числу решённых заданий.
+            </p>
           </UCard>
           <UCard v-if="report.visibility.attendance && report.attendance">
             <template #header>

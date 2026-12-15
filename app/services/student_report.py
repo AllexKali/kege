@@ -4,7 +4,7 @@ import json
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
-from sqlalchemy import and_, exists, func, or_, select
+from sqlalchemy import and_, distinct, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
@@ -68,7 +68,25 @@ async def build_journal(
         if answer.is_correct:
             row["correct"] += 1
     for row in task_numbers.values():
-        row["correct_share"] = row["correct"] / row["solved"] if row["solved"] else 0
+        # Доля верных от всех встреченных заданий этого номера (а не от решённых),
+        # иначе 2 верных из 2 решённых выглядят как 100% при 20 назначенных.
+        row["correct_share"] = row["correct"] / row["total"] if row["total"] else 0
+
+    # Сколько заданий каждого типа/номера решалось в каждую дату.
+    task_activity: dict[tuple[str, int, str], dict] = {}
+    for answer, attempt, task in answer_rows:
+        day = attempt.started_at.date().isoformat()
+        key = (day, task.number, task.answer_type)
+        row = task_activity.setdefault(key, {
+            "date": day, "number": task.number, "answer_type": task.answer_type,
+            "solved": 0, "correct": 0, "total": 0,
+        })
+        row["total"] += 1
+        if answer.user_answer:
+            row["solved"] += 1
+        if answer.is_correct:
+            row["correct"] += 1
+    task_activity_rows = sorted(task_activity.values(), key=lambda r: (r["date"], r["number"], r["answer_type"]))
 
     records_stmt = select(CalendarLessonRecord).where(
         CalendarLessonRecord.student_id == student_id,
@@ -90,6 +108,7 @@ async def build_journal(
     ).order_by(ParentMessage.updated_at.desc()))
 
     homework = []
+    homework_stats = {}
     student_group = exists(
         select(group_students.c.group_id).where(
             group_students.c.group_id == CalendarEvent.group_id,
@@ -117,17 +136,43 @@ async def build_journal(
             TestAttempt.started_at.desc(),
         )
     )).all()
+    homework_ids = list({row[0].id for row in homework_rows})
+    stats_rows = (await session.execute(
+        select(CalendarHomework.id, func.count(distinct(StudentAnswer.task_id)))
+        .join(Assignment, Assignment.id == CalendarHomework.assignment_id)
+        .join(TestAttempt, and_(TestAttempt.assignment_id == Assignment.id,
+                                TestAttempt.student_id == student_id), isouter=True)
+        .join(StudentAnswer, and_(StudentAnswer.attempt_id == TestAttempt.id,
+                                  StudentAnswer.user_answer != ""), isouter=True)
+        .where(CalendarHomework.id.in_(homework_ids))
+        .group_by(CalendarHomework.id)
+    )).all()
+    for hw_id, solved in stats_rows:
+        homework_stats[hw_id] = int(solved or 0)
+    assignment_total_cache: dict[int, int] = {}
+
     seen_homework = set()
     for hw, assignment, attempt in homework_rows:
         if hw.id in seen_homework:
             continue
         seen_homework.add(hw.id)
-        submitted = attempt is not None and attempt.finished_at is not None
-        deadline = assignment.deadline if assignment else None
+        total_tasks = 0
+        if assignment:
+            if assignment.test_template_id not in assignment_total_cache:
+                assignment_total_cache[assignment.test_template_id] = int(await session.scalar(
+                    select(func.count()).select_from(TestTemplateTask)
+                    .where(TestTemplateTask.test_template_id == assignment.test_template_id)
+                ) or 0)
+            total_tasks = assignment_total_cache[assignment.test_template_id]
+        solved_tasks = homework_stats.get(hw.id, 0)
+        completed = total_tasks > 0 and solved_tasks >= total_tasks
+        # Срок ДЗ берётся из календаря: дата занятия — итоговая дата сдачи.
+        submitted = completed
+        on_time = completed and (attempt is None or attempt.finished_at is None or attempt.finished_at <= hw.occurrence_start)
         homework.append({
             "id": hw.id, "occurrence_start": hw.occurrence_start.isoformat(),
-            "assigned": True, "submitted": submitted,
-            "on_time": submitted and (deadline is None or attempt.finished_at <= deadline),
+            "assigned": True, "submitted": submitted, "on_time": on_time,
+            "total_tasks": total_tasks, "solved_tasks": solved_tasks,
             "score": attempt.score if attempt else None,
         })
     student = await session.get(User, student_id)
@@ -138,6 +183,7 @@ async def build_journal(
             "display_name": student.username if student else str(student_id),
         },
         "results": results, "task_numbers": list(task_numbers.values()),
+        "task_activity": task_activity_rows,
         "dynamics": dynamic, "homework": homework, "durations": durations,
         "attendance": attendance,
         "lesson_work": {"records": attendance, "scale": {"min": scale.min_value, "max": scale.max_value} if scale else {"min": 1, "max": 5}},
