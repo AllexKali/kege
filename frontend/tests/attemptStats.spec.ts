@@ -7,6 +7,7 @@ import {
   attemptStatKind,
   attemptStatusColor,
   attemptStatusLabel,
+  attemptStatusTitle,
   averageStatEligibleFinishedDuration,
   homeworkOnTimeCount,
   presentHomeworkStatus,
@@ -52,8 +53,10 @@ describe('attemptStats: режимы и статусы попыток', () => {
       stat_eligible: false,
       is_live_only: true
     }
-    expect(attemptStatusLabel(live)).toContain('Live-only')
-    expect(attemptStatusLabel(live)).toContain('не в зачёте')
+    expect(attemptStatusLabel(live)).toBe('Новая попытка, не в зачёте')
+    expect(attemptStatusTitle(live)).toBe('Незавершённая проверочная — не учитывается в статистике')
+    expect(attemptStatusLabel(live)).not.toContain('Live-only')
+    expect(attemptStatusLabel(live)).not.toContain('stat-eligible')
     expect(attemptStatusColor(live)).toBe('warning')
   })
 
@@ -131,7 +134,10 @@ describe('attemptStats: журналы и ДЗ', () => {
       is_live_only: true,
       score: 5
     })
-    expect(view.label).toContain('Live-only')
+    expect(view.label).toBe('Новая попытка, не в зачёте')
+    expect(view.title).toBe('Незавершённая проверочная — не учитывается в статистике')
+    expect(view.label).not.toContain('Live-only')
+    expect(view.label).not.toContain('stat-eligible')
     expect(view.label).not.toContain('5')
     expect(view.includeScore).toBe(false)
   })
@@ -171,7 +177,9 @@ describe('attemptStats: журналы и ДЗ', () => {
       is_live_only: true
     })
     expect(liveOnly.submitted).toBe(false)
-    expect(liveOnly.label).toContain('Live-only')
+    expect(liveOnly.label).toContain('не в зачёте')
+    expect(liveOnly.label).not.toContain('Live-only')
+    expect(liveOnly.label).not.toContain('stat-eligible')
     expect(liveOnly.label).not.toContain('Сдано')
 
     const finishedOnTime = presentHomeworkStatus({
@@ -198,7 +206,7 @@ describe('attemptStats: журналы и ДЗ', () => {
     })
 
     expect(view.submitted).toBe(true)
-    expect(view.label).toBe('Выполнено · новая попытка не в зачёте')
+    expect(view.label).toBe('Выполнено · новая попытка, не в зачёте')
     expect(view.color).toBe('success')
     expect(view.title).toContain('выполнено ранее')
     expect(view.title).toContain('не засчитывается')
@@ -271,8 +279,10 @@ describe('attemptStats: счётчики попыток', () => {
     })
     expect(caption).toContain('завершено: 2')
     expect(caption).toContain('черновики тренажёра: 1')
-    expect(caption).toContain('live-only: 3')
+    expect(caption).toContain('не в зачёте: 3')
     expect(caption).toContain('в статистике: 3')
+    expect(caption).not.toContain('live-only')
+    expect(caption).not.toContain('stat-eligible')
 
     expect(attemptCountsCaption({})).toBe('')
   })

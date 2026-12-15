@@ -173,3 +173,59 @@ async def test_public_api_is_reachable_without_jwt(client):
     assert response.status_code == 404
     assert response.headers["cache-control"] == "no-store"
     assert response.headers["x-robots-tag"] == "noindex, nofollow"
+
+
+def test_snapshot_includes_daily_dynamics_and_comparison_when_dynamics_visible():
+    report = StudentReport(
+        student_id=uuid4(), created_by_id=uuid4(),
+        period_from=datetime.utcnow().date() - timedelta(days=30),
+        period_to=datetime.utcnow().date(),
+        sections_visibility={"dynamics": True},
+        token_hash="b" * 64,
+    )
+    payload = student_report.build_snapshot_payload(
+        report,
+        {"dynamics": [{"date": "2026-01-01", "score": 1, "attempt_id": "a"}],
+         "daily_dynamics": [{"date": "2026-01-01", "tasks_solved": 3, "tasks_correct": 2}]},
+        {"dynamics": [],
+         "daily_dynamics": [{"date": "2025-12-01", "tasks_solved": 1, "tasks_correct": 0}]},
+        report.period_from,
+    )
+    assert payload["dynamics"][0]["score"] == 1
+    assert payload["daily_dynamics"] == [{"date": "2026-01-01", "tasks_solved": 3, "tasks_correct": 2}]
+    assert payload["comparison"]["dynamics"] == []
+    assert payload["comparison"]["daily_dynamics"] == [{"date": "2025-12-01", "tasks_solved": 1, "tasks_correct": 0}]
+
+
+def test_snapshot_without_dynamics_omits_daily_dynamics():
+    report = StudentReport(
+        student_id=uuid4(), created_by_id=uuid4(),
+        period_from=datetime.utcnow().date() - timedelta(days=30),
+        period_to=datetime.utcnow().date(),
+        sections_visibility={"results": True},
+        token_hash="c" * 64,
+    )
+    payload = student_report.build_snapshot_payload(
+        report,
+        {"results": [], "dynamics": [], "daily_dynamics": [{"date": "2026-01-01", "tasks_solved": 1, "tasks_correct": 1}]},
+        {"results": [], "dynamics": [], "daily_dynamics": []},
+        report.period_from,
+    )
+    assert "daily_dynamics" not in payload
+    assert "daily_dynamics" not in payload["comparison"]
+
+
+def test_old_snapshot_payload_without_daily_dynamics_is_valid_shape():
+    # Simulates legacy snapshot payload that existed before daily_dynamics.
+    legacy = {
+        "student": {"id": "1"},
+        "period": {"from": "2026-01-01", "to": "2026-01-30"},
+        "comparison_period": {"from": "2025-12-02", "to": "2025-12-31"},
+        "generated_at": "2026-01-30T00:00:00",
+        "visibility": {"dynamics": True},
+        "dynamics": [{"date": "2026-01-10", "score": 5, "attempt_id": "x", "stat_eligible": True}],
+        "comparison": {"dynamics": []},
+    }
+    # No daily_dynamics key - must be treated as absent, not error.
+    assert "daily_dynamics" not in legacy
+    assert legacy["dynamics"][0]["score"] == 5

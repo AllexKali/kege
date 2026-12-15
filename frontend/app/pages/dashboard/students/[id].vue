@@ -33,6 +33,7 @@ import {
   presentJournalResult
 } from '~/utils/attemptStats'
 import { formatDateTime, parseUtc } from '~/utils/datetime'
+import { gradeColor } from '~/utils/gradeColor'
 import { subjectName } from '~/utils/subjects'
 import { calendarEndExclusive, defaultStudentJournalPeriod, previousJournalPeriod } from '~/utils/studentJournal'
 
@@ -108,6 +109,29 @@ function parseGrade(value: unknown): number | null {
   }
   const parsed = Number(value)
   return Number.isNaN(parsed) ? null : parsed
+}
+
+function gradeInputStyle(lesson: CalendarItem) {
+  const grade = lessonRecord(lesson)?.grade ?? null
+  const color = gradeColor(grade, scaleMin.value, scaleMax.value)
+  return color ? { color, fontWeight: '600' } : undefined
+}
+
+const dailyDynamics = computed(() => journal.value?.daily_dynamics ?? [])
+const dailyDynamicsMax = computed(() =>
+  Math.max(
+    1,
+    ...dailyDynamics.value.map(point => Math.max(point.tasks_solved, point.tasks_correct))
+  )
+)
+
+function dailyBarHeight(value: number, max: number): string {
+  if (value <= 0) {
+    return '0px'
+  }
+  const safeMax = Math.max(1, max)
+  const px = Math.round((value / safeMax) * 90)
+  return `${Math.max(4, px)}px`
 }
 
 async function loadJournal() {
@@ -255,8 +279,8 @@ const filteredAttempts = computed(() =>
 )
 
 /**
- * Stat-eligible попытки с баллом (завершённые + черновики тренажёра),
- * по возрастанию даты — для линейного графика. Live-only control не входят.
+ * Учитываемые в статистике попытки с баллом (завершённые попытки и черновики тренажёра),
+ * по возрастанию даты — для линейного графика. Незавершённые проверочные не входят.
  */
 const scoredAttempts = computed(() =>
   filteredAttempts.value
@@ -313,7 +337,7 @@ function attemptDuration(attempt: StudentAnalyticsAttempt): string {
 function attemptDurationTitle(attempt: StudentAnalyticsAttempt): string {
   return attempt.is_finished
     ? 'Длительность = finished_at − started_at; только завершённые попытки'
-    : 'Черновик/live-попытка: длительность показывается только для завершённых попыток'
+    : 'Незавершённая попытка: длительность показывается только для завершённых попыток'
 }
 
 function scoreLabel(value: number | null): string {
@@ -654,8 +678,8 @@ watch(studentId, async () => {
             {{ scoredAttempts.length }}
           </p>
           <p class="text-sm text-muted">
-            В статистике с баллом
-            <span class="block text-xs text-muted">завершённые + черновики тренажёра</span>
+            Учитывается в статистике с баллом
+            <span class="block text-xs text-muted">завершённые попытки и черновики тренажёра</span>
           </p>
         </UCard>
         <UCard>
@@ -663,7 +687,7 @@ watch(studentId, async () => {
             {{ averagePrimaryLabel }}
           </p>
           <p class="text-sm text-muted">
-            Средний первичный (в статистике)
+            Средний первичный (учитывается в статистике)
           </p>
         </UCard>
         <UCard>
@@ -696,7 +720,7 @@ watch(studentId, async () => {
             Графики
           </h2>
           <p class="text-xs text-muted">
-            Первичный и тестовый баллы по stat-eligible попыткам (завершённые + черновики тренажёра);
+            Первичный и тестовый баллы по учитываемым в статистике попыткам (завершённые попытки и черновики тренажёра);
             полоса задания — доля от его максимума.
           </p>
         </div>
@@ -705,7 +729,7 @@ watch(studentId, async () => {
           <AnalyticsChartCard
             v-if="scoredAttempts.length"
             title="Баллы по попыткам"
-            subtitle="Хронология stat-eligible попыток (завершённые + черновики тренажёра); live-only контроль не входит; тестовый балл — на правой оси."
+            subtitle="Хронология учитываемых в статистике попыток (завершённые попытки и черновики тренажёра); незавершённые проверочные не учитываются; тестовый балл — на правой оси."
             icon="i-lucide-chart-line"
             class="lg:col-span-2"
           >
@@ -745,7 +769,7 @@ watch(studentId, async () => {
           <AnalyticsChartCard
             v-if="hasSolvedData"
             title="Итог по ответам"
-            subtitle="Суммарно по всем заданиям за stat-eligible попытки (завершённые + черновики тренажёра)."
+            subtitle="Суммарно по всем заданиям за учитываемые в статистике попытки (завершённые попытки и черновики тренажёра)."
             icon="i-lucide-pie-chart"
           >
             <AnalyticsDoughnutChart
@@ -773,7 +797,7 @@ watch(studentId, async () => {
         variant="subtle"
         icon="i-lucide-chart-column"
         title="Данных для графиков пока нет"
-        description="Графики появятся после первой stat-eligible попытки ученика (завершённой или черновика тренажёра)."
+        description="Графики появятся после первой учитываемой в статистике попытки ученика (завершённой или черновика тренажёра)."
       />
 
       <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-sm">
@@ -871,27 +895,46 @@ watch(studentId, async () => {
                   Динамика
                 </h3>
                 <p class="text-xs text-slate-500">
-                  Первичные баллы по stat-eligible попыткам (завершённые + черновики тренажёра) по датам;
-                  live-only проверочные/станция КЕГЭ не входят.
+                  Задания с сохранённым ответом и верные ответы по дням; учитываются все попытки,
+                  включая незавершённые.
                 </p>
               </div>
             </template>
             <div
-              v-if="journal.dynamics.length"
+              v-if="dailyDynamics.length"
               class="space-y-3"
             >
-              <div class="flex h-40 items-end gap-2 border-b border-l border-slate-200 px-2 pb-2">
+              <div class="flex flex-wrap items-center gap-4 text-xs text-slate-600">
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-2.5 rounded-sm bg-sky-500" /> Решено заданий
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-2.5 rounded-sm bg-emerald-500" /> Верно
+                </span>
+              </div>
+              <div class="flex h-36 items-end gap-2 border-b border-l border-slate-200 px-2 pb-2">
                 <div
-                  v-for="(point, index) in journal.dynamics"
+                  v-for="(point, index) in dailyDynamics"
                   :key="`${point.date}-${index}`"
-                  class="flex min-w-0 flex-1 flex-col items-center gap-1"
+                  class="flex min-w-0 flex-1 flex-col items-center justify-end gap-1"
+                  :title="`${formatDate(point.date)}: решено заданий — ${point.tasks_solved}, верно — ${point.tasks_correct}`"
                 >
-                  <span class="text-[11px] font-medium text-slate-700">{{ point.score ?? '—' }}</span>
-                  <div
-                    class="w-full max-w-10 rounded-t-md bg-sky-500"
-                    :style="{ height: `${Math.max(8, ((Number(point.score ?? 0) / Math.max(1, ...journal.dynamics.map(item => Number(item.score ?? 0))))) * 100)}%` }"
-                    :title="`${formatDate(point.date)}: ${point.score ?? '—'} перв. балл.${point.is_finished === false || point.finished === false ? ' · черновик тренажёра (учтён)' : ''}`"
-                  />
+                  <div class="flex w-full items-end justify-center gap-1">
+                    <div class="flex w-1/2 max-w-4 flex-col items-center gap-0.5">
+                      <span class="text-[10px] font-medium text-slate-700">{{ point.tasks_solved }}</span>
+                      <div
+                        class="w-full rounded-t bg-sky-500"
+                        :style="{ height: dailyBarHeight(point.tasks_solved, dailyDynamicsMax) }"
+                      />
+                    </div>
+                    <div class="flex w-1/2 max-w-4 flex-col items-center gap-0.5">
+                      <span class="text-[10px] font-medium text-emerald-700">{{ point.tasks_correct }}</span>
+                      <div
+                        class="w-full rounded-t bg-emerald-500"
+                        :style="{ height: dailyBarHeight(point.tasks_correct, dailyDynamicsMax) }"
+                      />
+                    </div>
+                  </div>
                   <span class="w-full truncate text-center text-[10px] text-slate-500">{{ formatDate(point.date) }}</span>
                 </div>
               </div>
@@ -900,7 +943,7 @@ watch(studentId, async () => {
               v-else
               class="text-sm text-slate-500"
             >
-              Нет stat-eligible попыток (завершённые + черновики тренажёра).
+              Нет данных дневной динамики за выбранный период.
             </p>
             <p class="mt-2 text-xs text-slate-600">
               Средний первичный балл сейчас: {{ journal.dynamics.length ? (journal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / journal.dynamics.length).toFixed(1) : '—' }}; ранее: {{ previousJournal?.dynamics.length ? (previousJournal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / previousJournal.dynamics.length).toFixed(1) : '—' }}.
@@ -1103,6 +1146,7 @@ watch(studentId, async () => {
               :max="scaleMax"
               placeholder="Оценка"
               class="w-28"
+              :style="gradeInputStyle(lesson)"
               @change="(event) => saveLesson(lesson, lessonRecord(lesson)?.attendance ?? 'present', parseGrade((event.target as HTMLInputElement).value))"
             />
           </div>

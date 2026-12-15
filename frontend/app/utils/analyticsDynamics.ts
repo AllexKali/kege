@@ -283,7 +283,7 @@ export function dynamicsPointStatusLabel(point: DynamicsAttemptPoint): string {
     return 'Завершена'
   }
   return point.stat_eligible === false
-    ? 'Live-only (не в зачёте)'
+    ? 'Новая попытка, не в зачёте'
     : 'Черновик тренажёра (учтён в статистике)'
 }
 
@@ -397,10 +397,10 @@ export function dynamicsSampleCaption(
     parts.push(`черновиков тренажёра: ${drafts}`)
   }
   if (live != null) {
-    parts.push(`live-only (не в зачёте): ${live}`)
+    parts.push(`не в зачёте: ${live}`)
   }
   if (eligible != null) {
-    parts.push(`stat-eligible: ${eligible}`)
+    parts.push(`учитывается в статистике: ${eligible}`)
   }
   return parts.join(' · ')
 }
@@ -417,7 +417,7 @@ export function groupSeriesCaption(row: DynamicsGroupSeriesRow | null | undefine
   if (!row) {
     return ''
   }
-  return `учеников с оценкой (знаменатель avg): ${countText(row.students_count)}`
+  return `учеников с оценкой (знаменатель среднего балла): ${countText(row.students_count)}`
     + ` · участников: ${countText(row.participants_count)}`
     + ` · попыток: ${row.attempts_count}`
     + ` · баллы: ${row.earned_points}/${row.max_points_total}`
@@ -431,7 +431,7 @@ export function groupSeriesScopeCaption(
   if (!groupSeries) {
     return ''
   }
-  return `учеников с оценкой (знаменатель avg): ${countText(groupSeries.students_count)}`
+  return `учеников с оценкой (знаменатель среднего балла): ${countText(groupSeries.students_count)}`
     + ` · участников: ${countText(groupSeries.participants_count)}`
 }
 
@@ -533,12 +533,12 @@ export function groupTimeSeriesCaption(
   const emptyCount = points.filter(groupTimePointIsEmpty).length
   return `Периоды: ${points.length} (${dynamicsGranularityLabel(granularity)} UTC)`
     + ` · пустых периодов: ${emptyCount}`
-    + ' · completed / started × 100 — физически завершённые / начатые (правило попыток не применяется)'
-    + ' · trainer_drafts — черновики тренажёра (учтены в статистике), live — live-only exam/simulation (не в зачёте)'
-    + ' · stat_eligible = завершённые + trainer_drafts (знаменатель метрик)'
-    + ' · avg_score = среднее по ученикам сырого % выбранных stat-eligible попыток'
-    + ' · знаменатель avg_score — students_count (ученики с оценёнными попытками периода)'
-    + ' · participants_count — все участники периода, включая только pending (в среднее не входят)'
+    + ' · доля завершённых: физически завершённые / начатые × 100 (правило попыток не применяется)'
+    + ' · черновики тренажёра — учитываются в статистике; новые попытки, не в зачёте — незавершённые проверочные'
+    + ' · учитывается в статистике = завершённые попытки + черновики тренажёра (знаменатель метрик)'
+    + ' · средний балл — среднее по ученикам сырого процента выбранных учитываемых в статистике попыток'
+    + ' · знаменатель среднего балла — ученики с оценёнными попытками периода'
+    + ' · участники — все участники периода, включая только находящихся на проверке (в среднее не входят)'
 }
 
 /**

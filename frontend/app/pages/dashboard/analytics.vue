@@ -1381,7 +1381,7 @@ watch([studentGroupId, studentSubject], () => {
           </p>
           <p class="text-sm text-muted">
             Приступали
-            <span class="block text-xs text-muted">есть любая попытка, включая live-only</span>
+            <span class="block text-xs text-muted">есть любая попытка, включая незавершённые</span>
           </p>
         </UCard>
         <UCard>
@@ -1389,8 +1389,8 @@ watch([studentGroupId, studentSubject], () => {
             {{ studentsWithStatEligible.length }}
           </p>
           <p class="text-sm text-muted">
-            В статистике
-            <span class="block text-xs text-muted">завершённые + черновики тренажёра</span>
+            Учитывается в статистике
+            <span class="block text-xs text-muted">завершённые попытки и черновики тренажёра</span>
           </p>
         </UCard>
         <UCard>
@@ -1462,7 +1462,7 @@ watch([studentGroupId, studentSubject], () => {
             <AnalyticsChartCard
               v-if="topStudents.length"
               title="Средний балл учеников"
-              subtitle="Топ-12 по среднему первичному баллу за stat-eligible попытки (завершённые + черновики тренажёра; live-only контроль не входит)."
+              subtitle="Топ-12 по среднему первичному баллу за учитываемые в статистике попытки (завершённые попытки и черновики тренажёра; незавершённые проверочные не учитываются)."
               icon="i-lucide-chart-no-axes-column-increasing"
             >
               <AnalyticsBarChart
@@ -1602,9 +1602,9 @@ watch([studentGroupId, studentSubject], () => {
                   </th>
                   <th
                     class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap"
-                    title="Попытки в статистике: завершённые + черновики тренажёра; live-only exam/simulation не входят"
+                    title="Учитываемые в статистике попытки: завершённые попытки и черновики тренажёра; незавершённые проверочные не учитываются"
                   >
-                    В статистике
+                    Учитывается в статистике
                   </th>
                   <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
                     Средний

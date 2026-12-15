@@ -1448,12 +1448,16 @@ export interface VariantOverviewMatrixStudent {
   draft_attempts_count?: number
   live_attempts_count?: number
   stat_eligible_attempts_count?: number
+  /** Решено номеров варианта / всего номеров; может отсутствовать в старых ответах API. */
+  solved_count?: number
+  total_tasks_count?: number
 }
 
 export interface VariantOverviewMatrixTask {
   order: number
   number: number
   max_points: number
+  correct_answer?: string | null
 }
 
 export interface VariantOverviewMatrix {
@@ -1772,12 +1776,20 @@ export interface StudentJournalDynamicsPoint {
   status?: 'finished' | 'in_progress' | 'not_started'
   stat_eligible?: boolean
 }
+/** Дневные счётчики по всем попыткам периода (включая незавершённые live-only). */
+export interface StudentJournalDailyDynamicsPoint {
+  date: string
+  tasks_solved: number
+  tasks_correct: number
+}
 
 export interface StudentJournal {
   results: StudentJournalResult[]
   task_numbers: StudentJournalTaskNumber[]
   task_activity?: StudentJournalTaskActivity[]
   dynamics: StudentJournalDynamicsPoint[]
+  /** Опционально: старые snapshots/ответы могли не содержать поле. */
+  daily_dynamics?: StudentJournalDailyDynamicsPoint[]
   homework: StudentJournalHomework[]
   durations: StudentJournalDuration[]
   attendance: StudentJournalAttendance[]
@@ -1819,6 +1831,7 @@ export interface StudentPublicReport {
   results?: StudentJournalResult[]
   task_numbers?: StudentJournalTaskNumber[]
   dynamics?: StudentJournalDynamicsPoint[]
+  daily_dynamics?: StudentJournalDailyDynamicsPoint[]
   homework?: StudentJournalHomework[]
   durations?: StudentJournalDuration[]
   attendance?: StudentJournalAttendance[]

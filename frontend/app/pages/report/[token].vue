@@ -40,6 +40,23 @@ function attendanceLabel(value: string): string {
   }[value] ?? value
 }
 
+const dailyDynamics = computed(() => report.value?.daily_dynamics ?? [])
+const dailyDynamicsMax = computed(() =>
+  Math.max(
+    1,
+    ...dailyDynamics.value.map(point => Math.max(point.tasks_solved, point.tasks_correct))
+  )
+)
+
+function dailyBarHeight(value: number, max: number): string {
+  if (value <= 0) {
+    return '0px'
+  }
+  const safeMax = Math.max(1, max)
+  const px = Math.round((value / safeMax) * 90)
+  return `${Math.max(4, px)}px`
+}
+
 onMounted(async () => {
   try {
     report.value = await api.get(String(route.params.token ?? ''))
@@ -126,31 +143,78 @@ onMounted(async () => {
               </div>
             </div>
           </UCard>
-          <UCard v-if="report.visibility.dynamics && report.dynamics">
+          <UCard v-if="report.visibility.dynamics && (report.daily_dynamics || report.dynamics)">
             <template #header>
               <h2 class="font-semibold">
                 Динамика
               </h2>
             </template>
-            <p class="mb-2 text-xs text-muted">
-              Первичные баллы по stat-eligible попыткам (завершённые + черновики тренажёра) по датам;
-              live-only проверочные/станция КЕГЭ не входят.
-            </p>
-            <div class="flex h-32 items-end gap-1 border-b border-l border-slate-200 px-2 pb-2">
-              <div
-                v-for="(point, index) in report.dynamics"
-                :key="`${point.date}-${index}`"
-                class="flex min-w-0 flex-1 flex-col items-center gap-1"
-              >
-                <span class="text-[11px] font-medium text-highlighted">{{ point.score ?? '—' }}</span>
-                <div
-                  class="w-full max-w-8 rounded-t bg-sky-500"
-                  :style="{ height: `${Math.max(8, ((Number(point.score ?? 0) / Math.max(1, ...report.dynamics.map(item => Number(item.score ?? 0))))) * 100)}%` }"
-                  :title="`${formatReportDate(point.date)}: ${point.score ?? '—'} перв. балл.${point.is_finished === false || point.finished === false ? ' · черновик тренажёра (учтён)' : ''}`"
-                />
-                <span class="w-full truncate text-center text-[10px] text-muted">{{ formatReportDate(point.date) }}</span>
+            <template v-if="dailyDynamics.length">
+              <p class="mb-2 text-xs text-muted">
+                Задания с сохранённым ответом и верные ответы по дням; учитываются все попытки,
+                включая незавершённые.
+              </p>
+              <div class="mb-2 flex flex-wrap items-center gap-4 text-xs text-muted">
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-2.5 rounded-sm bg-sky-500" /> Решено заданий
+                </span>
+                <span class="inline-flex items-center gap-1.5">
+                  <span class="size-2.5 rounded-sm bg-emerald-500" /> Верно
+                </span>
               </div>
-            </div>
+              <div class="flex h-36 items-end gap-2 border-b border-l border-slate-200 px-2 pb-2">
+                <div
+                  v-for="(point, index) in dailyDynamics"
+                  :key="`${point.date}-${index}`"
+                  class="flex min-w-0 flex-1 flex-col items-center justify-end gap-1"
+                  :title="`${formatReportDate(point.date)}: решено заданий — ${point.tasks_solved}, верно — ${point.tasks_correct}`"
+                >
+                  <div class="flex w-full items-end justify-center gap-1">
+                    <div class="flex w-1/2 max-w-4 flex-col items-center gap-0.5">
+                      <span class="text-[10px] font-medium text-highlighted">{{ point.tasks_solved }}</span>
+                      <div
+                        class="w-full rounded-t bg-sky-500"
+                        :style="{ height: dailyBarHeight(point.tasks_solved, dailyDynamicsMax) }"
+                      />
+                    </div>
+                    <div class="flex w-1/2 max-w-4 flex-col items-center gap-0.5">
+                      <span class="text-[10px] font-medium text-emerald-700">{{ point.tasks_correct }}</span>
+                      <div
+                        class="w-full rounded-t bg-emerald-500"
+                        :style="{ height: dailyBarHeight(point.tasks_correct, dailyDynamicsMax) }"
+                      />
+                    </div>
+                  </div>
+                  <span class="w-full truncate text-center text-[10px] text-muted">{{ formatReportDate(point.date) }}</span>
+                </div>
+              </div>
+            </template>
+            <template v-else-if="report.dynamics?.length">
+              <p class="mb-2 text-xs text-muted">
+                Первичные баллы по завершённым попыткам и черновикам тренажёра по датам (старый формат отчёта).
+              </p>
+              <div class="flex h-32 items-end gap-1 border-b border-l border-slate-200 px-2 pb-2">
+                <div
+                  v-for="(point, index) in report.dynamics"
+                  :key="`${point.date}-${index}`"
+                  class="flex min-w-0 flex-1 flex-col items-center gap-1"
+                >
+                  <span class="text-[11px] font-medium text-highlighted">{{ point.score ?? '—' }}</span>
+                  <div
+                    class="w-full max-w-8 rounded-t bg-sky-500"
+                    :style="{ height: `${Math.max(8, ((Number(point.score ?? 0) / Math.max(1, ...report.dynamics.map(item => Number(item.score ?? 0))))) * 100)}%` }"
+                    :title="`${formatReportDate(point.date)}: ${point.score ?? '—'} перв. балл.${point.is_finished === false || point.finished === false ? ' · черновик тренажёра (учтён в статистике)' : ''}`"
+                  />
+                  <span class="w-full truncate text-center text-[10px] text-muted">{{ formatReportDate(point.date) }}</span>
+                </div>
+              </div>
+            </template>
+            <p
+              v-else
+              class="text-sm text-muted"
+            >
+              Нет данных дневной динамики.
+            </p>
           </UCard>
           <UCard v-if="report.visibility.task_numbers && report.task_numbers">
             <template #header>
@@ -176,7 +240,7 @@ onMounted(async () => {
             <p class="mt-1 text-xs text-muted">
               Срок — дата занятия в календаре; выполнено — по числу решённых заданий.
               Черновик тренажёра учитывается как прогресс/выполнение и помечается как незавершённый;
-              live-only проверочная/станция КЕГЭ не засчитывается как сданное ДЗ.
+              незавершённая проверочная не засчитывается как сданное ДЗ.
             </p>
           </UCard>
           <UCard v-if="report.visibility.attendance && report.attendance">

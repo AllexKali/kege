@@ -685,7 +685,15 @@ async def test_variant_overview_contract_and_filters(
     assert body["funnel"]["started"]["total"] == 1
     assert body["funnel"]["finished"]["count"] == 0
     assert body["matrix"]["tasks"][0]["number"] == 1
+    assert body["matrix"]["tasks"][0]["correct_answer"] == body["tasks"][0]["correct_answer"]
     assert len(body["matrix"]["students"]) == 1
+    assert body["matrix"]["students"][0]["total_tasks_count"] == len(body["matrix"]["tasks"])
+    answered_cells = sum(
+        1
+        for cell in body["matrix"]["cells"][body["matrix"]["students"][0]["key"]].values()
+        if cell["status"] != "no_answer"
+    )
+    assert body["matrix"]["students"][0]["solved_count"] == answered_cells
     assert len(body["matrix"]["cells"]) == 1
     assert body["distribution"]["total_finished"] == 0
     assert body["pagination"] == {

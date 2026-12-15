@@ -147,7 +147,7 @@ function makeOverview(overrides: Partial<VariantOverviewResponse> = {}): Variant
         live_attempts_count: 0,
         stat_eligible_attempts_count: 1
       }],
-      tasks: [{ order: 1, number: 1, max_points: 1 }],
+      tasks: [{ order: 1, number: 1, max_points: 1, correct_answer: '42' }],
       cells: {
         'student-1:assignment-1': {
           1: {
@@ -751,7 +751,8 @@ describe('статусы матрицы и режимы попыток', () => {
   it('подписи правила попыток mode-aware: в тренажёре участвуют черновики', () => {
     expect(attemptRuleLabel('last_finished')).toBe('Последняя завершённая попытка')
     expect(attemptRuleLabel('last_finished', 'trainer')).toContain('черновики тренажёра')
-    expect(attemptRuleLabel('all', 'trainer')).toContain('stat-eligible')
+    expect(attemptRuleLabel('all', 'trainer')).toContain('учитываемые в статистике')
+    expect(attemptRuleLabel('all', 'trainer')).not.toContain('stat-eligible')
     expect(attemptRuleOptions('control')[0]?.label).toBe('Последняя завершённая')
     expect(attemptRuleOptions('trainer')[0]?.label).toContain('черновики тренажёра')
     expect(attemptRuleHint('trainer')).toContain('черновики')
@@ -768,7 +769,7 @@ describe('статусы матрицы и режимы попыток', () => {
     }
 
     const labelAll = attemptRuleLabel('all', 'all')
-    expect(labelAll).toContain('завершённые контрольные')
+    expect(labelAll).toContain('завершённые попытки')
     expect(labelAll).toContain('черновики тренажёра')
     expect(labelAll).not.toBe('Все завершённые попытки')
     expect(attemptRuleLabel('last_finished', 'all')).toContain('черновики тренажёра')
@@ -836,7 +837,11 @@ describe('статусы матрицы и режимы попыток', () => {
     expect(newerUnfinishedAttemptNotice({
       ...base,
       latest_is_live_only: true
-    })?.label).toContain('live')
+    })?.label).toBe('Новая попытка, не в зачёте')
+    expect(newerUnfinishedAttemptNotice({
+      ...base,
+      latest_is_live_only: true
+    })?.title).toBe('Незавершённая проверочная — не учитывается в статистике')
     expect(newerUnfinishedAttemptNotice({
       ...base,
       latest_stat_eligible: true,
@@ -845,23 +850,31 @@ describe('статусы матрицы и режимы попыток', () => {
   })
 
   it('подписи stat-eligible mode-aware: контроль — только завершённые, тренажёр/all — с черновиками', () => {
-    expect(statEligibleModeLabel('control')).toBe('только завершённые')
-    expect(statEligibleModeLabel('exam')).toBe('только завершённые')
-    expect(statEligibleModeLabel('simulation')).toBe('только завершённые')
-    expect(statEligibleModeLabel('trainer')).toBe('завершённые + черновики тренажёра')
-    expect(statEligibleModeLabel('all')).toBe('завершённые + черновики тренажёра')
+    expect(statEligibleModeLabel('control')).toBe('завершённые попытки')
+    expect(statEligibleModeLabel('exam')).toBe('завершённые попытки')
+    expect(statEligibleModeLabel('simulation')).toBe('завершённые попытки')
+    expect(statEligibleModeLabel('trainer')).toBe('завершённые попытки и черновики тренажёра')
+    expect(statEligibleModeLabel('all')).toBe('завершённые попытки и черновики тренажёра')
     expect(statEligibleIncludesTrainerDrafts('control')).toBe(false)
     expect(statEligibleIncludesTrainerDrafts('trainer')).toBe(true)
     expect(statEligibleIncludesTrainerDrafts('all')).toBe(true)
 
     const controlFunnel = displayFunnel(makeOverview().funnel, 'control')
     const statStepControl = controlFunnel.find(step => step.key === 'stat_eligible')
-    expect(statStepControl?.hint).toContain('только завершённые')
+    expect(statStepControl?.hint).toContain('завершённые попытки')
     expect(statStepControl?.hint).not.toContain('черновики тренажёра')
 
     const trainerFunnel = displayFunnel(makeOverview().funnel, 'trainer')
     const statStepTrainer = trainerFunnel.find(step => step.key === 'stat_eligible')
-    expect(statStepTrainer?.hint).toContain('завершённые + черновики тренажёра')
+    expect(statStepTrainer?.hint).toContain('завершённые попытки и черновики тренажёра')
+
+    const allHints = controlFunnel.map(step => step.hint).join(' ')
+    expect(allHints).not.toContain('(live)')
+    expect(allHints).not.toContain('trainer-')
+    expect(controlFunnel.find(step => step.key === 'trainer_drafts')?.hint)
+      .toContain('Черновики тренажёра')
+    expect(controlFunnel.find(step => step.key === 'in_progress')?.hint)
+      .toBe('Последняя попытка ещё не завершена')
   })
 
   it('сортирует задания от проблемных к успешным, без оценки — первыми', () => {
@@ -922,7 +935,7 @@ describe('VariantOverview', () => {
     expect(wrapper.text()).toContain('В процессе')
     expect(wrapper.text()).toContain('Результат: Завершил')
     expect(wrapper.text()).toContain('На проверке: 2')
-    expect(wrapper.text()).toContain('Есть новая live-попытка (не в зачёте)')
+    expect(wrapper.text()).toContain('Новая попытка, не в зачёте')
     expect(wrapper.find('tbody th[scope="row"]').text()).toContain('Без группы · назначение группы #5')
     expect(wrapper.text()).toContain('Без группы · назначение группы #5')
   })
@@ -941,9 +954,10 @@ describe('VariantOverview', () => {
 
     const wrapper = mountOverview(overview)
     const text = wrapper.text()
+    const rowsText = wrapper.findAll('tbody').map(tbody => tbody.text()).join(' ')
 
     expect(text).toContain('Есть более новая незавершённая попытка (учтена)')
-    expect(text).not.toContain('Есть новая live-попытка (не в зачёте)')
+    expect(rowsText).not.toContain('Новая попытка, не в зачёте')
     const notice = wrapper.findAll('span').find(span => span.text() === 'Есть более новая незавершённая попытка (учтена)')
     expect(notice?.classes()).toContain('text-muted')
     expect(notice?.attributes('title')).toContain('учтён в статистике')
@@ -1008,7 +1022,7 @@ describe('VariantOverview', () => {
     const wrapper = mountOverview(overview)
 
     expect(wrapper.text()).toContain('В выбранном срезе нет учеников')
-    expect(wrapper.text()).toContain('Нет stat-eligible результатов')
+    expect(wrapper.text()).toContain('Нет учитываемых в статистике результатов')
     expect(wrapper.text()).toContain('В варианте нет заданий')
   })
 
@@ -1160,6 +1174,59 @@ describe('VariantOverview', () => {
     expect(wrapper.emitted('open-attempt')).toBeUndefined()
   })
 
+  it('показывает в подписи ячейки ответ ученика и верный ответ задания', () => {
+    const overview = makeOverview()
+    overview.matrix.tasks[0]!.correct_answer = '42'
+    overview.matrix.cells['student-1:assignment-1']!['1'] = {
+      status: 'incorrect',
+      points: 0,
+      max_points: 1,
+      attempt_id: 'attempt-1',
+      answered_at: null,
+      answer: '41'
+    }
+    const wrapper = mountOverview(overview)
+    const cell = wrapper.find('.matrix-cell--clickable')
+
+    expect(cell.attributes('title')).toContain('Ответ: 41 · Верный ответ: 42')
+    expect(cell.attributes('aria-label')).toContain('Ответ: 41')
+    expect(cell.attributes('aria-label')).toContain('Верный ответ: 42')
+  })
+
+  it('не добавляет верный ответ в подпись, если correct_answer пустой или null', () => {
+    for (const correctAnswer of [undefined, null, '', '   ']) {
+      const overview = makeOverview()
+      overview.matrix.tasks[0]!.correct_answer = correctAnswer
+      const wrapper = mountOverview(overview)
+      const cell = wrapper.find('.matrix-cell--clickable')
+
+      expect(cell.attributes('title')).toContain('Ответ: 42')
+      expect(cell.attributes('title')).not.toContain('Верный ответ')
+      expect(cell.attributes('aria-label')).not.toContain('Верный ответ')
+    }
+  })
+
+  it('показывает рядом с именем ученика компактную подпись «решено/всего»', () => {
+    const overview = makeOverview()
+    overview.matrix.students[0]!.solved_count = 5
+    overview.matrix.students[0]!.total_tasks_count = 10
+
+    const wrapper = mountOverview(overview)
+    const score = wrapper.find('.matrix-row-score')
+
+    expect(score.exists()).toBe(true)
+    expect(score.text()).toBe('5/10')
+    expect(score.attributes('title')).toContain('Решено 5 из 10 заданий')
+  })
+
+  it('не показывает «0/0», если solved/total в ответе API отсутствуют', () => {
+    const wrapper = mountOverview(makeOverview())
+    const rowHeader = wrapper.find('tbody th[scope="row"]')
+
+    expect(wrapper.find('.matrix-row-score').exists()).toBe(false)
+    expect(rowHeader.text()).not.toContain('0/0')
+  })
+
   it('матрица использует th scope=col/row, aria-label и native button без дублирующих role/tabindex/keydown', async () => {
     const overview = makeOverview()
     overview.matrix.students[0]!.status = 'not_started'
@@ -1254,7 +1321,7 @@ describe('VariantOverview', () => {
     expect(text).toContain('черновиков тренажёра: 1')
     expect(text).toContain('в статистике: 1')
     expect(text).toContain('завершено: 0')
-    expect(text).toContain('В статистике')
+    expect(text).toContain('Учитывается в статистике')
     const durationHeader = wrapper.findAll('th').find(th => th.text().includes('Длительность'))
     expect(durationHeader?.attributes('title')).toContain('только для завершённых')
   })
@@ -1279,7 +1346,7 @@ describe('VariantOverview', () => {
       cell.attributes('title')?.includes('длительность только по завершённым попыткам')
     )
     expect(durationCell?.attributes('title')).toContain('Черновик тренажёра')
-    expect(durationCell?.attributes('title')).not.toContain('Live-only попытка')
+    expect(durationCell?.attributes('title')).not.toContain('Незавершённая проверочная')
   })
 
   it('best_by_task pending trainer draft не показывает уведомление о более новой попытке', () => {
@@ -1345,8 +1412,10 @@ describe('VariantOverview', () => {
     const wrapper = mountOverview(overview)
     const text = wrapper.text()
 
-    expect(text).toContain('Live-only (не в зачёте)')
-    expect(text).toContain('live-only (не в зачёте): 1')
+    expect(text).toContain('Новая попытка, не в зачёте')
+    expect(text).toContain('не в зачёте: 1')
+    expect(text).not.toContain('Live-only')
+    expect(text).not.toContain('live-only')
     expect(text).toContain('в статистике: 0')
     expect(text).toContain('черновиков тренажёра: 0')
     expect(text).not.toContain('Черновик тренажёра')
@@ -1372,16 +1441,17 @@ describe('VariantOverview', () => {
     expect(text).toContain('Ожидают проверки')
     expect(text).toContain('На проверке: 2')
     expect(rowsText).not.toContain('Черновик тренажёра')
-    expect(rowsText).not.toContain('Live-only (не в зачёте)')
+    expect(rowsText).not.toContain('Новая попытка, не в зачёте')
   })
 
   it('подписи stat-eligible в VariantOverview mode-aware (контроль vs тренажёр)', () => {
     const control = mountOverview(makeOverview())
     const controlText = control.text()
-    expect(controlText).toContain('Stat-eligible результатов (только завершённые)')
-    expect(controlText).not.toContain('завершённые + черновики тренажёра')
-    const controlTh = control.findAll('th').find(th => th.text() === 'В статистике')
-    expect(controlTh?.attributes('title')).toContain('только завершённые')
+    expect(controlText).toContain('Учитываемых в статистике результатов (завершённые попытки)')
+    expect(controlText).not.toContain('завершённые попытки и черновики тренажёра')
+    const controlTh = control.findAll('th').find(th => th.text() === 'Учитывается в статистике')
+    expect(controlTh?.attributes('title')).toContain('завершённые попытки')
+    expect(controlTh?.attributes('title')).not.toContain('черновики тренажёра')
 
     const controlEmpty = mountOverview(makeOverview({
       distribution: { primary: [], test: [], total_finished: 0 }
@@ -1394,9 +1464,9 @@ describe('VariantOverview', () => {
     trainerOverview.context.mode = 'trainer'
     const trainer = mountOverview(trainerOverview)
     expect(trainer.text())
-      .toContain('Stat-eligible результатов (завершённые + черновики тренажёра)')
-    const trainerTh = trainer.findAll('th').find(th => th.text() === 'В статистике')
-    expect(trainerTh?.attributes('title')).toContain('завершённые + черновики тренажёра')
+      .toContain('Учитываемых в статистике результатов (завершённые попытки и черновики тренажёра)')
+    const trainerTh = trainer.findAll('th').find(th => th.text() === 'Учитывается в статистике')
+    expect(trainerTh?.attributes('title')).toContain('завершённые попытки и черновики тренажёра')
 
     const trainerEmpty = mountOverview(makeOverview({
       context: { ...makeOverview().context, mode: 'trainer' },

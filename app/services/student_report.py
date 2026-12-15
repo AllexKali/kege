@@ -178,6 +178,43 @@ async def build_journal(
             row["correct"] += 1
     task_activity_rows = sorted(task_activity.values(), key=lambda r: (r["date"], r["number"], r["answer_type"]))
 
+    # Дневная динамика по всем попыткам периода (включая незавершённые/live-only).
+    # Отдельно от task_numbers/task_activity, которые считаются только по stat-eligible.
+    daily_rows = (await session.execute(
+        select(StudentAnswer, TestAttempt)
+        .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
+        .where(
+            TestAttempt.student_id == student_id,
+            TestAttempt.started_at >= start,
+            TestAttempt.started_at < end,
+        )
+    )).all()
+    daily_attachment_flags = await fetch_answer_attachment_flags(
+        session, [answer.id for answer, _attempt in daily_rows]
+    )
+    # Считаем по каждой паре (attempt_id, task_id), не дедуплицируем между попытками.
+    seen_pairs: set[tuple] = set()
+    daily_dynamics_map: dict[str, dict[str, int]] = {}
+    for answer, answer_attempt in daily_rows:
+        pair = (answer.attempt_id, answer.task_id)
+        if pair in seen_pairs:
+            # На случай дублей в данных сохраняем первое встреченное значение.
+            continue
+        seen_pairs.add(pair)
+        has_content = answer_has_content(
+            answer, has_attachments=answer.id in daily_attachment_flags
+        )
+        if not has_content:
+            continue
+        day = answer_attempt.started_at.date().isoformat()
+        row = daily_dynamics_map.setdefault(
+            day, {"date": day, "tasks_solved": 0, "tasks_correct": 0}
+        )
+        row["tasks_solved"] += 1
+        if answer.status == "correct":
+            row["tasks_correct"] += 1
+    daily_dynamics = [daily_dynamics_map[day] for day in sorted(daily_dynamics_map)]
+
     records_stmt = select(CalendarLessonRecord).where(
         CalendarLessonRecord.student_id == student_id,
         CalendarLessonRecord.occurrence_start >= start,
@@ -296,7 +333,7 @@ async def build_journal(
         },
         "results": results, "task_numbers": list(task_numbers.values()),
         "task_activity": task_activity_rows,
-        "dynamics": dynamic, "homework": homework, "durations": durations,
+        "dynamics": dynamic, "daily_dynamics": daily_dynamics, "homework": homework, "durations": durations,
         "attendance": attendance,
         "lesson_work": {"records": attendance, "scale": {"min": scale.min_value, "max": scale.max_value} if scale else {"min": 1, "max": 5}},
         "parent_message": message.content if message else None,
@@ -341,7 +378,12 @@ def build_snapshot_payload(report: StudentReport, current: dict, previous: dict,
     }
     for name in selected:
         payload[name] = current[name]
+    if "dynamics" in selected:
+        # Новый блок: дневная динамика по всем решениям. Старые снэпшоты без поля.
+        payload["daily_dynamics"] = current.get("daily_dynamics", [])
     payload["comparison"] = {name: previous[name] for name in selected}
+    if "dynamics" in selected:
+        payload["comparison"]["daily_dynamics"] = previous.get("daily_dynamics", [])
     if "lesson_work" in selected:
         payload["scale"] = current["lesson_work"]["scale"]
     return payload

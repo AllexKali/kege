@@ -141,7 +141,7 @@ function attemptSubject(subject: string | null): string {
               {{ data.stat_eligible_attempts_count }}
             </p>
             <p class="text-xs text-muted">
-              в статистике (завершённые + черновики тренажёра)
+              учитывается в статистике (завершённые попытки и черновики тренажёра)
             </p>
           </div>
           <div class="rounded-xl border border-default p-3">
@@ -157,7 +157,7 @@ function attemptSubject(subject: string | null): string {
               {{ data.live_attempts_count }}
             </p>
             <p class="text-xs text-muted">
-              live-only (не в зачёте)
+              Новая попытка, не в зачёте
             </p>
           </div>
           <div class="rounded-xl border border-default p-3">
@@ -165,7 +165,7 @@ function attemptSubject(subject: string | null): string {
               {{ data.average_score.toLocaleString('ru-RU', { maximumFractionDigits: 1 }) }}
             </p>
             <p class="text-xs text-muted">
-              средний балл (в статистике)
+              средний балл (учитывается в статистике)
             </p>
           </div>
           <div class="rounded-xl border border-default p-3">
@@ -268,8 +268,8 @@ function attemptSubject(subject: string | null): string {
                 <td
                   class="px-3 py-2 text-right font-mono text-toned"
                   :title="attempt.stat_eligible
-                    ? 'Балл stat-eligible попытки (завершённая или черновик тренажёра)'
-                    : 'Live-only попытка не входит в итоговый балл'"
+                    ? 'Балл учитываемой в статистике попытки (завершённая или черновик тренажёра)'
+                    : 'Незавершённая проверочная — не учитывается в статистике'"
                 >
                   {{ attempt.score ?? '—' }}
                 </td>

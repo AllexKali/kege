@@ -178,7 +178,7 @@ const denominatorCaption = computed(() => {
     parts.push(`черновиков тренажёра: ${counts.trainerDrafts}`)
   }
   if (counts.liveOnly != null) {
-    parts.push(`live-only (не в зачёте): ${counts.liveOnly}`)
+    parts.push(`не в зачёте: ${counts.liveOnly}`)
   }
   if (counts.statEligible != null) {
     parts.push(`в статистике: ${counts.statEligible}`)
@@ -315,7 +315,7 @@ function rowDurationTitle(row: VariantOverviewStudent): string {
       )
     return trainerDraft
       ? 'Черновик тренажёра: длительность только по завершённым попыткам'
-      : 'Live-only попытка: длительность только по завершённым попыткам'
+      : 'Незавершённая проверочная: длительность только по завершённым попыткам'
   }
   return 'Длительность = finished_at − started_at (только завершённые попытки)'
 }
@@ -358,6 +358,9 @@ function cellTitle(
   }
   if (cell?.answer) {
     parts.push(`Ответ: ${cell.answer}`)
+  }
+  if (task.correct_answer?.trim()) {
+    parts.push(`Верный ответ: ${task.correct_answer.trim()}`)
   }
   if (cell?.answered_at) {
     parts.push(`Время ответа: ${formatDateTime(cell.answered_at)}`)
@@ -509,10 +512,10 @@ function emitPage(nextPage: number) {
               {{ scopeCaption }} · {{ denominatorCaption }}
             </p>
             <p class="mt-1 text-xs text-muted">
-              Воронка считается по полному срезу до фильтра статуса; показатели заданий, mastery и распределение — по stat-eligible строкам после фильтра
+              Воронка считается по полному срезу до фильтра статуса; показатели заданий, mastery и распределение — по учитываемым в статистике строкам после фильтра
               ({{ overview.denominator.metrics_rows_count ?? overview.denominator.rows_count }}):
-              {{ statEligibleLabel }}; live-only проверочные/станция КЕГЭ в метрики не входят.
-              «На проверке» остаётся отдельным pending-статусом.
+              попытки — {{ statEligibleLabel }}; незавершённые проверочные не учитываются в статистике и в метрики не входят.
+              «На проверке» остаётся отдельным статусом.
             </p>
           </div>
           <div class="flex flex-wrap items-center gap-2">
@@ -643,6 +646,11 @@ function emitPage(nextPage: number) {
               >
                 <p class="font-medium text-highlighted">
                   {{ row.username }}
+                  <span
+                    v-if="row.total_tasks_count != null"
+                    class="matrix-row-score ml-1 text-xs font-normal text-muted"
+                    :title="`Решено ${row.solved_count ?? 0} из ${row.total_tasks_count} заданий`"
+                  >{{ row.solved_count ?? 0 }}/{{ row.total_tasks_count }}</span>
                 </p>
                 <p
                   class="text-xs text-muted"
@@ -779,7 +787,7 @@ function emitPage(nextPage: number) {
         <AnalyticsChartCard
           v-if="distributionBuckets.length"
           title="Распределение результатов"
-          :subtitle="`Stat-eligible результатов (${statEligibleLabel}): ${overview.distribution.total_finished}. Шкала: ${effectiveDistributionScale === 'test' ? 'тестовый балл' : 'первичный балл'}. ${sampleCaption}`"
+          :subtitle="`Учитываемых в статистике результатов (${statEligibleLabel}): ${overview.distribution.total_finished}. Шкала: ${effectiveDistributionScale === 'test' ? 'тестовый балл' : 'первичный балл'}. ${sampleCaption}`"
           icon="i-lucide-chart-column"
         >
           <template #actions>
@@ -812,7 +820,7 @@ function emitPage(nextPage: number) {
           color="neutral"
           variant="subtle"
           icon="i-lucide-chart-column"
-          title="Нет stat-eligible результатов"
+          title="Нет учитываемых в статистике результатов"
           :description="distributionEmptyDescription"
         />
       </div>
@@ -926,7 +934,7 @@ function emitPage(nextPage: number) {
             <p class="mt-1 text-xs text-muted">
               Показано {{ overview.students.length }} из {{ overview.pagination.total_rows }}.
               Длительность считается только для физически завершённых попыток (finished_at − started_at).
-              В статистику входят: {{ statEligibleLabel }}; live-only проверочные/станция КЕГЭ — нет.
+              В статистику входят попытки: {{ statEligibleLabel }}; незавершённые проверочные не учитываются.
               {{ sampleCaption }}
             </p>
           </div>
@@ -986,9 +994,9 @@ function emitPage(nextPage: number) {
               </th>
               <th
                 class="px-3 py-2 text-right font-medium whitespace-nowrap"
-                :title="`В статистике: ${statEligibleLabel}; live-only exam/simulation не входят`"
+                :title="`Учитывается в статистике: ${statEligibleLabel}; незавершённые проверочные не учитываются`"
               >
-                В статистике
+                Учитывается в статистике
               </th>
               <th class="px-3 py-2 text-left font-medium whitespace-nowrap">
                 Статус

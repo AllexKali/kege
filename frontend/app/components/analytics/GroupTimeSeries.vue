@@ -57,7 +57,7 @@ const lineData = computed<ChartData<'line'>>(() => ({
   labels: labels.value,
   datasets: [
     {
-      label: 'Средний балл (avg_score, stat-eligible, ученики с оценкой), %',
+      label: 'Средний балл (ученики с оценкой, учитывается в статистике), %',
       data: props.points.map(point => point.avg_score),
       borderColor: CHART_COLORS.primary,
       backgroundColor: CHART_COLORS.primary,
@@ -67,7 +67,7 @@ const lineData = computed<ChartData<'line'>>(() => ({
       pointHoverRadius: 6
     },
     {
-      label: 'Completion rate (физически завершённые / начатые), %',
+      label: 'Доля завершённых (физически завершённые / начатые), %',
       data: props.points.map(point => point.completion_rate),
       borderColor: CHART_COLORS.success,
       backgroundColor: CHART_COLORS.success,
@@ -87,7 +87,7 @@ const barData = computed<ChartData<'bar'>>(() => ({
   labels: labels.value,
   datasets: [
     {
-      label: 'В статистике (stat_eligible)',
+      label: 'Учитывается в статистике',
       data: props.points.map(point => point.stat_eligible),
       backgroundColor: CHART_COLORS.primarySoft,
       borderColor: CHART_COLORS.primary,
@@ -114,7 +114,7 @@ const barData = computed<ChartData<'bar'>>(() => ({
       maxBarThickness: 28
     },
     {
-      label: 'Live-only (не в зачёте)',
+      label: 'Новая попытка, не в зачёте',
       data: props.points.map(point => point.live),
       backgroundColor: CHART_COLORS.mutedSoft,
       borderColor: CHART_COLORS.muted,
@@ -152,12 +152,12 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
           class="rounded-lg border border-dashed border-default px-4 py-8 text-center text-sm text-muted"
           role="status"
         >
-          За выбранный период нет оценённых попыток: avg_score и completion_rate не определены.
+          За выбранный период нет оценённых попыток: средний балл и доля завершённых не определены.
         </div>
 
         <div class="mt-4">
           <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
-            Попытки по периодам: статистика, физическое завершение, черновики тренажёра и live-only
+            Попытки по периодам: учитываемые в статистике, физическое завершение, черновики тренажёра и новые попытки, не в зачёте
           </p>
           <AnalyticsBarChart
             :data="barData"
@@ -183,7 +183,7 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
           </h2>
           <p class="mt-1 text-xs text-muted">
             Все периоды UTC подряд, включая пустые. Пустой период не считается нулевым баллом:
-            avg_score и completion_rate показываются как «—».
+            средний балл и доля завершённых показываются как «—».
           </p>
         </div>
       </template>
@@ -192,8 +192,8 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
         <table class="w-full text-sm">
           <caption class="sr-only">
             Групповая динамика по периодам: период, попытки, ученики с оценкой
-            (знаменатель avg_score), все участники периода, средний балл,
-            stat-eligible попытки ({{ statEligibleLabel }}), начатые попытки, completion rate.
+            (знаменатель среднего балла), все участники периода, средний балл,
+            учитываемые в статистике попытки ({{ statEligibleLabel }}), начатые попытки, доля завершённых.
           </caption>
           <thead>
             <tr class="text-muted">
@@ -206,35 +206,35 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                :title="`Stat-eligible попытки (${statEligibleLabel}), выбранные правилом attempt_rule`"
+                :title="`Учитываемые в статистике попытки (${statEligibleLabel}), выбранные правилом попыток`"
               >
                 Попыток (правило)
               </th>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="students_count — ученики с оценёнными выбранными попытками периода; знаменатель avg_score"
+                title="Ученики с оценёнными выбранными попытками периода; знаменатель среднего балла"
               >
-                Ученики с оценкой (avg)
+                Ученики с оценкой (среднее)
               </th>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="participants_count — все участники периода с выбранными попытками, включая только pending; в знаменатель avg_score не входят"
+                title="Все участники периода с выбранными попытками, включая только находящихся на проверке; в знаменатель среднего балла не входят"
               >
                 Участники
               </th>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="avg_score — среднее по ученикам (students_count) от сырого процента выбранных правилом попыток периода"
+                title="Средний балл — среднее по ученикам (ученики с оценкой) от сырого процента выбранных правилом попыток периода"
               >
                 Средний балл
               </th>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="Физически завершённые / начатые попытки периода — знаменатель completion_rate"
+                title="Физически завершённые / начатые попытки периода — знаменатель доли завершённых"
               >
                 Завершено (физ.) / начато
               </th>
@@ -248,23 +248,23 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="Live-only незавершённые exam/simulation: показаны отдельно и не входят в статистику"
+                title="Незавершённая проверочная — не учитывается в статистике"
               >
-                Live-only (не в зачёте)
+                Новая попытка, не в зачёте
               </th>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                :title="`Попытки в статистике: ${statEligibleLabel}`"
+                :title="`Учитываемые в статистике попытки: ${statEligibleLabel}`"
               >
-                В статистике
+                Учитывается в статистике
               </th>
               <th
                 scope="col"
                 class="px-2 py-2 text-right font-medium"
-                title="completed / started × 100 по физически завершённым; правило attempt_rule не применяется"
+                title="Доля завершённых: физически завершённые / начатые × 100; правило попыток не применяется"
               >
-                Completion rate
+                Доля завершённых
               </th>
             </tr>
           </thead>

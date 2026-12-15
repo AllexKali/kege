@@ -960,3 +960,191 @@ async def test_journal_homework_without_attempt_is_not_started(
     assert group_row["is_draft"] is False
     assert group_row["stat_eligible"] is False
     assert group_row["score"] is None
+
+
+async def test_journal_daily_dynamics_aggregates_all_attempts_by_utc_day(
+    client, teacher_headers, enrolled_assignment
+):
+    # daily_dynamics: all attempts (incl unfinished/live-only) aggregated by UTC started_at day.
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    student_id = uuid.UUID(await get_user_id("student"))
+    day1 = datetime(2026, 3, 10, 10, 0, 0)
+    day1_late = datetime(2026, 3, 10, 23, 30, 0)
+    day2 = datetime(2026, 3, 11, 9, 0, 0)
+
+    async with AsyncSessionLocal() as session:
+        task_ids = [
+            row[0]
+            for row in (
+                await session.execute(
+                    select(Task.id)
+                    .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                    .where(TestTemplateTask.test_template_id == template_id)
+                    .order_by(TestTemplateTask.order)
+                )
+            ).all()
+        ]
+        assert len(task_ids) == 2
+        finished = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=day1,
+            finished_at=day1 + timedelta(hours=1),
+            score=1.0,
+        )
+        live_only = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=day1_late,
+            finished_at=None,
+            score=None,
+        )
+        another_day = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=day2,
+            finished_at=None,
+            score=None,
+        )
+        session.add_all([finished, live_only, another_day])
+        await session.flush()
+        session.add_all([
+            # day1 finished: correct + incorrect => solved 2, correct 1
+            StudentAnswer(attempt_id=finished.id, task_id=task_ids[0], user_answer="42", is_correct=True, status="correct", points=1.0, answered_at=day1 + timedelta(minutes=5)),
+            StudentAnswer(attempt_id=finished.id, task_id=task_ids[1], user_answer="x", is_correct=False, status="incorrect", points=0.0, answered_at=day1 + timedelta(minutes=6)),
+            # day1 live-only unfinished: partial + pending-with-content => solved 2, correct 0
+            StudentAnswer(attempt_id=live_only.id, task_id=task_ids[0], user_answer="1", is_correct=False, status="partial", points=0.5, answered_at=day1_late + timedelta(minutes=1)),
+            StudentAnswer(attempt_id=live_only.id, task_id=task_ids[1], user_answer="essay", is_correct=False, status="на_проверке", points=0.0, answered_at=day1_late + timedelta(minutes=2)),
+            # day2: empty answer should not count, correct counts
+            StudentAnswer(attempt_id=another_day.id, task_id=task_ids[0], user_answer="   ", is_correct=False, status="incorrect", points=0.0, answered_at=day2 + timedelta(minutes=1)),
+            StudentAnswer(attempt_id=another_day.id, task_id=task_ids[1], user_answer="ok", is_correct=True, status="correct", points=1.0, answered_at=day2 + timedelta(minutes=2)),
+        ])
+        await session.commit()
+
+    response = await client.get(
+        f"/api/v1/students/{student_id}/journal",
+        params={"date_from": "2026-03-10", "date_to": "2026-03-11"},
+        headers=teacher_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+
+    assert body["daily_dynamics"] == [
+        {"date": "2026-03-10", "tasks_solved": 4, "tasks_correct": 1},
+        {"date": "2026-03-11", "tasks_solved": 1, "tasks_correct": 1},
+    ]
+    # Old dynamics: only stat-eligible points (finished exam). Unfinished exam is live-only => excluded.
+    assert len(body["dynamics"]) == 1
+    assert body["dynamics"][0]["date"] == "2026-03-10"
+    assert body["dynamics"][0]["stat_eligible"] is True
+    assert body["dynamics"][0]["attempt_id"] == str(finished.id)
+
+
+async def test_journal_daily_dynamics_includes_finished_exam_and_live_only_and_keeps_old_dynamics_semantics(
+    client, teacher_headers, enrolled_assignment
+):
+    # Compatibility: dynamics keeps stat-eligible semantics; daily_dynamics includes live-only.
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    student_id = uuid.UUID(await get_user_id("student"))
+    started = datetime(2026, 4, 1, 12, 0, 0)
+
+    async with AsyncSessionLocal() as session:
+        task_ids = [
+            row[0]
+            for row in (
+                await session.execute(
+                    select(Task.id)
+                    .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                    .where(TestTemplateTask.test_template_id == template_id)
+                    .order_by(TestTemplateTask.order)
+                )
+            ).all()
+        ]
+        finished_exam = TestAttempt(test_template_id=template_id, student_id=student_id, assignment_id=assignment_id,
+                                    started_at=started, finished_at=started + timedelta(minutes=30), score=1.0)
+        live_only_exam = TestAttempt(test_template_id=template_id, student_id=student_id, assignment_id=assignment_id,
+                                     started_at=started + timedelta(hours=1), finished_at=None, score=None)
+        session.add_all([finished_exam, live_only_exam])
+        await session.flush()
+        session.add_all([
+            StudentAnswer(attempt_id=finished_exam.id, task_id=task_ids[0], user_answer="42", is_correct=True, status="correct", points=1.0, answered_at=started + timedelta(minutes=1)),
+            StudentAnswer(attempt_id=live_only_exam.id, task_id=task_ids[0], user_answer="wrong", is_correct=False, status="incorrect", points=0.0, answered_at=started + timedelta(hours=1, minutes=1)),
+        ])
+        await session.commit()
+
+    response = await client.get(
+        f"/api/v1/students/{student_id}/journal",
+        params={"date_from": "2026-04-01", "date_to": "2026-04-01"},
+        headers=teacher_headers,
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["daily_dynamics"] == [{"date": "2026-04-01", "tasks_solved": 2, "tasks_correct": 1}]
+    # old dynamics only finished exam (stat-eligible)
+    assert [d["attempt_id"] for d in body["dynamics"]] == [str(finished_exam.id)]
+    assert all(d["stat_eligible"] is True for d in body["dynamics"])
+
+
+async def test_public_snapshot_contains_daily_dynamics_when_dynamics_visible_and_old_payload_still_served(
+    client, teacher_headers, enrolled_assignment
+):
+    # Public report: new snapshot has daily_dynamics; old payload without field still served.
+    student_id = await get_user_id("student")
+    created = await client.post(
+        f"/api/v1/students/{student_id}/reports",
+        json={"period_from": "2026-01-01", "period_to": "2026-01-30", "sections_visibility": {"dynamics": True}},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 200, created.text
+    body = created.json()
+    token = body["token"]
+    report_id = uuid.UUID(body["id"])
+
+    public = await client.get(f"/api/v1/public/reports/{token}")
+    assert public.status_code == 200, public.text
+    payload = public.json()
+    assert "dynamics" in payload
+    assert "daily_dynamics" in payload
+    assert isinstance(payload["daily_dynamics"], list)
+    assert payload["comparison"]["dynamics"] == []
+    assert payload["comparison"]["daily_dynamics"] == []
+
+    # Simulate old snapshot without daily_dynamics
+    async with AsyncSessionLocal() as session:
+        snapshot = await session.get(StudentReportSnapshot, report_id)
+        assert snapshot is not None
+        old_payload = dict(snapshot.payload)
+        old_payload.pop("daily_dynamics", None)
+        old_payload.get("comparison", {}).pop("daily_dynamics", None)
+        snapshot.payload = old_payload
+        await session.commit()
+
+    public_old = await client.get(f"/api/v1/public/reports/{token}")
+    assert public_old.status_code == 200, public_old.text
+    old = public_old.json()
+    assert "dynamics" in old
+    assert "daily_dynamics" not in old
+    assert "daily_dynamics" not in old.get("comparison", {})
+
+
+async def test_public_snapshot_omits_daily_dynamics_when_dynamics_not_visible(
+    client, teacher_headers, enrolled_assignment
+):
+    student_id = await get_user_id("student")
+    created = await client.post(
+        f"/api/v1/students/{student_id}/reports",
+        json={"period_from": "2026-01-01", "period_to": "2026-01-30", "sections_visibility": {"results": True}},
+        headers=teacher_headers,
+    )
+    assert created.status_code == 200, created.text
+    public = await client.get(f"/api/v1/public/reports/{created.json()['token']}")
+    assert public.status_code == 200, public.text
+    payload = public.json()
+    assert "results" in payload
+    assert "dynamics" not in payload
+    assert "daily_dynamics" not in payload

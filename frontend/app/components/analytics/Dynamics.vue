@@ -474,8 +474,8 @@ const chartOptions = computed<ChartOptions<'line'>>(() => {
 })
 
 const chartSubtitle = computed(() => {
-  const base = `Одна точка — одна stat-eligible попытка: ${statEligibleLabel.value};`
-    + ' live-only проверочные/станция КЕГЭ в точки и баллы не входят; пересдачи одного варианта связаны в серию,'
+  const base = `Одна точка — одна учитываемая в статистике попытка: ${statEligibleLabel.value};`
+    + ' незавершённые проверочные не учитываются в статистике и в точки и баллы не входят; пересдачи одного варианта связаны в серию,'
     + ' клик по точке открывает разбор реальной попытки.'
   return `${base} Серий: ${series.value.length} · точек: ${attempts.value.length}. ${sampleCaption.value}`
 })
@@ -507,8 +507,8 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               Динамика по времени
             </h2>
             <p class="mt-1 text-xs text-muted">
-              Результаты ученика или группы по stat-eligible попыткам ({{ statEligibleLabel }});
-              live-only проверочные/станция КЕГЭ учитываются отдельно и не входят в баллы; пересдачи и номера заданий не смешиваются.
+              Результаты ученика или группы по учитываемым в статистике попыткам ({{ statEligibleLabel }});
+              незавершённые проверочные учитываются отдельно и не входят в баллы; пересдачи и номера заданий не смешиваются.
             </p>
           </div>
           <div class="flex items-center gap-2">
@@ -804,7 +804,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
           class="rounded-lg border border-dashed border-default px-4 py-10 text-center text-sm text-muted"
           role="status"
         >
-          За выбранный период нет stat-eligible попыток ({{ statEligibleLabel }}). Проверьте период, режим и правило попыток.
+          За выбранный период нет учитываемых в статистике попыток ({{ statEligibleLabel }}). Проверьте период, режим и правило попыток.
         </div>
       </AnalyticsChartCard>
 
@@ -827,8 +827,8 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
             <p class="mt-1 text-xs text-muted">
               Считается по показателям учеников: сырой процент — по сумме баллов выбранных попыток,
               средний по ученикам — когда каждый ученик весит одинаково. Знаменатель среднего — только
-              ученики с оценёнными попытками (`students_count`); участники (`participants_count`)
-              включают и учеников, у которых все выбранные попытки ещё на проверке. Сырые ответы не усредняются.
+              ученики с оценёнными попытками; участники включают и учеников, у которых все выбранные
+              попытки ещё на проверке. Сырые ответы не усредняются.
             </p>
             <p
               v-if="groupSeriesScope"
@@ -856,14 +856,14 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
                   <th
                     scope="col"
                     class="px-2 py-2 text-right font-medium"
-                    title="students_count — ученики с оценёнными попытками, знаменатель среднего по ученикам"
+                    title="Ученики с оценёнными попытками, знаменатель среднего по ученикам"
                   >
-                    Ученики с оценкой (avg)
+                    Ученики с оценкой (среднее)
                   </th>
                   <th
                     scope="col"
                     class="px-2 py-2 text-right font-medium"
-                    title="participants_count — все ученики с выбранными попытками, включая только pending"
+                    title="Все ученики с выбранными попытками, включая только находящихся на проверке"
                   >
                     Участники
                   </th>
@@ -1010,8 +1010,8 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               Попытки среза
             </h2>
             <p class="mt-1 text-xs text-muted">
-              Stat-eligible попытки ({{ statEligibleLabel }}) учтены в статистике; live-only
-              проверочные/станция КЕГЭ сюда не входят. Длительность — только для завершённых.
+              Учитываемые в статистике попытки ({{ statEligibleLabel }}) учтены; незавершённые
+              проверочные сюда не входят. Длительность — только для завершённых.
               Каждая строка помнит назначение и открывается в разборе.
               {{ sampleCaption }}
             </p>
@@ -1023,7 +1023,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
           class="py-6 text-center text-sm text-muted"
           role="status"
         >
-          Stat-eligible попыток нет.
+          Учитываемых в статистике попыток нет.
         </div>
         <div
           v-else

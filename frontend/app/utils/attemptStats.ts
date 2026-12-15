@@ -25,14 +25,14 @@ export interface AttemptFlagFields {
 export const ATTEMPT_STATUS_LABELS: Record<AttemptStatKind, string> = {
   finished: 'Завершена',
   trainer_draft: 'Черновик тренажёра',
-  live_only: 'Live-only (не в зачёте)',
+  live_only: 'Новая попытка, не в зачёте',
   none: 'Нет попытки'
 }
 
 export const ATTEMPT_STATUS_TITLES: Record<AttemptStatKind, string> = {
   finished: 'Попытка физически завершена (finished_at заполнен)',
   trainer_draft: 'Черновик тренажёра учтён в статистике как тренировочное наблюдение, хотя попытка не завершена',
-  live_only: 'Незавершённая проверочная/станция КЕГЭ: показана как live, не входит в итоговые метрики и знаменатель баллов',
+  live_only: 'Незавершённая проверочная — не учитывается в статистике',
   none: 'Сохранённой попытки нет'
 }
 
@@ -119,9 +119,9 @@ export function presentJournalResult(result: JournalResultLike): JournalResultPr
   }
   if (kind === 'live_only') {
     return {
-      label: 'Live-only (не в зачёте)',
+      label: 'Новая попытка, не в зачёте',
       color: 'warning',
-      title: 'Незавершённая проверочная/станция КЕГЭ не входит в итоговый балл',
+      title: 'Незавершённая проверочная — не учитывается в статистике',
       includeScore: false
     }
   }
@@ -217,7 +217,7 @@ export function attemptCountsCaption(fields: AttemptCountFields): string {
   const value = (count: number | null) => count == null ? '—' : String(count)
   return `завершено: ${value(counts.finished)}`
     + ` · черновики тренажёра: ${value(counts.trainerDrafts)}`
-    + ` · live-only: ${value(counts.liveOnly)}`
+    + ` · не в зачёте: ${value(counts.liveOnly)}`
     + ` · в статистике: ${value(counts.statEligible)}`
 }
 
@@ -248,16 +248,16 @@ export function presentHomeworkStatus(hw: HomeworkLike): HomeworkStatusPresentat
     if (hw.submitted) {
       return {
         submitted: true,
-        label: 'Выполнено · новая попытка не в зачёте',
+        label: 'Выполнено · новая попытка, не в зачёте',
         color: 'success',
-        title: 'Домашнее задание выполнено ранее; новая незавершённая проверочная/станция КЕГЭ не засчитывается как выполнение'
+        title: 'Домашнее задание выполнено ранее; новая незавершённая проверочная — не учитывается в статистике и не засчитывается как выполнение'
       }
     }
     return {
       submitted: false,
-      label: 'Live-only — не сдано',
+      label: 'Не сдано · новая попытка, не в зачёте',
       color: 'warning',
-      title: 'Незавершённая проверочная/станция КЕГЭ не засчитывается как выполненное ДЗ'
+      title: 'Незавершённая проверочная — не учитывается в статистике и не засчитывается как выполненное ДЗ'
     }
   }
   const submitted = Boolean(hw.submitted)
