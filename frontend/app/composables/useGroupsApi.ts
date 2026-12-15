@@ -1,4 +1,4 @@
-import type { GroupDetailResponse, GroupResponse, MessageResponse } from '~/types/api'
+import type { GroupDetailResponse, GroupJournal, GroupResponse, MessageResponse } from '~/types/api'
 
 /**
  * Методы работы с учебными группами (backend: /api/v1/groups).
@@ -12,6 +12,12 @@ export function useGroupsApi() {
 
     /** Группа вместе со списком учеников. */
     get: (id: number) => request<GroupDetailResponse>(`/api/v1/groups/${id}`),
+
+    /** Журнал группы за период: ученики, занятия и отметки. */
+    journal: (id: number, dateFrom?: string, dateTo?: string) =>
+      request<GroupJournal>(`/api/v1/groups/${id}/journal`, {
+        query: { date_from: dateFrom, date_to: dateTo }
+      }),
 
     create: (name: string) =>
       request<GroupResponse>('/api/v1/groups/', { method: 'POST', body: { name } }),

@@ -193,6 +193,53 @@ export interface GroupDetailResponse extends GroupResponse {
   students: GroupStudent[]
 }
 
+export interface GroupJournalLesson {
+  event_id: number
+  occurrence_start: string
+  original_occurrence_start: string
+  ends_at: string | null
+  title: string
+  event_type: string
+}
+
+export interface GroupJournalRecord {
+  student_id: string
+  calendar_event_id: number
+  occurrence_start: string
+  attendance: 'present' | 'absent' | 'late' | 'excused'
+  grade: number | null
+}
+
+export interface GroupJournalHomework {
+  id: number
+  event_id: number
+  occurrence_start: string
+  assignment_id: number | null
+  variant_id: number | null
+  title: string | null
+}
+
+export interface GroupJournalHomeworkStatus {
+  homework_id: number
+  student_id: string
+  total_tasks: number
+  solved_tasks: number
+  submitted: boolean
+  on_time: boolean
+}
+
+export interface GroupJournal {
+  group: { id: number, name: string }
+  period_from: string
+  period_to: string
+  scale: { min_value: number, max_value: number }
+  students: GroupStudent[]
+  lessons: GroupJournalLesson[]
+  records: GroupJournalRecord[]
+  homework: GroupJournalHomework[]
+  homework_status: GroupJournalHomeworkStatus[]
+}
+
 export interface VariantResponse {
   id: number
   external_kim: number | null
@@ -1571,6 +1618,14 @@ export interface StudentJournalTaskNumber {
   total: number
   correct_share: number
 }
+export interface StudentJournalTaskActivity {
+  date: string
+  number: number
+  answer_type: string
+  solved: number
+  correct: number
+  total: number
+}
 export interface StudentJournalDuration {
   attempt_id: string
   seconds: number
@@ -1581,6 +1636,8 @@ export interface StudentJournalHomework {
   assigned: boolean
   submitted: boolean
   on_time: boolean
+  total_tasks?: number
+  solved_tasks?: number
   score: number | null
 }
 export interface StudentJournalAttendance {
@@ -1592,6 +1649,7 @@ export interface StudentJournalAttendance {
 export interface StudentJournal {
   results: StudentJournalResult[]
   task_numbers: StudentJournalTaskNumber[]
+  task_activity?: StudentJournalTaskActivity[]
   dynamics: { date: string, score: number | null }[]
   homework: StudentJournalHomework[]
   durations: StudentJournalDuration[]
@@ -1610,6 +1668,7 @@ export interface StudentReportListItem {
   period_to: string
   expires_at: string | null
   revoked_at: string | null
+  public_token?: string | null
 }
 export interface StudentReportCreate {
   period_from?: string

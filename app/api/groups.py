@@ -1,15 +1,20 @@
 import secrets
+from datetime import date, datetime, timedelta
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete
+from sqlalchemy import delete, distinct, func, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.future import select
 from sqlalchemy.orm import selectinload
 
-import uuid  # Убедитесь, что uuid импортирован
+import uuid
 from app.core.database import get_db
 from app.api.deps import get_current_user, require_role
-from app.models.models import Group, User
+from app.models.models import (
+    Assignment, CalendarEvent, CalendarEventOverride, CalendarHomework, CalendarLessonRecord,
+    Group, StudentAnswer, TeacherGradeScale, TestAttempt, TestTemplateTask, User,
+)
+from app.api.calendar import _event_occurrences
 from pydantic import BaseModel, Field, model_validator
 
 router = APIRouter(prefix="/api/v1/groups", tags=["Groups"])
@@ -260,6 +265,160 @@ async def delete_group(
     await session.execute(delete(Group).where(Group.id == group_id))
     await session.commit()
     return {"message": f"Группа '{name}' удалена", "deleted": True, "group_id": group_id}
+
+
+@router.get("/{group_id}/journal")
+async def get_group_journal(
+    group_id: int,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Журнал группы: ученики, занятия периода и отметки посещаемости/оценок."""
+    group_stmt = select(Group).options(selectinload(Group.students)).where(Group.id == group_id)
+    group = (await session.execute(group_stmt)).scalar_one_or_none()
+    if not group:
+        raise HTTPException(status_code=404, detail="Группа не найдена")
+    if group.teacher_id != current_user.id and "admin" not in [r.name for r in current_user.roles]:
+        raise HTTPException(status_code=403, detail="Вы не можете просматривать эту группу")
+
+    date_to = date_to or datetime.utcnow().date()
+    date_from = date_from or (date_to - timedelta(days=30))
+    if date_from > date_to:
+        raise HTTPException(status_code=422, detail="Некорректный период")
+    start = datetime.combine(date_from, datetime.min.time())
+    end = datetime.combine(date_to + timedelta(days=1), datetime.min.time())
+
+    students = sorted(group.students, key=lambda s: (s.username or "").lower())
+    student_ids = [s.id for s in students]
+
+    events = (await session.execute(
+        select(CalendarEvent).where(CalendarEvent.group_id == group_id).order_by(CalendarEvent.starts_at)
+    )).scalars().all()
+    event_ids = [e.id for e in events]
+
+    overrides_by_event: dict[int, dict[datetime, CalendarEventOverride]] = {}
+    if event_ids:
+        overrides = (await session.execute(
+            select(CalendarEventOverride).where(CalendarEventOverride.event_id.in_(event_ids))
+        )).scalars().all()
+        for ov in overrides:
+            overrides_by_event.setdefault(ov.event_id, {})[ov.occurrence_start] = ov
+
+    lessons: list[dict] = []
+    for event in events:
+        for occurrence_start, occurrence_end in _event_occurrences(event, start, end):
+            ov = overrides_by_event.get(event.id, {}).get(occurrence_start)
+            if ov and ov.is_cancelled:
+                continue
+            actual_start = ov.starts_at if ov and ov.starts_at is not None else occurrence_start
+            actual_end = ov.ends_at if ov and ov.ends_at is not None else occurrence_end
+            title = (ov.title if ov and ov.title is not None else event.title) or event.event_type
+            lessons.append({
+                "event_id": event.id,
+                "occurrence_start": actual_start.isoformat(),
+                "original_occurrence_start": occurrence_start.isoformat(),
+                "ends_at": actual_end.isoformat() if actual_end else None,
+                "title": title,
+                "event_type": event.event_type,
+            })
+    lessons.sort(key=lambda x: x["occurrence_start"])
+
+    records = []
+    if student_ids and event_ids:
+        rows = (await session.execute(
+            select(CalendarLessonRecord).where(
+                CalendarLessonRecord.calendar_event_id.in_(event_ids),
+                CalendarLessonRecord.student_id.in_(student_ids),
+            )
+        )).scalars().all()
+        lesson_keys = {(l["event_id"], l["original_occurrence_start"]) for l in lessons}
+        for row in rows:
+            key = (row.calendar_event_id, row.occurrence_start.isoformat())
+            if key not in lesson_keys:
+                continue
+            records.append({
+                "student_id": str(row.student_id),
+                "calendar_event_id": row.calendar_event_id,
+                "occurrence_start": row.occurrence_start.isoformat(),
+                "attendance": row.attendance,
+                "grade": row.grade,
+            })
+
+    homework: list[dict] = []
+    homework_status: list[dict] = []
+    if event_ids:
+        lesson_keys = {(l["event_id"], l["original_occurrence_start"]) for l in lessons}
+        hw_rows = (await session.execute(
+            select(CalendarHomework).where(CalendarHomework.event_id.in_(event_ids)).order_by(CalendarHomework.sort_order, CalendarHomework.id)
+        )).scalars().all()
+        for hw in hw_rows:
+            key = (hw.event_id, hw.occurrence_start.isoformat())
+            if key not in lesson_keys:
+                continue
+            homework.append({
+                "id": hw.id,
+                "event_id": hw.event_id,
+                "occurrence_start": hw.occurrence_start.isoformat(),
+                "assignment_id": hw.assignment_id,
+                "variant_id": hw.variant_id,
+                "title": hw.title,
+            })
+            if not hw.assignment_id or not student_ids:
+                continue
+            assignment = await session.get(Assignment, hw.assignment_id)
+            if not assignment:
+                continue
+            total_tasks = (await session.execute(
+                select(func.count()).select_from(TestTemplateTask).where(TestTemplateTask.test_template_id == assignment.test_template_id)
+            )).scalar() or 0
+            for student in students:
+                attempt = (await session.execute(
+                    select(TestAttempt).where(
+                        TestAttempt.assignment_id == assignment.id,
+                        TestAttempt.student_id == student.id,
+                    ).order_by(TestAttempt.started_at.desc()).limit(1)
+                )).scalar_one_or_none()
+                solved_tasks = 0
+                submitted = False
+                on_time = False
+                if attempt:
+                    solved_tasks = (await session.execute(
+                        select(func.count(distinct(StudentAnswer.task_id))).where(
+                            StudentAnswer.attempt_id == attempt.id,
+                            StudentAnswer.user_answer != "",
+                        )
+                    )).scalar() or 0
+                    due = hw.occurrence_start
+                    completed = total_tasks > 0 and solved_tasks >= total_tasks
+                    # Срок ДЗ — дата занятия в календаре; выполнено — по количеству решённых заданий.
+                    submitted = completed
+                    if completed:
+                        on_time = attempt.finished_at <= due if attempt.finished_at else True
+                    else:
+                        on_time = False
+                homework_status.append({
+                    "homework_id": hw.id,
+                    "student_id": str(student.id),
+                    "total_tasks": int(total_tasks),
+                    "solved_tasks": int(solved_tasks),
+                    "submitted": submitted,
+                    "on_time": on_time,
+                })
+
+    scale = await session.scalar(select(TeacherGradeScale).where(TeacherGradeScale.teacher_id == group.teacher_id))
+    return {
+        "group": {"id": group.id, "name": group.name},
+        "period_from": date_from.isoformat(),
+        "period_to": date_to.isoformat(),
+        "scale": {"min_value": scale.min_value, "max_value": scale.max_value} if scale else {"min_value": 1, "max_value": 5},
+        "students": [{"id": str(s.id), "username": s.username} for s in students],
+        "lessons": lessons,
+        "records": records,
+        "homework": homework,
+        "homework_status": homework_status,
+    }
 
 
 @router.get("/", response_model=List[GroupResponse])

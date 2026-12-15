@@ -194,12 +194,18 @@ async def set_message(student_id: UUID, data: MessageIn, session=Depends(get_db)
 async def reports(student_id: UUID, session=Depends(get_db),
                   user: User = Depends(require_role("teacher"))):
     await _allowed(session, user, student_id)
-    query = select(StudentReport).where(StudentReport.student_id == student_id)
+    query = select(StudentReport).where(StudentReport.student_id == student_id).order_by(StudentReport.created_at.desc())
     if not is_admin(user):
         query = query.where(StudentReport.created_by_id == user.id)
     rows = (await session.execute(query)).scalars().all()
-    return [{"id": str(r.id), "period_from": r.period_from, "period_to": r.period_to,
-             "expires_at": r.expires_at, "revoked_at": r.revoked_at} for r in rows]
+    return [{
+        "id": str(r.id),
+        "period_from": r.period_from,
+        "period_to": r.period_to,
+        "expires_at": r.expires_at,
+        "revoked_at": r.revoked_at,
+        "public_token": r.public_token,
+    } for r in rows]
 
 
 @router.post("/students/{student_id}/reports")
@@ -221,7 +227,7 @@ async def create_report(student_id: UUID, data: ReportIn, session=Depends(get_db
     report = StudentReport(
         student_id=student_id, created_by_id=user.id, period_from=frm, period_to=to,
         sections_visibility=data.sections_visibility,
-        token_hash=hash_report_token(token), expires_at=data.expires_at)
+        token_hash=hash_report_token(token), public_token=token, expires_at=data.expires_at)
     session.add(report)
     await session.flush()
     payload = await create_snapshot(session, report, teacher_id=teacher_id)
