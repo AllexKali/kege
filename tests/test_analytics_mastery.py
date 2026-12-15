@@ -1,17 +1,22 @@
 """Тесты отчёта «успешность по номерам заданий» (/api/v1/analytics/task-mastery)."""
 from datetime import datetime, timedelta
-from typing import Iterable, Optional
+from typing import Iterable, List, Optional
 import uuid
+
+from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
 from app.models.models import (
+    AnswerAttachment,
     Assignment,
+    MediaAsset,
     StudentAnswer,
     Task,
     TestAttempt,
+    TestTemplateTask,
     group_students,
 )
-from tests.conftest import create_group, get_user_id
+from tests.conftest import create_assignment, create_group, get_user_id
 
 URL = "/api/v1/analytics/task-mastery?subject=informatics"
 
@@ -54,16 +59,25 @@ async def _answers(
     finished: bool = True,
     assignment_id: Optional[int] = None,
     points: Optional[float] = None,
+    scores: Optional[Iterable[Optional[float]]] = None,
 ) -> None:
     async with AsyncSessionLocal() as session:
         at = datetime.utcnow() - timedelta(days=days_ago)
-        for status in statuses:
+        score_values: List[Optional[float]] = list(scores) if scores is not None else []
+        for index, status in enumerate(statuses):
+            if scores is not None:
+                finished_at = at - timedelta(minutes=(len(statuses) - 1 - index)) if finished else None
+                started_at = (finished_at or at) - timedelta(minutes=10)
+            else:
+                finished_at = at if finished else None
+                started_at = at - timedelta(minutes=index)
             attempt = TestAttempt(
                 test_template_id=template_id,
                 student_id=student_id,
                 assignment_id=assignment_id,
-                started_at=at,
-                finished_at=at if finished else None,
+                started_at=started_at,
+                finished_at=finished_at,
+                score=score_values[index] if index < len(score_values) else None,
             )
             session.add(attempt)
             await session.flush()
@@ -233,3 +247,603 @@ async def test_group_membership_without_assignment(client, make_user, auth_heade
     )
     assert resp.status_code == 200, resp.text
     assert _number(resp.json(), 5)["samples"] == 2
+
+
+
+async def test_task_mastery_attempt_rule_and_separate_raw_mastery(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """attempt_rule совместим по умолчанию; raw и mastery — разные поля."""
+    student_id = await _student(make_user, auth_headers, "mastery_rule_student")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, student_id)
+    template_id = seeded_variant["test_template_id"]
+    assignment_id = await create_assignment(client, teacher_headers, template_id, group_id)
+
+    task = await _task(27, max_score=2)
+    # Две завершённые попытки: 0 и 2 балла; вторая позже и лучше.
+    await _answers(
+        student_id,
+        template_id,
+        task,
+        ["incorrect", "correct"],
+        assignment_id=assignment_id,
+        scores=[0.0, 2.0],
+        days_ago=2,
+    )
+
+    async def number_for(rule: str) -> dict:
+        resp = await client.get(
+            f"{URL}&scope=student&student_id={student_id}&attempt_rule={rule}",
+            headers=teacher_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        body = resp.json()
+        assert body["filters"]["attempt_rule"] == rule
+        return _number(body, 27)
+
+    all_rows = await number_for("all")
+    assert all_rows["samples"] == 2
+    assert all_rows["raw_success_percent"] == 50.0
+    assert all_rows["score_ratio_percent"] == 25.0  # 1 балл из 2×2
+    assert all_rows["raw_success_percent"] != all_rows["score_ratio_percent"]
+    assert all_rows["mastery_percent"] is not None
+    assert "baseline_percent" in all_rows
+
+    first = await number_for("first_finished")
+    best = await number_for("best_finished")
+    last = await number_for("last_finished")
+    assert first["samples"] == 1
+    assert best["samples"] == 1
+    assert last["samples"] == 1
+    assert first["raw_success_percent"] == 0.0
+    assert best["raw_success_percent"] == 100.0
+    assert last["raw_success_percent"] == 100.0
+
+    invalid = await client.get(
+        f"{URL}&scope=student&student_id={student_id}&attempt_rule=unknown",
+        headers=teacher_headers,
+    )
+    assert invalid.status_code == 400
+
+
+async def test_group_tasks_stats_legacy_works_alongside_task_mastery(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Старый tasks-stats отвечает в прежней форме и без новых параметров."""
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": enrolled_assignment["assignment_id"]},
+            headers=student_headers,
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/attempts/{started['attempt_id']}/submit",
+        json={"answers": [{"task_id": started["tasks"][0]["task_id"], "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    resp = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body) == {"group_id", "group_name", "subject", "tasks_statistics"}
+    stats = {item["task_number"]: item for item in body["tasks_statistics"]}
+    assert stats[1]["success_rate_percent"] == 100.0
+
+
+async def test_task_mastery_attempt_rule_selects_finished_attempt_without_answers(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """Завершённая попытка без ответов участвует в last_finished и перекрывает раннюю."""
+    student_id = await _student(make_user, auth_headers, "mastery_empty_last")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, student_id)
+    template_id = seeded_variant["test_template_id"]
+    task = await _task(27, max_score=2)
+    await _answers(
+        student_id, template_id, task, ["correct"], days_ago=2, points=2.0
+    )
+    async with AsyncSessionLocal() as session:
+        now = datetime.utcnow()
+        session.add(
+            TestAttempt(
+                test_template_id=template_id,
+                student_id=student_id,
+                started_at=now - timedelta(minutes=5),
+                finished_at=now,
+                score=None,
+            )
+        )
+        await session.commit()
+
+    base = f"{URL}&scope=student&student_id={student_id}"
+    last = await client.get(f"{base}&attempt_rule=last_finished", headers=teacher_headers)
+    assert last.status_code == 200, last.text
+    assert _number_or_none(last.json(), 27) is None
+
+    first = await client.get(f"{base}&attempt_rule=first_finished", headers=teacher_headers)
+    assert first.status_code == 200, first.text
+    assert _number(first.json(), 27)["samples"] == 1
+    assert _number(first.json(), 27)["raw_success_percent"] == 100.0
+
+
+async def test_task_mastery_attempt_rule_respects_date_period(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """last_finished выбирает попытку внутри периода, а не более позднюю вне его."""
+    student_id = await _student(make_user, auth_headers, "mastery_period_rule")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, student_id)
+    template_id = seeded_variant["test_template_id"]
+    assignment_id = await create_assignment(client, teacher_headers, template_id, group_id)
+    task = await _task(8)
+    # Внутри периода (5 дней назад) — верно; позже, но вне периода (1 день назад) — неверно.
+    await _answers(student_id, template_id, task, ["correct"], days_ago=5, assignment_id=assignment_id)
+    await _answers(student_id, template_id, task, ["incorrect"], days_ago=1, assignment_id=assignment_id)
+
+    today = datetime.utcnow().date()
+    params = {
+        "subject": "informatics",
+        "scope": "student",
+        "student_id": str(student_id),
+        "date_from": (today - timedelta(days=7)).isoformat(),
+        "date_to": (today - timedelta(days=2)).isoformat(),
+    }
+    for rule in ("last_finished", "best_finished", "first_finished"):
+        resp = await client.get(
+            "/api/v1/analytics/task-mastery",
+            params={**params, "attempt_rule": rule},
+            headers=teacher_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        item = _number(resp.json(), 8)
+        assert item["samples"] == 1
+        assert item["raw_success_percent"] == 100.0
+
+    all_resp = await client.get(
+        "/api/v1/analytics/task-mastery",
+        params={**params, "attempt_rule": "all"},
+        headers=teacher_headers,
+    )
+    assert all_resp.status_code == 200, all_resp.text
+    assert _number(all_resp.json(), 8)["samples"] == 1
+
+
+def _number_or_none(body: dict, task_number: int) -> Optional[dict]:
+    for item in body["numbers"]:
+        if item["task_number"] == task_number:
+            return item
+    return None
+
+
+async def test_task_mastery_content_code_comment_and_attachment_only(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """Ответы только кодом/комментарием/вложением считаются, пустой черновик — нет."""
+    student_id = await _student(make_user, auth_headers, "mastery_content")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, student_id)
+    template_id = seeded_variant["test_template_id"]
+    task = await _task(6)
+    for days in (4, 3, 2, 1):
+        await _answers(student_id, template_id, task, ["incorrect"], days_ago=days)
+
+    async with AsyncSessionLocal() as session:
+        attempts = (
+            await session.execute(
+                select(TestAttempt)
+                .where(
+                    TestAttempt.student_id == student_id,
+                    TestAttempt.test_template_id == template_id,
+                )
+                .order_by(TestAttempt.finished_at.desc())
+            )
+        ).scalars().all()
+        answer_rows = (
+            await session.execute(
+                select(StudentAnswer).where(
+                    StudentAnswer.attempt_id.in_([a.id for a in attempts])
+                )
+            )
+        ).scalars().all()
+        by_attempt = {ans.attempt_id: ans for ans in answer_rows}
+        ans_code = by_attempt[attempts[0].id]
+        ans_comment = by_attempt[attempts[1].id]
+        ans_attachment = by_attempt[attempts[2].id]
+        ans_empty = by_attempt[attempts[3].id]
+        for ans in (ans_code, ans_comment, ans_attachment, ans_empty):
+            ans.user_answer = ""
+        ans_code.code = "print(1)"
+        ans_comment.comment = "см. фото"
+        asset = MediaAsset(
+            filename="solution.png",
+            content_type="image/png",
+            size=10,
+            storage_path="test/solution.png",
+        )
+        session.add(asset)
+        await session.flush()
+        session.add(
+            AnswerAttachment(
+                answer_id=ans_attachment.id,
+                media_asset_id=asset.id,
+                kind="solution",
+            )
+        )
+        await session.commit()
+
+    resp = await client.get(
+        f"{URL}&scope=student&student_id={student_id}",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    item = _number(resp.json(), 6)
+    assert item["samples"] == 3
+    assert item["incorrect"] == 3
+
+
+async def test_mastery_baseline_shared_between_overview_and_task_mastery(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """Baseline mastery в overview и /task-mastery — один и тот же по предмету."""
+    target_id = await _student(make_user, auth_headers, "mastery_base_target")
+    peer_id = await _student(make_user, auth_headers, "mastery_base_peer")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, target_id)
+    await _join_group(group_id, peer_id)
+    template_id = seeded_variant["test_template_id"]
+    assignment_id = await create_assignment(
+        client, teacher_headers, template_id, group_id
+    )
+    async with AsyncSessionLocal() as session:
+        task = (
+            await session.execute(
+                select(Task)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .where(TestTemplateTask.test_template_id == template_id)
+                .order_by(TestTemplateTask.order)
+            )
+        ).scalars().first()
+        assert task is not None
+        task_id, task_number = task.id, task.number
+
+    await _answers(
+        target_id, template_id, task_id, ["correct"] * 3,
+        assignment_id=assignment_id, points=1.0,
+    )
+    await _answers(
+        peer_id, template_id, task_id, ["incorrect"] * 10,
+        assignment_id=assignment_id, points=0.0,
+    )
+
+    mastery_resp = await client.get(
+        f"{URL}&scope=student&student_id={target_id}&attempt_rule=all",
+        headers=teacher_headers,
+    )
+    assert mastery_resp.status_code == 200, mastery_resp.text
+    mastery_value = _number(mastery_resp.json(), task_number)["mastery_percent"]
+
+    overview_resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={
+            "assignment_id": assignment_id,
+            "student_ids": str(target_id),
+            "attempt_rule": "all",
+        },
+        headers=teacher_headers,
+    )
+    assert overview_resp.status_code == 200, overview_resp.text
+    overview_task = next(
+        t for t in overview_resp.json()["tasks"] if t["number"] == task_number
+    )
+    assert overview_task["mastery_percent"] == mastery_value
+    # Baseline включает peer (0 из 10), поэтому это не 100% по одному срезу.
+    assert mastery_value is not None and mastery_value < 90
+
+
+async def test_overview_mastery_dedupes_duplicate_template_positions(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """Один task_id на двух позициях варианта не удваивает mastery-наблюдение."""
+    target_id = await _student(make_user, auth_headers, "mastery_dup_pos")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, target_id)
+    template_id = seeded_variant["test_template_id"]
+    assignment_id = await create_assignment(
+        client, teacher_headers, template_id, group_id
+    )
+    async with AsyncSessionLocal() as session:
+        task = (
+            await session.execute(
+                select(Task)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .where(TestTemplateTask.test_template_id == template_id)
+                .order_by(TestTemplateTask.order)
+            )
+        ).scalars().first()
+        assert task is not None
+        orders = (
+            await session.execute(
+                select(TestTemplateTask.order).where(
+                    TestTemplateTask.test_template_id == template_id
+                )
+            )
+        ).scalars().all()
+        session.add(
+            TestTemplateTask(
+                test_template_id=template_id,
+                task_id=task.id,
+                order=max(orders) + 10,
+                subject=task.subject,
+            )
+        )
+        await session.commit()
+        task_id, task_number = task.id, task.number
+
+    await _answers(
+        target_id, template_id, task_id, ["correct"] * 3,
+        assignment_id=assignment_id, points=1.0,
+    )
+    mastery_resp = await client.get(
+        f"{URL}&scope=student&student_id={target_id}&attempt_rule=all",
+        headers=teacher_headers,
+    )
+    assert mastery_resp.status_code == 200, mastery_resp.text
+    mastery_item = _number(mastery_resp.json(), task_number)
+    assert mastery_item["samples"] == 3
+    mastery_value = mastery_item["mastery_percent"]
+
+    overview_resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={
+            "assignment_id": assignment_id,
+            "student_ids": str(target_id),
+            "attempt_rule": "all",
+        },
+        headers=teacher_headers,
+    )
+    assert overview_resp.status_code == 200, overview_resp.text
+    overview_tasks = [
+        t for t in overview_resp.json()["tasks"] if t["number"] == task_number
+    ]
+    assert len(overview_tasks) == 2
+    assert all(t["mastery_percent"] == mastery_value for t in overview_tasks)
+
+
+async def test_period_semantics_use_attempt_dates_not_answered_at(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """Период одинаково фильтрует TestAttempt в overview, /task-mastery и baseline."""
+    student_id = await _student(make_user, auth_headers, "mastery_period_attempt")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, student_id)
+    template_id = seeded_variant["test_template_id"]
+    assignment_id = await create_assignment(
+        client, teacher_headers, template_id, group_id
+    )
+    async with AsyncSessionLocal() as session:
+        task = (
+            await session.execute(
+                select(Task)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .where(TestTemplateTask.test_template_id == template_id)
+                .order_by(TestTemplateTask.order)
+            )
+        ).scalars().first()
+        assert task is not None
+        task_id, task_number = task.id, task.number
+
+    async with AsyncSessionLocal() as session:
+        # Внутри периода (граница начала суток), но answered_at вне периода (старый).
+        inside = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=datetime(2026, 3, 10, 0, 0),
+            finished_at=datetime(2026, 3, 10, 23, 59),
+            score=1.0,
+        )
+        # Вне периода по попытке, но answered_at внутри периода.
+        outside = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=datetime(2026, 3, 9, 10, 0),
+            finished_at=datetime(2026, 3, 9, 11, 0),
+            score=0.0,
+        )
+        # Начало следующего дня после date_to — вне периода.
+        next_day = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=datetime(2026, 3, 11, 0, 0),
+            finished_at=datetime(2026, 3, 11, 0, 10),
+            score=0.0,
+        )
+        session.add_all([inside, outside, next_day])
+        await session.flush()
+        session.add_all([
+            StudentAnswer(
+                attempt_id=inside.id,
+                task_id=task_id,
+                user_answer="1",
+                is_correct=True,
+                status="correct",
+                points=1.0,
+                answered_at=datetime(2026, 1, 1, 12, 0),
+            ),
+            StudentAnswer(
+                attempt_id=outside.id,
+                task_id=task_id,
+                user_answer="0",
+                is_correct=False,
+                status="incorrect",
+                points=0.0,
+                answered_at=datetime(2026, 3, 10, 12, 0),
+            ),
+            StudentAnswer(
+                attempt_id=next_day.id,
+                task_id=task_id,
+                user_answer="0",
+                is_correct=False,
+                status="incorrect",
+                points=0.0,
+                answered_at=datetime(2026, 3, 10, 12, 0),
+            ),
+        ])
+        await session.commit()
+
+    period = {"date_from": "2026-03-10", "date_to": "2026-03-10"}
+    mastery_resp = await client.get(
+        f"{URL}&scope=student&student_id={student_id}&attempt_rule=all"
+        "&date_from=2026-03-10&date_to=2026-03-10",
+        headers=teacher_headers,
+    )
+    assert mastery_resp.status_code == 200, mastery_resp.text
+    item = _number(mastery_resp.json(), task_number)
+    assert item["samples"] == 1
+    assert item["correct"] == 1
+    assert item["raw_success_percent"] == 100.0
+    mastery_value = item["mastery_percent"]
+
+    overview_resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={
+            "assignment_id": assignment_id,
+            "student_ids": str(student_id),
+            "attempt_rule": "all",
+            **period,
+        },
+        headers=teacher_headers,
+    )
+    assert overview_resp.status_code == 200, overview_resp.text
+    overview_task = next(
+        t for t in overview_resp.json()["tasks"] if t["number"] == task_number
+    )
+    assert overview_task["correct_count"] == 1
+    assert overview_task["incorrect_count"] == 0
+    assert overview_task["earned_points"] == 1.0
+    assert overview_task["max_points_total"] == 1.0
+    assert overview_task["raw_score_percent"] == 100.0
+    assert overview_task["mastery_percent"] == mastery_value
+
+
+async def test_pending_only_task_returns_none_mastery_in_both_surfaces(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """Pending-only номер: mastery None в overview и /task-mastery, pending отдельно."""
+    target_id = await _student(make_user, auth_headers, "mastery_pending_target")
+    peer_id = await _student(make_user, auth_headers, "mastery_pending_peer")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, target_id)
+    await _join_group(group_id, peer_id)
+    template_id = seeded_variant["test_template_id"]
+    assignment_id = await create_assignment(client, teacher_headers, template_id, group_id)
+    async with AsyncSessionLocal() as session:
+        task = (
+            await session.execute(
+                select(Task)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .where(TestTemplateTask.test_template_id == template_id)
+                .order_by(TestTemplateTask.order)
+            )
+        ).scalars().first()
+        assert task is not None
+        task_id, task_number = task.id, task.number
+    await _answers(
+        target_id, template_id, task_id, ["на_проверке"], assignment_id=assignment_id
+    )
+    # Peer задаёт ненулевой baseline предмета (иначе pending подменялся бы нулём).
+    await _answers(
+        peer_id, template_id, task_id, ["correct"], assignment_id=assignment_id
+    )
+
+    mastery_resp = await client.get(
+        f"{URL}&scope=student&student_id={target_id}&attempt_rule=all",
+        headers=teacher_headers,
+    )
+    assert mastery_resp.status_code == 200, mastery_resp.text
+    item = _number(mastery_resp.json(), task_number)
+    assert item["pending"] == 1
+    assert item["pending_count"] == 1
+    assert item["baseline_percent"] is not None
+    assert item["mastery_percent"] is None
+    assert item["delta_percent"] is None
+
+    overview_resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={
+            "assignment_id": assignment_id,
+            "student_ids": str(target_id),
+            "attempt_rule": "all",
+        },
+        headers=teacher_headers,
+    )
+    assert overview_resp.status_code == 200, overview_resp.text
+    overview_task = next(
+        t for t in overview_resp.json()["tasks"] if t["number"] == task_number
+    )
+    assert overview_task["pending_count"] == 1
+    assert overview_task["mastery_percent"] is None
+
+
+async def test_overview_attempt_rule_all_baseline_excludes_drafts(
+    client, make_user, auth_headers, teacher_headers, seeded_variant
+):
+    """Черновик не меняет baseline overview в режиме attempt_rule=all."""
+    target_id = await _student(make_user, auth_headers, "mastery_draft_target")
+    peer_id = await _student(make_user, auth_headers, "mastery_draft_peer")
+    group_id = await create_group(client, teacher_headers)
+    await _join_group(group_id, target_id)
+    await _join_group(group_id, peer_id)
+    template_id = seeded_variant["test_template_id"]
+    assignment_id = await create_assignment(client, teacher_headers, template_id, group_id)
+    async with AsyncSessionLocal() as session:
+        task = (
+            await session.execute(
+                select(Task)
+                .join(TestTemplateTask, TestTemplateTask.task_id == Task.id)
+                .where(TestTemplateTask.test_template_id == template_id)
+                .order_by(TestTemplateTask.order)
+            )
+        ).scalars().first()
+        assert task is not None
+        task_id, task_number = task.id, task.number
+
+    await _answers(
+        target_id, template_id, task_id, ["correct"] * 3,
+        assignment_id=assignment_id, points=1.0,
+    )
+    await _answers(
+        peer_id, template_id, task_id, ["incorrect"] * 10,
+        assignment_id=assignment_id, points=0.0,
+    )
+
+    async def overview_mastery():
+        resp = await client.get(
+            f"/api/v1/analytics/variants/{template_id}/overview",
+            params={
+                "assignment_id": assignment_id,
+                "student_ids": str(target_id),
+                "attempt_rule": "all",
+            },
+            headers=teacher_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        task_meta = next(
+            t for t in resp.json()["tasks"] if t["number"] == task_number
+        )
+        return task_meta["mastery_percent"]
+
+    before = await overview_mastery()
+    await _answers(
+        peer_id, template_id, task_id, ["correct"],
+        assignment_id=assignment_id, points=1.0, finished=False,
+    )
+    after = await overview_mastery()
+    assert before is not None
+    assert after == before

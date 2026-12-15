@@ -659,6 +659,13 @@ class TestTemplate(Base):
 
 class Assignment(Base):
     __tablename__ = "assignments"
+    # Аналитика варианта выбирает назначения по варианту и цели (группа/ученик).
+    __table_args__ = (
+        Index(
+            "ix_assignments_template_group_student",
+            "test_template_id", "group_id", "student_id",
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     test_template_id: Mapped[int] = mapped_column(Integer, ForeignKey("test_templates.id", ondelete="CASCADE"), nullable=False)
@@ -961,6 +968,13 @@ class StudentAnswer(Base):
             "attempt_id",
             "task_id",
             unique=True,
+        ),
+        # Статус ответа участвует в фильтрах аналитики (pending/graded).
+        Index(
+            "ix_student_answers_attempt_task_status",
+            "attempt_id",
+            "task_id",
+            "status",
         ),
     )
 

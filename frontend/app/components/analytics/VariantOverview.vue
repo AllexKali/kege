@@ -1,0 +1,997 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue'
+import type { ChartData } from 'chart.js'
+import type {
+  VariantOverviewCell,
+  VariantOverviewMatrixStudent,
+  VariantOverviewMatrixTask,
+  VariantOverviewResponse,
+  VariantOverviewStudent
+} from '~/types/api'
+
+import {
+  CHART_COLORS,
+  barChartOptions,
+  formatMinutes,
+  formatPercent
+} from '~/utils/charts'
+import { formatDateTime } from '~/utils/datetime'
+import {
+  BEST_BY_TASK_HINT,
+  BEST_BY_TASK_LABEL,
+  attemptRuleLabel,
+  cellDisplayStatus,
+  cellStatusClass,
+  cellStatusLabel,
+  cellStatusTextClass,
+  displayFunnel,
+  isRealAttemptId,
+  modeFilterLabel,
+  overviewModeLabel,
+  periodLabel,
+  resolveCellAttemptId,
+  reviewQueueLink,
+  rowStatusColor,
+  rowStatusLabel,
+  sortTasksByDifficulty
+} from '~/utils/analyticsOverview'
+
+const props = withDefaults(defineProps<{
+  overview: VariantOverviewResponse
+  showCriteriaAction?: boolean
+}>(), {
+  showCriteriaAction: false
+})
+
+const emit = defineEmits<{
+  (e: 'open-attempt', payload: { attemptId: string, username: string }): void
+  (e: 'open-review' | 'open-criteria' | 'open-student', payload: { student_id: string, username: string }): void
+  (e: 'update:page', value: number): void
+}>()
+
+const distributionScale = ref<'primary' | 'test'>('primary')
+
+const funnelSteps = computed(() => displayFunnel(props.overview.funnel))
+const tasksSorted = computed(() => sortTasksByDifficulty(props.overview.tasks))
+const pendingTasks = computed(() =>
+  [...props.overview.tasks]
+    .filter(task => task.pending_count > 0)
+    .sort((a, b) => b.pending_count - a.pending_count || a.order - b.order)
+)
+const pendingAnswersCount = computed(() =>
+  pendingTasks.value.reduce((sum, task) => sum + task.pending_count, 0)
+)
+
+const hasTestDistribution = computed(() => (props.overview.distribution.test?.length ?? 0) > 0)
+const effectiveDistributionScale = computed<'primary' | 'test'>(() =>
+  distributionScale.value === 'test' && hasTestDistribution.value ? 'test' : 'primary'
+)
+const distributionBuckets = computed(() =>
+  effectiveDistributionScale.value === 'test'
+    ? props.overview.distribution.test
+    : props.overview.distribution.primary
+)
+
+const difficultyData = computed<ChartData<'bar'>>(() => ({
+  labels: tasksSorted.value.map(task => String(task.order)),
+  datasets: [{
+    label: 'Сырой % набранных баллов',
+    data: tasksSorted.value.map(task => task.raw_score_percent),
+    backgroundColor: tasksSorted.value.map((task) => {
+      const value = task.raw_score_percent
+      if (value == null) return CHART_COLORS.mutedSoft
+      if (value >= 70) return CHART_COLORS.successSoft
+      if (value >= 40) return CHART_COLORS.warningSoft
+      return CHART_COLORS.errorSoft
+    }),
+    borderRadius: 4,
+    maxBarThickness: 28
+  }]
+}))
+
+const pendingData = computed<ChartData<'bar'>>(() => ({
+  labels: pendingTasks.value.map(task => String(task.order)),
+  datasets: [{
+    label: 'Ответов на проверке',
+    data: pendingTasks.value.map(task => task.pending_count),
+    backgroundColor: CHART_COLORS.purple,
+    borderRadius: 4,
+    maxBarThickness: 28
+  }]
+}))
+
+const distributionData = computed<ChartData<'bar'>>(() => ({
+  labels: distributionBuckets.value.map(item => item.bucket),
+  datasets: [{
+    label: 'Результатов',
+    data: distributionBuckets.value.map(item => item.count),
+    backgroundColor: effectiveDistributionScale.value === 'test'
+      ? CHART_COLORS.purpleSoft
+      : CHART_COLORS.primarySoft,
+    borderColor: effectiveDistributionScale.value === 'test'
+      ? CHART_COLORS.purple
+      : CHART_COLORS.primary,
+    borderWidth: 1,
+    borderRadius: 4,
+    maxBarThickness: 30
+  }]
+}))
+
+const totalPages = computed(() => Math.max(1, props.overview.pagination.total_pages))
+
+const scopeCaption = computed(() => {
+  const context = props.overview.context
+  const rule = props.overview.best_by_task
+    ? BEST_BY_TASK_LABEL
+    : `Правило попыток: ${attemptRuleLabel(props.overview.attempt_rule)}`
+  return [
+    `Режим: ${modeFilterLabel(context.mode)}`,
+    `Период: ${periodLabel(context.date_from, context.date_to)}`,
+    rule
+  ].join(' · ')
+})
+
+const denominatorCaption = computed(() => {
+  const denominator = props.overview.denominator
+  const periodAttempts = denominator.period_attempts_count ?? denominator.attempts_count
+  const selectedAttempts = denominator.selected_attempts_count ?? denominator.attempts_count
+  const parts = [
+    `назначений: ${denominator.assignments_count}`,
+    `строк в срезе: ${denominator.students_count}`,
+    `попыток в срезе: ${periodAttempts}`,
+    `выбрано попыток: ${selectedAttempts}`,
+    `строк после фильтра: ${denominator.rows_count}`
+  ]
+  if (denominator.metrics_rows_count != null) {
+    parts.push(`строк в расчёте метрик: ${denominator.metrics_rows_count}`)
+  }
+  if (denominator.attempts_all_time_count != null) {
+    parts.push(`попыток всего за время: ${denominator.attempts_all_time_count}`)
+  }
+  return parts.join(' · ')
+})
+
+const sampleCaption = computed(() => `${scopeCaption.value} · ${denominatorCaption.value}`)
+
+const modeCaption = computed(() => overviewModeLabel(
+  props.overview.best_by_task,
+  props.overview.attempt_rule
+))
+
+function formatScore(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(value)) {
+    return '—'
+  }
+  return Number.isInteger(value)
+    ? String(value)
+    : value.toLocaleString('ru-RU', { maximumFractionDigits: 2 })
+}
+
+function rowMaxScore(row: VariantOverviewStudent): number {
+  return row.graded_max_score ?? row.max_score
+}
+
+function rowResultTitle(row: VariantOverviewStudent): string {
+  const gradedMax = row.graded_max_score
+  if (gradedMax != null && gradedMax !== row.max_score) {
+    return `Оценённый максимум: ${formatScore(gradedMax)}; максимум варианта: ${formatScore(row.max_score)}`
+  }
+  return 'Набранные баллы / максимум варианта'
+}
+
+function rowAttemptsTitle(row: VariantOverviewStudent): string {
+  const periodAttempts = row.period_attempts_count ?? row.attempts_count
+  const selectedAttempts = row.selected_attempts_count ?? row.attempts_count
+  const parts = [
+    `Попыток в выбранном срезе: ${periodAttempts}`,
+    `выбрано в расчёт строки: ${selectedAttempts}`
+  ]
+  if (row.all_time_attempts_count != null && row.all_time_attempts_count !== periodAttempts) {
+    parts.push(`всего за всё время: ${row.all_time_attempts_count}`)
+  }
+  return parts.join('; ')
+}
+
+function matrixCells(rowKey: string): Record<string, VariantOverviewCell> {
+  return props.overview.matrix.cells?.[rowKey] ?? {}
+}
+
+function matrixCell(row: VariantOverviewMatrixStudent, task: VariantOverviewMatrixTask): VariantOverviewCell | null {
+  return matrixCells(row.row_key)[String(task.order)] ?? null
+}
+
+function displayStatus(
+  row: VariantOverviewMatrixStudent,
+  cell: VariantOverviewCell | null
+) {
+  return cellDisplayStatus(cell?.status, row.status)
+}
+
+function cellShortLabel(cell: VariantOverviewCell | null, status: ReturnType<typeof cellDisplayStatus>): string {
+  if (cell?.points != null) {
+    return `${formatScore(cell.points)}/${formatScore(cell.max_points)}`
+  }
+  if (status === 'на_проверке') {
+    return '…'
+  }
+  return '—'
+}
+
+function cellTitle(
+  row: VariantOverviewMatrixStudent,
+  task: VariantOverviewMatrixTask,
+  cell: VariantOverviewCell | null
+): string {
+  const parts = [
+    `Задание ${task.order} (№${task.number}): ${cellStatusLabel(displayStatus(row, cell))}`
+  ]
+  if (cell?.points != null) {
+    parts.push(`${formatScore(cell.points)}/${formatScore(cell.max_points)} б.`)
+  }
+  if (cell?.answer) {
+    parts.push(`Ответ: ${cell.answer}`)
+  }
+  if (cell?.answered_at) {
+    parts.push(`Время ответа: ${formatDateTime(cell.answered_at)}`)
+  }
+  if (props.overview.best_by_task) {
+    parts.push(BEST_BY_TASK_LABEL)
+  }
+  return parts.join(' · ')
+}
+
+function isPendingCell(cell: VariantOverviewCell | null): boolean {
+  return cell?.status === 'на_проверке'
+}
+
+function cellClickableId(cell: VariantOverviewCell | null): string | null {
+  return resolveCellAttemptId(cell, props.overview.best_by_task)
+}
+
+/** Переход по ячейке: pending-ячейка ведёт в очередь проверки даже без attempt_id. */
+function cellActionable(cell: VariantOverviewCell | null): boolean {
+  return isPendingCell(cell) || cellClickableId(cell) != null
+}
+
+/** data-атрибут реальной попытки только для разбора, не для перехода в проверку. */
+function cellAttemptDataId(cell: VariantOverviewCell | null): string | null {
+  return isPendingCell(cell) ? null : cellClickableId(cell)
+}
+
+function cellAriaLabel(
+  row: VariantOverviewMatrixStudent,
+  task: VariantOverviewMatrixTask,
+  cell: VariantOverviewCell | null
+): string {
+  const status = cellStatusLabel(displayStatus(row, cell))
+  const title = cellTitle(row, task, cell)
+  if (!cellActionable(cell)) {
+    return `${title}. ${status}. Переход недоступен`
+  }
+  const action = isPendingCell(cell)
+    ? 'Открыть очередь проверки'
+    : 'Открыть разбор попытки'
+  return `${title}. ${status}. ${action}`
+}
+
+function canOpenReviewRow(row: VariantOverviewStudent): boolean {
+  return (row.pending_count ?? 0) > 0 || row.result_status === 'pending_review'
+}
+
+/** Подпись группы строки: в срезе «без группы» не показываем группу назначения как членство. */
+function rowGroupLabel(row: { group_name: string | null, assignment_group_id?: number | null }): string {
+  if (row.group_name) {
+    return row.group_name
+  }
+  if (props.overview.context.without_group && row.assignment_group_id != null) {
+    return `Без группы · назначение группы #${row.assignment_group_id}`
+  }
+  return 'Без группы'
+}
+
+function rowGroupTitle(row: { group_name: string | null, assignment_group_id?: number | null }): string | undefined {
+  if (!row.group_name && props.overview.context.without_group && row.assignment_group_id != null) {
+    return `Ученик не состоит в группе назначения #${row.assignment_group_id}; показан в срезе «Без группы»`
+  }
+  return undefined
+}
+
+function overviewStudentForRow(rowKey: string): VariantOverviewStudent | undefined {
+  return props.overview.students.find(item => item.row_key === rowKey)
+}
+
+function matrixStudentGroupLabel(row: VariantOverviewMatrixStudent): string {
+  const fallback = overviewStudentForRow(row.row_key)
+  return rowGroupLabel({
+    group_name: row.group_name,
+    assignment_group_id: row.assignment_group_id ?? fallback?.assignment_group_id
+  })
+}
+
+function matrixRowGroupTitle(row: VariantOverviewMatrixStudent): string | undefined {
+  const fallback = overviewStudentForRow(row.row_key)
+  return rowGroupTitle({
+    group_name: row.group_name,
+    assignment_group_id: row.assignment_group_id ?? fallback?.assignment_group_id
+  })
+}
+
+function activateCell(
+  row: VariantOverviewMatrixStudent,
+  task: VariantOverviewMatrixTask,
+  cell: VariantOverviewCell | null
+) {
+  if (isPendingCell(cell)) {
+    emit('open-review', { student_id: row.student_id, username: row.username })
+    return
+  }
+  const attemptId = cellClickableId(cell)
+  if (!attemptId) {
+    return
+  }
+  emit('open-attempt', { attemptId, username: row.username })
+}
+
+function openAttempt(row: VariantOverviewStudent) {
+  if (!isRealAttemptId(row.attempt_id)) {
+    return
+  }
+  emit('open-attempt', { attemptId: row.attempt_id, username: row.username })
+}
+
+function openCriteria(row: VariantOverviewStudent) {
+  emit('open-criteria', { student_id: row.student_id, username: row.username })
+}
+
+function openStudent(row: VariantOverviewStudent) {
+  emit('open-student', { student_id: row.student_id, username: row.username })
+}
+
+function reviewLink(row: VariantOverviewStudent) {
+  return reviewQueueLink(props.overview.test_template_id, row.student_id)
+}
+
+function emitPage(nextPage: number) {
+  if (nextPage < 1 || nextPage > totalPages.value || nextPage === props.overview.pagination.page) {
+    return
+  }
+  emit('update:page', nextPage)
+}
+</script>
+
+<template>
+  <div class="space-y-6">
+    <UAlert
+      v-if="overview.best_by_task"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-layers"
+      :title="BEST_BY_TASK_LABEL"
+      :description="BEST_BY_TASK_HINT"
+    />
+
+    <UCard>
+      <template #header>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="text-lg font-semibold text-highlighted">
+              Воронка и выборка
+            </h2>
+            <p class="mt-1 text-xs text-muted">
+              {{ scopeCaption }} · {{ denominatorCaption }}
+            </p>
+            <p class="mt-1 text-xs text-muted">
+              Воронка считается по полному срезу до фильтра статуса; показатели заданий, mastery и распределение — по строкам после фильтра
+              ({{ overview.denominator.metrics_rows_count ?? overview.denominator.rows_count }}).
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-2">
+            <UBadge
+              :label="modeCaption"
+              :color="overview.best_by_task ? 'warning' : 'neutral'"
+              variant="subtle"
+              :icon="overview.best_by_task ? 'i-lucide-layers' : 'i-lucide-list-filter'"
+            />
+            <UBadge
+              :label="`Строк: ${overview.pagination.total_rows}`"
+              color="neutral"
+              variant="subtle"
+            />
+          </div>
+        </div>
+      </template>
+
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <div
+          v-for="step in funnelSteps"
+          :key="step.key"
+          class="rounded-lg border border-default p-3"
+          :data-funnel-step="step.key"
+        >
+          <p class="text-2xl font-semibold text-highlighted">
+            {{ step.count }}<span class="text-base font-normal text-muted"> / {{ step.total }}</span>
+          </p>
+          <p class="text-sm font-medium text-toned">
+            {{ step.label }}
+          </p>
+          <p class="mt-1 text-xs text-muted">
+            {{ step.hint }}{{ step.percent != null ? ` · ${step.percent}%` : '' }}
+          </p>
+        </div>
+      </div>
+    </UCard>
+
+    <UCard>
+      <template #header>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="text-lg font-semibold text-highlighted">
+              Матрица «ученики × задания»
+            </h2>
+            <p class="mt-1 text-xs text-muted">
+              Строк на странице: {{ overview.matrix.students.length }} из {{ overview.pagination.total_rows }}.
+              {{ sampleCaption }}
+            </p>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 text-xs text-muted">
+            <span class="inline-flex items-center gap-1.5">
+              <span class="size-3 rounded-xs border border-dashed border-default" /> не начинал
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="size-3 rounded-xs bg-elevated border border-default" /> нет ответа
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="size-3 rounded-xs bg-error/40" /> неверно
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="size-3 rounded-xs bg-warning/40" /> частично
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="size-3 rounded-xs bg-success/40" /> верно
+            </span>
+            <span class="inline-flex items-center gap-1.5">
+              <span class="size-3 rounded-xs bg-info/40" /> на проверке
+            </span>
+          </div>
+        </div>
+      </template>
+
+      <div
+        v-if="!overview.matrix.students.length"
+        class="py-10 text-center"
+      >
+        <UIcon
+          name="i-lucide-users"
+          class="size-10 text-muted mx-auto mb-3"
+        />
+        <p class="font-medium text-highlighted">
+          {{ overview.denominator.students_count > 0
+            ? 'Под фильтр не попал ни один ученик'
+            : 'В выбранном срезе нет учеников' }}
+        </p>
+        <p class="mt-1 text-sm text-muted">
+          Измените область, статус, период или правило попыток.
+        </p>
+      </div>
+
+      <div
+        v-else
+        class="overflow-x-auto"
+      >
+        <table class="w-full border-separate border-spacing-0 text-sm">
+          <caption class="sr-only">
+            Матрица учеников и заданий варианта
+          </caption>
+          <thead>
+            <tr>
+              <th
+                scope="col"
+                class="sticky left-0 z-10 bg-default px-3 py-2 text-left font-medium text-muted whitespace-nowrap"
+              >
+                Ученик
+              </th>
+              <th
+                v-for="task in overview.matrix.tasks"
+                :key="task.order"
+                scope="col"
+                class="px-1 py-2 text-center text-xs font-medium text-muted"
+                :title="`Задание ${task.order} (№${task.number}), максимум ${task.max_points} б.`"
+              >
+                {{ task.order }}
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="row in overview.matrix.students"
+              :key="row.row_key"
+              :data-row-key="row.row_key"
+            >
+              <th
+                scope="row"
+                class="sticky left-0 z-10 bg-default px-3 py-2 text-left font-normal whitespace-nowrap"
+              >
+                <p class="font-medium text-highlighted">
+                  {{ row.username }}
+                </p>
+                <p
+                  class="text-xs text-muted"
+                  :title="matrixRowGroupTitle(row)"
+                >
+                  {{ matrixStudentGroupLabel(row) }}{{ overview.best_by_task ? ' · сводный максимум' : '' }}
+                </p>
+                <UBadge
+                  :label="rowStatusLabel(row.status)"
+                  :color="rowStatusColor(row.status)"
+                  variant="subtle"
+                  size="xs"
+                  class="mt-1"
+                />
+                <span
+                  v-if="row.result_status && row.result_status !== row.status"
+                  class="mt-0.5 block text-[10px] text-muted"
+                >
+                  Результат: {{ rowStatusLabel(row.result_status) }}
+                </span>
+              </th>
+              <td
+                v-for="task in overview.matrix.tasks"
+                :key="task.order"
+                class="px-1 py-2 text-center"
+              >
+                <button
+                  v-if="cellActionable(matrixCell(row, task))"
+                  type="button"
+                  class="matrix-cell matrix-cell--clickable inline-flex min-w-12 cursor-pointer items-center justify-center rounded px-1.5 py-1 text-[11px] font-medium transition hover:ring-2 hover:ring-primary/50 focus:outline-none focus-visible:outline-none focus:ring-2 focus-visible:ring-2 focus:ring-primary focus-visible:ring-primary"
+                  :class="cellStatusClass(displayStatus(row, matrixCell(row, task)))"
+                  :title="cellTitle(row, task, matrixCell(row, task))"
+                  :aria-label="cellAriaLabel(row, task, matrixCell(row, task))"
+                  :data-cell-attempt-id="cellAttemptDataId(matrixCell(row, task)) ?? undefined"
+                  @click="activateCell(row, task, matrixCell(row, task))"
+                >
+                  <span>{{ cellShortLabel(matrixCell(row, task), displayStatus(row, matrixCell(row, task))) }}</span>
+                  <span class="sr-only">: {{ cellStatusLabel(displayStatus(row, matrixCell(row, task))) }}</span>
+                </button>
+                <span
+                  v-else
+                  class="matrix-cell inline-flex min-w-12 items-center justify-center rounded px-1.5 py-1 text-[11px] font-medium"
+                  :class="[cellStatusClass(displayStatus(row, matrixCell(row, task))), cellStatusTextClass(displayStatus(row, matrixCell(row, task)))]"
+                  :title="cellTitle(row, task, matrixCell(row, task))"
+                  :data-cell-status="displayStatus(row, matrixCell(row, task))"
+                >
+                  <span>{{ cellShortLabel(matrixCell(row, task), displayStatus(row, matrixCell(row, task))) }}</span>
+                  <span class="sr-only">: {{ cellStatusLabel(displayStatus(row, matrixCell(row, task))) }}</span>
+                </span>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </UCard>
+
+    <section class="space-y-3">
+      <div class="flex flex-wrap items-baseline justify-between gap-2">
+        <h2 class="text-lg font-semibold text-highlighted">
+          Сложность заданий и результаты
+        </h2>
+        <p class="text-xs text-muted">
+          {{ sampleCaption }}
+        </p>
+      </div>
+
+      <div class="grid gap-4 lg:grid-cols-2">
+        <AnalyticsChartCard
+          v-if="overview.tasks.length"
+          title="Сложность заданий"
+          :subtitle="`Основная метрика — сырой % набранных баллов: набранные / максимум оценённых; «на проверке» не входит в знаменатель. Заданий: ${overview.tasks.length}. ${sampleCaption}`"
+          icon="i-lucide-chart-bar-big"
+        >
+          <AnalyticsBarChart
+            :data="difficultyData"
+            :options="barChartOptions({ maxY: 100, integerTicks: false, showLegend: false })"
+            :height="300"
+          />
+        </AnalyticsChartCard>
+        <UAlert
+          v-else
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-chart-bar-big"
+          title="В варианте нет заданий"
+          description="Добавьте задания в вариант, чтобы увидеть сложность."
+        />
+
+        <AnalyticsChartCard
+          v-if="pendingTasks.length"
+          title="Ожидают проверки"
+          :subtitle="`На проверке: ${pendingAnswersCount} ответов по ${pendingTasks.length} заданиям. Показаны отдельно и не входят в сырой процент. ${sampleCaption}`"
+          icon="i-lucide-clipboard-clock"
+        >
+          <AnalyticsBarChart
+            :data="pendingData"
+            :options="barChartOptions({ integerTicks: true, showLegend: false })"
+            :height="300"
+          />
+        </AnalyticsChartCard>
+        <UAlert
+          v-else
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-clipboard-check"
+          title="Ответов на проверке нет"
+          description="Все оценённые ответы уже проверены; блок появится, если появятся работы на ручной проверке."
+        />
+
+        <AnalyticsChartCard
+          v-if="distributionBuckets.length"
+          title="Распределение результатов"
+          :subtitle="`Завершённых результатов: ${overview.distribution.total_finished}. Шкала: ${effectiveDistributionScale === 'test' ? 'тестовый балл' : 'первичный балл'}. ${sampleCaption}`"
+          icon="i-lucide-chart-column"
+        >
+          <template #actions>
+            <div class="inline-flex rounded-lg border border-default p-0.5">
+              <UButton
+                label="Первичный"
+                size="xs"
+                :color="effectiveDistributionScale === 'primary' ? 'primary' : 'neutral'"
+                :variant="effectiveDistributionScale === 'primary' ? 'soft' : 'ghost'"
+                @click="distributionScale = 'primary'"
+              />
+              <UButton
+                label="Тестовый"
+                size="xs"
+                :disabled="!hasTestDistribution"
+                :color="effectiveDistributionScale === 'test' ? 'primary' : 'neutral'"
+                :variant="effectiveDistributionScale === 'test' ? 'soft' : 'ghost'"
+                @click="distributionScale = 'test'"
+              />
+            </div>
+          </template>
+          <AnalyticsBarChart
+            :data="distributionData"
+            :options="barChartOptions({ integerTicks: true, showLegend: false })"
+            :height="270"
+          />
+        </AnalyticsChartCard>
+        <UAlert
+          v-else
+          color="neutral"
+          variant="subtle"
+          icon="i-lucide-chart-column"
+          title="Нет завершённых результатов"
+          description="Гистограмма появится после первой завершённой попытки в выбранном срезе."
+        />
+      </div>
+    </section>
+
+    <UCard>
+      <template #header>
+        <div class="min-w-0">
+          <h2 class="font-semibold text-highlighted">
+            Показатели по заданиям
+          </h2>
+          <p class="mt-1 text-xs text-muted">
+            Сырой процент и mastery показаны раздельно и не смешиваются.
+            {{ sampleCaption }}
+          </p>
+        </div>
+      </template>
+
+      <div
+        v-if="!tasksSorted.length"
+        class="py-6 text-center text-sm text-muted"
+      >
+        Заданий нет.
+      </div>
+      <div
+        v-else
+        class="overflow-x-auto"
+      >
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-muted">
+              <th class="px-2 py-2 text-left font-medium">
+                Задание
+              </th>
+              <th class="px-2 py-2 text-right font-medium">
+                Сырой балл
+              </th>
+              <th class="px-2 py-2 text-right font-medium">
+                Сырой %
+              </th>
+              <th class="px-2 py-2 text-right font-medium">
+                Верно
+              </th>
+              <th class="px-2 py-2 text-right font-medium">
+                Частично
+              </th>
+              <th class="px-2 py-2 text-right font-medium">
+                Неверно
+              </th>
+              <th class="px-2 py-2 text-right font-medium">
+                Нет ответа
+              </th>
+              <th class="px-2 py-2 text-right font-medium">
+                На проверке
+              </th>
+              <th
+                class="px-2 py-2 text-right font-medium"
+                title="Оценка владения (mastery) рассчитывается отдельно от сырого процента; baseline — по всем доступным ученикам предмета в тех же режиме, периоде и правиле попыток"
+              >
+                Mastery (отдельно)
+              </th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="task in tasksSorted"
+              :key="task.order"
+              class="border-t border-default"
+            >
+              <td class="px-2 py-2 whitespace-nowrap">
+                <span class="font-medium text-highlighted">{{ task.order }}</span>
+                <span class="text-muted"> · №{{ task.number }}</span>
+              </td>
+              <td class="px-2 py-2 text-right font-mono whitespace-nowrap">
+                {{ formatScore(task.earned_points) }}/{{ formatScore(task.max_points_total) }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono whitespace-nowrap">
+                {{ formatPercent(task.raw_score_percent) }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ task.correct_count }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ task.partial_count }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ task.incorrect_count }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ task.no_answer_count }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono">
+                {{ task.pending_count }}
+              </td>
+              <td class="px-2 py-2 text-right font-mono whitespace-nowrap text-muted">
+                {{ formatPercent(task.mastery_percent) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </UCard>
+
+    <UCard>
+      <template #header>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="font-semibold text-highlighted">
+              Ученики
+            </h2>
+            <p class="mt-1 text-xs text-muted">
+              Показано {{ overview.students.length }} из {{ overview.pagination.total_rows }}.
+              Длительность считается только для завершённых попыток (finished_at − started_at).
+              {{ sampleCaption }}
+            </p>
+          </div>
+          <UBadge
+            :label="modeCaption"
+            :color="overview.best_by_task ? 'warning' : 'neutral'"
+            variant="subtle"
+          />
+        </div>
+      </template>
+
+      <div
+        v-if="!overview.students.length"
+        class="py-10 text-center"
+      >
+        <UIcon
+          name="i-lucide-user-search"
+          class="size-10 text-muted mx-auto mb-3"
+        />
+        <p class="font-medium text-highlighted">
+          {{ overview.denominator.students_count > 0
+            ? 'Под фильтр не попал ни один ученик'
+            : 'В выбранном срезе нет учеников' }}
+        </p>
+        <p class="mt-1 text-sm text-muted">
+          Измените область, статус, период или правило попыток.
+        </p>
+      </div>
+
+      <div
+        v-else
+        class="overflow-x-auto"
+      >
+        <table class="w-full text-sm">
+          <thead>
+            <tr class="text-muted">
+              <th class="px-3 py-2 text-left font-medium whitespace-nowrap">
+                Ученик
+              </th>
+              <th class="px-3 py-2 text-right font-medium whitespace-nowrap">
+                Результат
+              </th>
+              <th class="px-3 py-2 text-right font-medium whitespace-nowrap">
+                Сырой %
+              </th>
+              <th class="px-3 py-2 text-right font-medium whitespace-nowrap">
+                Тест
+              </th>
+              <th
+                class="px-3 py-2 text-right font-medium whitespace-nowrap"
+                title="Длительность = finished_at − started_at; только для завершённых попыток"
+              >
+                Длительность
+              </th>
+              <th class="px-3 py-2 text-right font-medium whitespace-nowrap">
+                Попыток
+              </th>
+              <th class="px-3 py-2 text-left font-medium whitespace-nowrap">
+                Статус
+              </th>
+              <th class="px-3 py-2" />
+            </tr>
+          </thead>
+          <tbody>
+            <tr
+              v-for="row in overview.students"
+              :key="row.row_key"
+              :data-row-key="row.row_key"
+              class="border-t border-default"
+            >
+              <td class="px-3 py-2 whitespace-nowrap">
+                <p class="font-medium text-highlighted">
+                  {{ row.username }}
+                </p>
+                <p
+                  class="text-xs text-muted"
+                  :title="rowGroupTitle(row)"
+                >
+                  {{ rowGroupLabel(row) }}{{ overview.best_by_task ? ' · сводный максимум' : '' }}
+                </p>
+              </td>
+              <td
+                class="px-3 py-2 text-right font-mono whitespace-nowrap"
+                :title="rowResultTitle(row)"
+              >
+                {{ row.score != null ? `${formatScore(row.score)}/${formatScore(rowMaxScore(row))}` : '—' }}
+              </td>
+              <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+                {{ formatPercent(row.raw_score_percent) }}
+              </td>
+              <td class="px-3 py-2 text-right font-mono whitespace-nowrap">
+                {{ row.test_score ?? '—' }}
+              </td>
+              <td
+                class="px-3 py-2 text-right text-muted whitespace-nowrap"
+                :title="row.status === 'not_started'
+                  ? 'Попытка не начата'
+                  : (row.execution_time_minutes == null ? 'Длительность есть только у завершённой попытки' : 'finished_at − started_at')"
+              >
+                {{ formatMinutes(row.execution_time_minutes) }}
+              </td>
+              <td
+                class="px-3 py-2 text-right font-mono"
+                :title="rowAttemptsTitle(row)"
+              >
+                {{ row.attempts_count }}
+              </td>
+              <td class="px-3 py-2 whitespace-nowrap">
+                <UBadge
+                  :label="rowStatusLabel(row.status)"
+                  :color="rowStatusColor(row.status)"
+                  variant="subtle"
+                />
+                <span
+                  v-if="row.result_status && row.result_status !== row.status"
+                  class="mt-0.5 block text-[10px] text-muted"
+                >
+                  Результат: {{ rowStatusLabel(row.result_status) }}
+                </span>
+                <span
+                  v-if="row.pending_count && row.pending_count > 0"
+                  class="mt-0.5 block text-[10px] text-muted"
+                >
+                  На проверке: {{ row.pending_count }}
+                </span>
+              </td>
+              <td class="px-3 py-2 text-right">
+                <div class="flex flex-wrap items-center justify-end gap-1">
+                  <UButton
+                    v-if="showCriteriaAction"
+                    label="Критерии"
+                    icon="i-lucide-list-checks"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    @click="openCriteria(row)"
+                  />
+                  <UButton
+                    icon="i-lucide-chart-line"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    aria-label="Успеваемость ученика"
+                    title="Успеваемость ученика"
+                    @click="openStudent(row)"
+                  />
+                  <UButton
+                    v-if="isRealAttemptId(row.attempt_id)"
+                    label="Разбор"
+                    icon="i-lucide-search"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    @click="openAttempt(row)"
+                  />
+                  <UButton
+                    v-else
+                    label="Разбор"
+                    icon="i-lucide-search"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    disabled
+                    title="Нет отдельной попытки для перехода"
+                  />
+                  <UButton
+                    v-if="canOpenReviewRow(row)"
+                    label="Проверить"
+                    icon="i-lucide-clipboard-check"
+                    color="primary"
+                    variant="ghost"
+                    size="xs"
+                    :to="reviewLink(row)"
+                    :title="overview.best_by_task ? 'Очередь проверки по ученику' : undefined"
+                  />
+                  <UButton
+                    v-else
+                    label="Проверить"
+                    icon="i-lucide-clipboard-check"
+                    color="primary"
+                    variant="ghost"
+                    size="xs"
+                    disabled
+                    title="Нет работ на проверке"
+                  />
+                </div>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-default pt-3 text-xs text-muted">
+        <span>
+          Строк: {{ overview.pagination.total_rows }} ·
+          Страница {{ overview.pagination.page }} из {{ totalPages }} ·
+          На странице: {{ overview.pagination.page_size }}
+        </span>
+        <div class="flex flex-wrap items-center gap-2">
+          <UButton
+            label="Назад"
+            icon="i-lucide-chevron-left"
+            color="neutral"
+            variant="outline"
+            size="xs"
+            :disabled="overview.pagination.page <= 1"
+            @click="emitPage(overview.pagination.page - 1)"
+          />
+          <UButton
+            label="Вперёд"
+            icon="i-lucide-chevron-right"
+            trailing
+            color="neutral"
+            variant="outline"
+            size="xs"
+            :disabled="overview.pagination.page >= totalPages"
+            @click="emitPage(overview.pagination.page + 1)"
+          />
+        </div>
+      </div>
+    </UCard>
+  </div>
+</template>

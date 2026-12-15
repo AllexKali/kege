@@ -1146,14 +1146,22 @@ export interface AnalyticsTaskMeta {
 }
 
 export interface AnalyticsSubmission {
+  row_key?: string
+  key?: string
+  id?: string
   attempt_id: string | null
+  /** Последняя попытка ученика (для live-статуса); может отличаться от attempt_id. */
+  live_attempt_id?: string | null
   assignment_id: number
+  assignment_group_id?: number | null
   group_id: number | null
   group_name: string | null
   student_id: string
   username: string
-  mode: AssignmentMode
+  mode: AssignmentMode | null
   score: number | null
+  /** Максимум только оценённых заданий (pending и no_answer исключены). */
+  graded_max_score?: number | null
   /** Тестовый балл по шкале перевода (ТЗ, раздел 12); null — шкалы нет. */
   test_score: number | null
   started_at: string | null
@@ -1161,12 +1169,19 @@ export interface AnalyticsSubmission {
   is_finished: boolean
   has_attempt: boolean
   attempts_count: number
+  all_time_attempts_count?: number
   execution_time_minutes: number | null
   statuses: Record<string, AnswerStatus>
   /** Баллы по позициям варианта: заказ (order) → балл; null — нет оценки. */
   points: Record<string, number | null>
   /** Последний сохранённый ответ по позиции варианта (для незавершённых попыток). */
   answers: Record<string, string>
+  status?: AnalyticsRowStatus
+  result_status?: AnalyticsRowStatus
+  live_status?: AnalyticsRowStatus
+  pending_count?: number
+  raw_score_percent?: number | null
+  cells?: Record<string, VariantOverviewCell>
 }
 
 export interface AssignmentAnalytics {
@@ -1195,6 +1210,221 @@ export interface VariantAnalytics {
   max_score: number
   subject: string
   tasks: AnalyticsTaskMeta[]
+  assigned_count: number
+  submissions_count: number
+  submissions: AnalyticsSubmission[]
+}
+
+/** Правило выбора попытки в разборе варианта (ТЗ №3, этап 1). */
+export type AttemptRule = 'last_finished' | 'best_finished' | 'first_finished' | 'all'
+
+/** Фильтр live-статуса строки в разборе варианта. */
+export type AnalyticsStatusFilter = 'all' | 'not_started' | 'in_progress' | 'finished' | 'pending_review'
+
+/** Фильтр режима назначений: control = exam + simulation, trainer отдельно. */
+export type AnalyticsModeFilter = 'control' | 'exam' | 'simulation' | 'trainer' | 'all'
+
+/** Статус ячейки матрицы «ученики × задания». */
+export type AnalyticsCellStatus = AnswerStatus | 'no_answer'
+
+/** Live-статус строки/ученика в срезе. */
+export type AnalyticsRowStatus = 'not_started' | 'in_progress' | 'finished' | 'pending_review'
+
+/** Область фильтра варианта: все назначения / назначение / группа / без группы / ученики. */
+export type AnalyticsOverviewScope = 'all' | 'assignment' | 'group' | 'without_group' | 'students'
+
+export interface VariantOverviewParams {
+  assignmentId?: number
+  groupId?: number
+  withoutGroup?: boolean
+  studentIds?: string[]
+  attemptRule?: AttemptRule
+  bestByTask?: boolean
+  status?: AnalyticsStatusFilter
+  mode?: AnalyticsModeFilter
+  dateFrom?: string
+  dateTo?: string
+  page?: number
+  pageSize?: number
+}
+
+export interface VariantOverviewContext {
+  test_template_id: number
+  variant_title: string | null
+  subject: string
+  assignment_id: number | null
+  group_id: number | null
+  without_group: boolean
+  student_ids: string[]
+  status: AnalyticsStatusFilter
+  mode: AnalyticsModeFilter
+  date_from: string | null
+  date_to: string | null
+}
+
+export interface VariantOverviewDenominator {
+  assignments_count: number
+  students_count: number
+  /** Legacy-сумма: все попытки периода для last/best/first, число строк для all. */
+  attempts_count: number
+  /** Все попытки учеников по назначениям в выбранном периоде. */
+  period_attempts_count: number
+  /** Сколько попыток реально выбрано в расчёт строк после status-фильтра. */
+  selected_attempts_count: number
+  /** Все попытки среза за всё время (не только выбранные правилом/периодом). */
+  attempts_all_time_count?: number
+  rows_count: number
+  /** Строки, попавшие в расчёт tasks/mastery/distribution после status-фильтра. */
+  metrics_rows_count?: number
+}
+
+export interface VariantOverviewFunnelStep {
+  count: number
+  total: number
+}
+
+export interface VariantOverviewFunnel {
+  assigned: VariantOverviewFunnelStep
+  started: VariantOverviewFunnelStep
+  /** Live-статус: последняя попытка ученика ещё не завершена. */
+  in_progress: VariantOverviewFunnelStep
+  finished: VariantOverviewFunnelStep
+  pending_review: VariantOverviewFunnelStep
+  reviewed: VariantOverviewFunnelStep
+}
+
+export interface VariantOverviewTask {
+  order: number
+  number: number
+  max_points: number
+  correct_answer: string | null
+  earned_points: number
+  max_points_total: number
+  raw_score_percent: number | null
+  correct_count: number
+  partial_count: number
+  incorrect_count: number
+  no_answer_count: number
+  pending_count: number
+  /** Оценка владения (mastery) — отдельно от raw_score_percent. */
+  mastery_percent: number | null
+}
+
+export interface VariantOverviewCell {
+  status: AnalyticsCellStatus
+  points: number | null
+  max_points: number
+  /** Для best_by_task всегда null: агрегат не является реальной попыткой. */
+  attempt_id: string | null
+  answered_at: string | null
+  answer: string | null
+}
+
+export interface VariantOverviewMatrixStudent {
+  row_key: string
+  student_id: string
+  username: string
+  group_id: number | null
+  group_name: string | null
+  /** Исходная группа назначения (в срезе «без группы» group_id/group_name = null). */
+  assignment_group_id?: number | null
+  assignment_id: number
+  attempt_id: string | null
+  /** Live-статус последней попытки (совпадает с `status`). */
+  status: AnalyticsRowStatus
+  /** Статус выбранной для оценки попытки. */
+  result_status?: AnalyticsRowStatus
+  live_status?: AnalyticsRowStatus
+  attempts_count?: number
+  period_attempts_count?: number
+  selected_attempts_count?: number
+}
+
+export interface VariantOverviewMatrixTask {
+  order: number
+  number: number
+  max_points: number
+}
+
+export interface VariantOverviewMatrix {
+  students: VariantOverviewMatrixStudent[]
+  tasks: VariantOverviewMatrixTask[]
+  cells: Record<string, Record<string, VariantOverviewCell>>
+}
+
+export interface VariantOverviewDistributionBucket {
+  bucket: string
+  count: number
+  total: number
+}
+
+export interface VariantOverviewDistribution {
+  primary: VariantOverviewDistributionBucket[]
+  test: VariantOverviewDistributionBucket[]
+  total_finished: number
+}
+
+export interface VariantOverviewStudent {
+  row_key: string
+  student_id: string
+  username: string
+  group_id: number | null
+  group_name: string | null
+  assignment_id: number
+  /** Исходная группа назначения (в срезе «без группы» group_id/group_name = null). */
+  assignment_group_id?: number | null
+  attempt_id: string | null
+  /** Последняя попытка ученика; может отличаться от выбранной attempt_id. */
+  live_attempt_id?: string | null
+  attempts_count: number
+  /** Все попытки ученика по назначению в выбранном периоде (включая незавершённые). */
+  period_attempts_count: number
+  /** Сколько попыток реально взято в расчёт строки. */
+  selected_attempts_count: number
+  all_time_attempts_count?: number
+  score: number | null
+  max_score: number
+  /** Максимум оценённых заданий для raw-процента (pending исключён). */
+  graded_max_score?: number | null
+  raw_score_percent: number | null
+  test_score: number | null
+  execution_time_minutes: number | null
+  /** Live-статус последней попытки (совпадает с `status`). */
+  status: AnalyticsRowStatus
+  /** Статус выбранной для оценки попытки (может отличаться от live при новой in_progress). */
+  result_status?: AnalyticsRowStatus
+  live_status?: AnalyticsRowStatus
+  /** Число ячеек/ответов строки на ручной проверке. */
+  pending_count?: number
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface VariantOverviewPagination {
+  page: number
+  page_size: number
+  total_rows: number
+  total_pages: number
+}
+
+/** Основной контракт разбора варианта: GET /api/v1/analytics/variants/{id}/overview. */
+export interface VariantOverviewResponse {
+  context: VariantOverviewContext
+  attempt_rule: AttemptRule
+  best_by_task: boolean
+  denominator: VariantOverviewDenominator
+  funnel: VariantOverviewFunnel
+  tasks: VariantOverviewTask[]
+  matrix: VariantOverviewMatrix
+  distribution: VariantOverviewDistribution
+  students: VariantOverviewStudent[]
+  pagination: VariantOverviewPagination
+  test_template_id: number
+  variant_title: string | null
+  subject: string
+  group_id: number | null
+  mode: AssignmentMode | null
+  max_score: number
   assigned_count: number
   submissions_count: number
   submissions: AnalyticsSubmission[]
@@ -1636,6 +1866,7 @@ export interface TaskMasteryResponse {
     date_to: string | null
     modes: string[]
     include_drafts: boolean
+    attempt_rule?: 'all' | AttemptRule
     prior_strength: number
     half_life_days: number
   }
@@ -1657,4 +1888,5 @@ export interface TaskMasteryParams {
   dateTo?: string
   modes?: string[]
   includeDrafts?: boolean
+  attemptRule?: 'all' | AttemptRule
 }

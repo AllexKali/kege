@@ -21,7 +21,7 @@
 
 ## Что считается решением
 
-Одно наблюдение — одна строка `StudentAnswer` с непустым ответом или структурированным `payload`. Учитываются:
+Одно наблюдение — одна строка `StudentAnswer` с фактическим содержимым: непустые `user_answer`, `code`, `comment`, структурированный `payload`, вложение, а также выставленные баллы/вердикт оценки (`correct`/`partial`). Пустые черновики исключаются общим `answer_has_content`. Учитываются:
 
 - сохранённые черновики (`PUT /answers`) — они оцениваются сразу после сохранения;
 - проверки тренажёра (`POST /check`) — одна строка на пару `(attempt, task)`, повторные проверки не увеличивают количество наблюдений;
@@ -96,5 +96,22 @@ GET /api/v1/analytics/task-mastery
 - `Task.key` и `Task.max_score` могут измениться при повторном импорте КИМ, поэтому исторический ответ не является снимком конфигурации задания.
 - Статус `на_проверке` меняется после завершения проверки; отчёт считается на каждый запрос, без долгосрочного кэша.
 - При срезе «весь предмет» базовый уровень вычисляется по тем же данным, поэтому `delta` около нуля: для этого режима полезнее смотреть распределение и список отстающих.
+
+## Общие правила метрик аналитики варианта (ТЗ №3)
+
+Эти же формулы используются в `GET /api/v1/analytics/variants/{id}/overview` и legacy `tasks-stats`:
+
+- `raw_score_percent` = `sum(earned_points) / sum(max_points) * 100` по graded-наблюдениям; `на_проверке` исключается из числителя и знаменателя и считается отдельно (`pending_count`).
+- `mastery_percent` считается отдельно по формуле выше и не смешивается с `raw_score_percent`. Базовый уровень `B(n)` — единый источник для `/task-mastery` и `tasks[]` `/overview`: все доступные наблюдения предмета по ученикам учителя/админа с одинаковыми фильтрами режима, периода и `attempt_rule`, а не только текущий срез.
+- `attempt_rule` (`last_finished`/`best_finished`/`first_finished`) выбирает `TestAttempt` в SQL до join ответов, поэтому завершённая попытка без ответов/с пустыми ответами тоже участвует в выборе и не подменяется предыдущей. Период `date_from`/`date_to` — даты (день включительно, naive UTC) — применяется к `TestAttempt` до выбора попытки (`started_at >= start`, `coalesce(finished_at, started_at) < end_exclusive`) одинаково в overview, task-mastery, tasks-stats и baseline; mastery считается от сырого `base_agg.mean()` с единым fallback `0.0` при отсутствии baseline.
+- Ответ считается содержательным по единой семантике `answer_content_sql_condition`/`answer_has_content`: payload проверяется рекурсивно по непустым JSONB-листьям (пустые `[]`/`{}`/пробельные строки не считаются), пустой `на_проверке` не попадает в pending/graded ни в одном endpoint.
+- `best_by_task` — вычисляемый агрегат максимума по паре ученик+задание среди завершённых попыток; не создаёт `TestAttempt` и не подменяет `attempt_id` (`null`). Raw и распределение считаются по graded-ячейкам, pending-ячейки не делятся на полный максимум.
+- Обычная строка попытки считает `score`/`graded_max_score` по graded-ячейкам (без `no_answer` и pending); `raw_score_percent = score / graded_max_score * 100`, `max_score` — полный максимум варианта. Pending остаётся в `pending_count` и не попадает в распределение.
+- Ответ с непустыми `code`/`comment`/`payload` или вложениями, а также с выставленными баллами не считается `no_answer`; `/task-mastery` использует тот же общий `answer_has_content`.
+- `status`/`live_status` — последняя попытка (при старой завершённой + новой `in_progress` — `in_progress`), `result_status` — выбранная для оценки попытка; результат/баллы/`attempt_id`/ячейки берутся по выбранной завершённой, `live_attempt_id` — по последней. `funnel.in_progress` считает live-in_progress; `pending_review`/`reviewed` считаются по фактическим выбранным завершённым строкам/попыткам (`total` — их число; для `all` — каждая попытка, для `best_by_task` — агрегированная строка), pending не входит в reviewed. Воронка — по полному срезу до `status`-фильтра; `tasks`/`mastery`/`distribution` — по строкам после фильтра.
+- Срез «без группы» не показывает ученика участником группы: `group_id`/`group_name` = `null`, группа назначения — в `assignment_group_id` (в `students[]`, `submissions[]`, `matrix.students[]`).
+- Счётчики попыток: `period_attempts_count` — все попытки ученика по назначению в выбранном периоде (включая незавершённые); `selected_attempts_count` — попытки, взятые в расчёт строки (`1` для last/best/first при выбранной завершённой, `1` на строку для `all`, число завершённых для `best_by_task`); `all_time_attempts_count` — за всё время; legacy `attempts_count` = `period_attempts_count` для last/best/first и `1` на строку для `all`; в `denominator` счётчики считаются по уникальным `(assignment_id, student_id)` из `filtered_rows` (без дублей в `all`) — `period_attempts_count`, `selected_attempts_count`, `attempts_all_time_count` и legacy `attempts_count`; `has_attempt` и `submissions_count` следуют периоду.
+- Лимиты выборок (попытки, ответы, группы ответов, строки без группы, ячейки фактической страницы матрицы) при превышении возвращают 422 вместо тихого усечения.
+- Legacy `GET /analytics/variants/{id}` по умолчанию `mode=all`, основной `/overview` — `mode=control`.
 
 См. также: `app/core/mastery.py` (чистая математика), `app/api/analytics_mastery.py` (сбор данных), `tests/test_mastery.py`, `tests/test_analytics_mastery.py`.

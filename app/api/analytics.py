@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import date
 from typing import Dict, List, Optional
 import uuid
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -10,6 +10,7 @@ from sqlalchemy.orm import selectinload
 from app.core.database import get_db
 from app.api.access import (
     can_access_student,
+    can_access_variant,
     has_subject,
     is_admin,
     teacher_subject_codes,
@@ -18,6 +19,16 @@ from app.api.deps import get_current_user, require_role
 from app.api.score_scales import convert_primary_score
 from app.core.grading import task_max_points_for
 from app.services.attempt_finalizer import finalize_expired_attempts
+from app.services.analytics import (
+    MAX_AGG_ROWS,
+    MAX_ATTEMPT_ROWS,
+    _dt_end_exclusive,
+    _dt_start,
+    allowed_attempt_ids_by_rule,
+    answer_content_sql_condition,
+    build_variant_overview,
+    validate_date_range,
+)
 from app.models.models import (
     Assignment,
     Group,
@@ -1021,123 +1032,98 @@ async def get_assignment_analytics(
 @router.get("/variants/{test_template_id}")
 async def get_variant_analytics(
     test_template_id: int,
-    group_id: Optional[int] = Query(None, description="Показать только выбранную группу"),
+    assignment_id: Optional[int] = Query(None),
+    group_id: Optional[int] = Query(None, description="Показывать только выбранную группу"),
+    without_group: bool = Query(False),
+    student_ids: Optional[str] = Query(None, description="CSV UUID учеников"),
+    attempt_rule: str = Query("last_finished"),
+    best_by_task: bool = Query(False),
+    status: str = Query("all"),
+    mode: str = Query("all", description="legacy default: все режимы; exam/simulation/trainer/control — явно"),
+    date_from: Optional[date] = Query(
+        None,
+        description="Начало периода (включительно, naive UTC) по TestAttempt.started_at",
+    ),
+    date_to: Optional[date] = Query(
+        None,
+        description="Конец периода (день включительно, naive UTC) по дате попытки",
+    ),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
     session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher"))
+    current_user: User = Depends(require_role("teacher")),
 ):
-    """
-    Аналитика по варианту: все ученики, которым назначен этот вариант
-    (во всех группах учителя), и их ПОСЛЕДНЯЯ попытка по каждому назначению.
-
-    Можно отфильтровать по конкретной группе (`?group_id=`). Строки отсортированы
-    по группе, затем по ученику — так удобно смотреть срез «по группам».
-    """
+    """Аналитика по варианту (legacy-контракт, по умолчанию все режимы)."""
     template = (
         await session.execute(select(TestTemplate).where(TestTemplate.id == test_template_id))
     ).scalar_one_or_none()
     if template is None:
         raise HTTPException(status_code=404, detail="Вариант не найден")
+    if not await has_subject(session, current_user, template.subject):
+        raise HTTPException(status_code=403, detail="Предмет не назначен пользователю")
+    if not await can_access_variant(session, current_user, template):
+        raise HTTPException(status_code=403, detail="Нет доступа к варианту")
 
-    user_is_admin = "admin" in [role.name for role in current_user.roles]
-
-    stmt = select(Assignment).where(Assignment.test_template_id == test_template_id)
-    if group_id is not None:
-        stmt = stmt.where(Assignment.group_id == group_id)
-    assignments = list((await session.execute(stmt)).scalars().all())
-
-    # Доступ: админ — всё; учитель — свои назначения и назначения на свои группы.
-    group_ids = {item.group_id for item in assignments if item.group_id is not None}
-    groups_by_id: Dict[int, Group] = {}
-    if group_ids:
-        group_rows = (
-            await session.execute(select(Group).where(Group.id.in_(group_ids)))
-        ).scalars().all()
-        groups_by_id = {group.id: group for group in group_rows}
-
-    if not user_is_admin:
-        assignments = [
-            item for item in assignments
-            if item.assigned_by == current_user.id
-            or (
-                item.group_id is not None
-                and groups_by_id.get(item.group_id) is not None
-                and groups_by_id[item.group_id].teacher_id == current_user.id
-            )
-        ]
-
-    assignment_ids = [item.id for item in assignments]
-    group_ids = {item.group_id for item in assignments if item.group_id is not None}
-
-    await finalize_expired_attempts(session, assignment_ids=assignment_ids)
-
-    tasks_meta, orders_by_task, max_score = await _load_tasks_meta(session, test_template_id)
-    members_by_group = await _collect_group_members(session, list(group_ids))
-
-    student_ids: set[uuid.UUID] = set()
-    for item in assignments:
-        if item.group_id is not None:
-            student_ids.update(members_by_group.get(item.group_id, []))
-        elif item.student_id is not None:
-            student_ids.add(item.student_id)
-
-    usernames = await _usernames_for(session, student_ids)
-    last, counts = await _last_attempts(session, assignment_ids)
-    answers_by_attempt = await _answers_by_attempt(
-        session, [attempt.id for attempt in last.values()]
+    validate_date_range(date_from, date_to)
+    return await build_variant_overview(
+        session, current_user, template,
+        assignment_id=assignment_id,
+        group_id=group_id,
+        without_group=without_group,
+        student_ids_raw=student_ids,
+        attempt_rule=attempt_rule,
+        best_by_task=best_by_task,
+        status_filter=status,
+        mode=mode,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
     )
 
-    results = []
-    test_cache: Dict[tuple, Optional[int]] = {}
-    for item in assignments:
-        if item.group_id is not None:
-            group = groups_by_id.get(item.group_id)
-            group_name = group.name if group is not None else None
-            members = members_by_group.get(item.group_id, [])
-        else:
-            group_name = None
-            members = [item.student_id] if item.student_id is not None else []
 
-        for student_id in members:
-            attempt = last.get((item.id, student_id))
-            test_score = None
-            if attempt is not None:
-                test_score = await _test_score_cached(
-                    session, test_cache, template.subject, template.year, attempt.score
-                )
-            results.append(
-                _submission(
-                    attempt,
-                    assignment_id=item.id,
-                    group_id=item.group_id,
-                    group_name=group_name,
-                    student_id=student_id,
-                    username=usernames.get(student_id, "—"),
-                    mode=item.mode,
-                    attempts_count=counts.get((item.id, student_id), 0),
-                    answer_map=answers_by_attempt.get(attempt.id, {}) if attempt else {},
-                    orders_by_task=orders_by_task,
-                    test_score=test_score,
-                )
-            )
-
-    # Сортировка «по группам»: сначала группа, затем ученик.
-    results.sort(
-        key=lambda item: ((item["group_name"] or "").lower(), item["username"].lower())
+@router.get("/variants/{test_template_id}/overview")
+async def get_variant_analytics_overview(
+    test_template_id: int,
+    assignment_id: Optional[int] = Query(None),
+    group_id: Optional[int] = Query(None),
+    without_group: bool = Query(False),
+    student_ids: Optional[str] = Query(None),
+    attempt_rule: str = Query("last_finished"),
+    best_by_task: bool = Query(False),
+    status: str = Query("all"),
+    mode: str = Query("control", description="По умолчанию exam/simulation; trainer и all — явно"),
+    date_from: Optional[date] = Query(
+        None,
+        description="Начало периода (включительно, naive UTC) по TestAttempt.started_at",
+    ),
+    date_to: Optional[date] = Query(
+        None,
+        description="Конец периода (день включительно, naive UTC) по дате попытки",
+    ),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    """Основной контракт аналитики варианта (ТЗ №3, этап 1)."""
+    return await get_variant_analytics(
+        test_template_id=test_template_id,
+        assignment_id=assignment_id,
+        group_id=group_id,
+        without_group=without_group,
+        student_ids=student_ids,
+        attempt_rule=attempt_rule,
+        best_by_task=best_by_task,
+        status=status,
+        mode=mode,
+        date_from=date_from,
+        date_to=date_to,
+        page=page,
+        page_size=page_size,
+        session=session,
+        current_user=current_user,
     )
-
-    modes = {item["mode"] for item in results}
-    return {
-        "test_template_id": test_template_id,
-        "variant_title": template.title,
-        "subject": template.subject,
-        "group_id": group_id,
-        "mode": modes.pop() if len(modes) == 1 else None,
-        "max_score": max_score,
-        "tasks": tasks_meta,
-        "assigned_count": len(results),
-        "submissions_count": sum(1 for item in results if item["has_attempt"]),
-        "submissions": results,
-    }
 
 
 @router.get("/students/{student_id}")
@@ -1246,56 +1232,183 @@ async def get_student_analytics(
 @router.get("/groups/{group_id}/tasks-stats")
 async def get_group_tasks_statistics(
     group_id: int,
-    subject: Optional[str] = Query(None, description="Ограничить предметом (ТЗ, раздел 4.2.5)"),
+    subject: Optional[str] = Query(None, description="Фильтровать по предмету"),
+    attempt_rule: Optional[str] = Query(None, description="Опционально: last_finished|best_finished|first_finished|all"),
+    date_from: Optional[date] = Query(
+        None,
+        description="Начало периода (включительно, naive UTC) по TestAttempt.started_at",
+    ),
+    date_to: Optional[date] = Query(
+        None,
+        description="Конец периода (день включительно, naive UTC) по дате попытки",
+    ),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher"))
 ):
     """
-    Срез по номерам заданий ЕГЭ (1-27) для группы:
-    какие задачи вызывают наибольшие трудности (процент правильных решений по номерам).
+    Сводка по номерам заданий ЕГЭ (1-27) для группы.
+    Legacy-совместимый контракт; опционально поддерживает attempt_rule/date_from/date_to.
     """
-    # 1. Проверяем группу
     group_stmt = select(Group).where(Group.id == group_id)
     group_res = await session.execute(group_stmt)
     group = group_res.scalar_one_or_none()
     if not group or (group.teacher_id != current_user.id and not is_admin(current_user)):
         raise HTTPException(status_code=403, detail="Группа не найдена или нет доступа")
 
-    # 2. Собираем ответы студентов группы. Срез — по паре (предмет, номер
-    # задания): номера разных предметов не объединяются (ТЗ, разделы 4.2.5, 12).
+    validate_date_range(date_from, date_to)
+    if attempt_rule is not None and attempt_rule not in {
+        "last_finished", "best_finished", "first_finished", "all",
+    }:
+        raise HTTPException(status_code=422, detail="Некорректный attempt_rule")
+
+    group_assignment_ids = list(
+        (
+            await session.execute(
+                select(Assignment.id).where(Assignment.group_id == group_id)
+            )
+        ).scalars().all()
+    )
+    await finalize_expired_attempts(session, assignment_ids=group_assignment_ids)
+
+    start = _dt_start(date_from)
+    end = _dt_end_exclusive(date_to)
+
+    allowed_attempt_ids = None
+    if attempt_rule:
+        attempts_stmt = (
+            select(TestAttempt)
+            .join(group_students, group_students.c.student_id == TestAttempt.student_id)
+            .where(group_students.c.group_id == group_id)
+        )
+        if subject is not None:
+            attempts_stmt = attempts_stmt.join(
+                TestTemplate, TestTemplate.id == TestAttempt.test_template_id
+            ).where(TestTemplate.subject == subject)
+        if start is not None:
+            attempts_stmt = attempts_stmt.where(TestAttempt.started_at >= start)
+        if end is not None:
+            attempts_stmt = attempts_stmt.where(
+                func.coalesce(TestAttempt.finished_at, TestAttempt.started_at) < end
+            )
+        attempts_stmt = attempts_stmt.order_by(
+            TestAttempt.started_at.asc(), TestAttempt.id.asc()
+        ).limit(MAX_ATTEMPT_ROWS + 1)
+        group_attempts = list((await session.execute(attempts_stmt)).scalars().all())
+        if len(group_attempts) > MAX_ATTEMPT_ROWS:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Слишком много попыток группы: максимум {MAX_ATTEMPT_ROWS}. "
+                    "Уточните период"
+                ),
+            )
+        if attempt_rule == "all":
+            # «Все попытки» в legacy-сводке — только завершённые: черновики
+            # не должны попадать в статистику номеров.
+            allowed_attempt_ids = {
+                attempt.id
+                for attempt in group_attempts
+                if attempt.finished_at is not None
+            }
+        else:
+            # Группировка включает test_template_id: при assignment_id=NULL
+            # попытки разных вариантов не должны схлопываться в одну группу.
+            allowed_attempt_ids = allowed_attempt_ids_by_rule(
+                group_attempts, attempt_rule
+            )
+
     stmt = (
-        select(StudentAnswer, Task.number, Task.subject, Task.max_score)
+        select(
+            Task.subject,
+            Task.number,
+            Task.key,
+            Task.max_score,
+            Task.id,
+            StudentAnswer.status,
+            StudentAnswer.is_correct,
+            func.count(StudentAnswer.id),
+            func.coalesce(func.sum(StudentAnswer.points), 0.0),
+        )
         .join(TestAttempt, TestAttempt.id == StudentAnswer.attempt_id)
         .join(Task, Task.id == StudentAnswer.task_id)
         .join(group_students, group_students.c.student_id == TestAttempt.student_id)
-        .where(group_students.c.group_id == group_id)
+        .where(
+            group_students.c.group_id == group_id,
+            answer_content_sql_condition(),
+        )
     )
     if subject is not None:
         stmt = stmt.where(Task.subject == subject)
-    rows = (await session.execute(stmt)).all()
+    if start is not None:
+        stmt = stmt.where(TestAttempt.started_at >= start)
+    if end is not None:
+        stmt = stmt.where(func.coalesce(TestAttempt.finished_at, TestAttempt.started_at) < end)
+    if allowed_attempt_ids is not None:
+        stmt = stmt.where(StudentAnswer.attempt_id.in_(allowed_attempt_ids))
+    stmt = (
+        stmt.group_by(
+            Task.subject,
+            Task.number,
+            Task.key,
+            Task.max_score,
+            Task.id,
+            StudentAnswer.status,
+            StudentAnswer.is_correct,
+        )
+        .limit(MAX_AGG_ROWS + 1)
+    )
+    grouped_rows = list((await session.execute(stmt)).all())
+    if len(grouped_rows) > MAX_AGG_ROWS:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                f"Слишком много групп ответов в срезе: максимум {MAX_AGG_ROWS}. "
+                "Уточните период или предмет"
+            ),
+        )
 
-    # Агрегируем по (предмет, номер): успех, набранные и максимальные баллы.
     stats: Dict[tuple, dict] = {}
-    for answer, task_number, task_subject, task_max_score in rows:
+    pending_counts: Dict[tuple, int] = {}
+    for (
+        task_subject,
+        task_number,
+        task_key,
+        task_max_score,
+        _task_id,
+        answer_status,
+        is_correct,
+        count,
+        points_sum,
+    ) in grouped_rows:
+        answer_key = (task_subject, task_number)
+        count = int(count or 0)
+        # Unified rule: pending не попадает в graded-строки и знаменатель.
+        if answer_status == "на_проверке":
+            pending_counts[answer_key] = pending_counts.get(answer_key, 0) + count
+            continue
         entry = stats.setdefault(
-            (task_subject, task_number),
+            answer_key,
             {"total": 0, "correct": 0, "points_earned": 0.0, "points_max": 0.0},
         )
-        entry["total"] += 1
-        entry["correct"] += 1 if answer.is_correct else 0
-        entry["points_earned"] += float(answer.points or 0)
-        entry["points_max"] += float(task_max_score or 1)
+        max_points = float(task_max_points_for(task_number, task_key, task_max_score) or 1)
+        entry["total"] += count
+        entry["correct"] += count if is_correct else 0
+        entry["points_earned"] += float(points_sum or 0)
+        entry["points_max"] += max_points * count
 
-    # Доля верных ответов и доля набранного балла от максимума (ТЗ, раздел 12).
     formatted_stats = []
-    for (task_subject, task_num) in sorted(stats.keys(), key=lambda item: (item[0], item[1])):
-        entry = stats[(task_subject, task_num)]
+    all_keys = sorted(set(stats.keys()) | set(pending_counts.keys()), key=lambda item: (item[0], item[1]))
+    for (task_subject, task_num) in all_keys:
+        entry = stats.get((task_subject, task_num), {
+            "total": 0, "correct": 0, "points_earned": 0.0, "points_max": 0.0,
+        })
         total = entry["total"]
         correct = entry["correct"]
         earned = entry["points_earned"]
         max_points_total = entry["points_max"]
-        success_rate = round((correct / total) * 100, 1) if total > 0 else 0.0
-        score_ratio = round((earned / max_points_total) * 100, 1) if max_points_total > 0 else 0.0
+        pending_count = pending_counts.get((task_subject, task_num), 0)
+        success_rate = round((correct / total) * 100, 1) if total > 0 else None
+        score_ratio = round((earned / max_points_total) * 100, 1) if max_points_total > 0 else None
         formatted_stats.append({
             "subject": task_subject,
             "task_number": task_num,
@@ -1304,15 +1417,19 @@ async def get_group_tasks_statistics(
             "success_rate_percent": success_rate,
             "points_earned": round(earned, 2),
             "points_max": round(max_points_total, 2),
-            "score_ratio_percent": score_ratio
+            "score_ratio_percent": score_ratio,
+            "pending_count": pending_count,
         })
 
-    return {
+    response = {
         "group_id": group_id,
         "group_name": group.name,
         "subject": subject,
         "tasks_statistics": formatted_stats
     }
+    if attempt_rule is not None:
+        response["attempt_rule"] = attempt_rule
+    return response
 
 
 @router.get("/attempts/{attempt_id}/details")

@@ -8,8 +8,11 @@ import type {
   StudentTasksAnalytics,
   TaskMasteryParams,
   TaskMasteryResponse,
-  VariantAnalytics
+  VariantAnalytics,
+  VariantOverviewParams,
+  VariantOverviewResponse
 } from '~/types/api'
+import { variantOverviewQuery } from '~/utils/analyticsOverview'
 
 /**
  * Сводная аналитика по назначениям (backend: /api/v1/analytics).
@@ -25,10 +28,20 @@ export function useAnalyticsApi() {
     /**
      * Аналитика по варианту: все ученики, которым он назначен (во всех группах),
      * и их последняя попытка. `groupId` опционально ограничивает одной группой.
+     * Legacy-контракт; новый экран использует `variantOverview`.
      */
     variant: (testTemplateId: number, groupId?: number) =>
       request<VariantAnalytics>(`/api/v1/analytics/variants/${testTemplateId}`, {
         query: groupId != null ? { group_id: groupId } : undefined
+      }),
+
+    /**
+     * Основной контракт разбора варианта (ТЗ №3, этап 1): фильтры области,
+     * правила попыток, матрица «ученики × задания», воронка и распределения.
+     */
+    variantOverview: (testTemplateId: number, params: VariantOverviewParams = {}) =>
+      request<VariantOverviewResponse>(`/api/v1/analytics/variants/${testTemplateId}/overview`, {
+        query: variantOverviewQuery(params)
       }),
 
     /**
@@ -110,6 +123,9 @@ function taskMasteryQuery(params: TaskMasteryParams) {
   }
   if (params.includeDrafts != null) {
     query.include_drafts = params.includeDrafts
+  }
+  if (params.attemptRule) {
+    query.attempt_rule = params.attemptRule
   }
   return query
 }

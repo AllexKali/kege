@@ -3,30 +3,39 @@ import type { ChartData } from 'chart.js'
 import type {
   AnalyticsStudentRow,
   AnalyticsStudentsResponse,
-  AnalyticsSubmission,
-  AnswerStatus,
   AssignmentResponse,
   AttemptDetail,
   CriteriaAnalytics,
   CriteriaReasons,
   GroupResponse,
   StudentCriteriaAnalytics,
-  Subject,
-  VariantAnalytics
+  Subject
 } from '~/types/api'
 import type { SubjectColorKey } from '~/utils/subjectColors'
 
+import VariantOverview from '~/components/analytics/VariantOverview.vue'
 import { SUBJECT_COLOR_KEYS, SUBJECT_COLOR_STYLES } from '~/utils/subjectColors'
 import {
   CHART_COLORS,
   barChartOptions,
-  doughnutChartOptions,
-  formatMinutes,
-  histogram,
-  lineChartOptions,
-  scatterChartOptions
+  formatMinutes
 } from '~/utils/charts'
-import { parseUtc } from '~/utils/datetime'
+import {
+  ATTEMPT_RULE_OPTIONS,
+  BEST_BY_TASK_LABEL,
+  MODE_FILTER_OPTIONS,
+  SCOPE_OPTIONS,
+  STATUS_FILTER_OPTIONS,
+  assignmentMatchesMode,
+  clampPageSizeToOptions,
+  isRealAttemptId,
+  pruneDependentVariantFilters,
+  resolveAnalyticsTab,
+  reviewQueueLink,
+  safePageSizeOptions,
+  studentActivitySummary,
+  type AnalyticsTab
+} from '~/utils/analyticsOverview'
 
 definePageMeta({ title: 'Аналитика', roles: ['teacher', 'admin'] })
 
@@ -52,24 +61,39 @@ function colorStyleOverride(key: SubjectColorKey): string {
 
 const assignments = ref<AssignmentResponse[]>([])
 const subjectCatalog = ref<Subject[]>([])
-const variantId = ref<string | undefined>(undefined)
-const groupId = ref('0')
-const analytics = ref<VariantAnalytics | null>(null)
-const loading = ref(false)
-const errorMessage = ref('')
-const search = ref('')
-// Счётчик запросов: ответы устаревших запросов игнорируются (гонка при смене фильтров).
-let analyticsRequest = 0
+const activeTab = ref<AnalyticsTab>(resolveAnalyticsTab(route.query as Record<string, unknown>))
 
-// Назначение, из которого пришли (кнопка «Аналитика» на странице назначений):
-// показываем только его учеников, а не весь вариант.
-const focusedAssignmentId = ref<number | null>(null)
-
-const focusedAssignment = computed(() =>
-  focusedAssignmentId.value != null
-    ? assignments.value.find(item => item.id === focusedAssignmentId.value) ?? null
-    : null
-)
+const {
+  variantId,
+  scopeMode,
+  selectedAssignmentId,
+  groupId,
+  selectedStudentIds,
+  attemptRule,
+  bestByTask,
+  statusFilter,
+  modeFilter,
+  dateFrom,
+  dateTo,
+  pageSize,
+  analytics,
+  loading,
+  errorMessage,
+  refreshErrorMessage,
+  loadAnalytics,
+  retry,
+  resetOverviewFilters,
+  onOverviewPageChange
+} = useVariantOverview({
+  analyticsApi,
+  activeTab,
+  pruneDependentFilters: pruneOverviewFilters
+})
+const studentCatalog = ref<Array<{ student_id: string, username: string }>>([])
+const studentCatalogLoading = ref(false)
+const studentCatalogError = ref('')
+const catalogLoading = ref(false)
+const catalogLoaded = ref(false)
 
 // Варианты, по которым есть назначения: название + предмет (для цвета),
 // отсортированы по предмету, затем по названию.
@@ -108,17 +132,42 @@ function variantSubjectLabel(item: { subject: string | null } | undefined): stri
   return item?.subject ? subjectName(item.subject, subjectCatalog.value) : ''
 }
 
-/** Цветные кружки для сгруппированного списка групп не нужны — группы однотипны. */
+const variantAssignments = computed(() => {
+  const vid = variantId.value
+  if (vid == null || vid === '') {
+    return assignments.value
+  }
+  return assignments.value.filter(assignment => String(assignment.test_template_id) === vid)
+})
+
+// Назначения выбранного варианта с учётом фильтра режима: backend применяет mode
+// вместе с assignment_id, поэтому несовместимые пары давали бы пустой срез.
+const modeAssignments = computed(() =>
+  variantAssignments.value.filter(assignment =>
+    assignmentMatchesMode(assignment.mode, modeFilter.value)
+  )
+)
+
+// Назначения выбранного варианта: конкретное назначение в фильтре области.
+const assignmentItems = computed(() =>
+  modeAssignments.value
+    .map((assignment) => {
+      const target = assignment.group_id != null
+        ? assignment.group_name ?? `Группа #${assignment.group_id}`
+        : assignment.student_username ?? assignment.student_id ?? 'Ученик'
+      const rules = ` · назначение #${assignment.id}`
+      return {
+        value: String(assignment.id),
+        label: `${target}${rules}`
+      }
+    })
+    .sort((a, b) => a.label.localeCompare(b.label))
+)
 
 // Группы, которым назначен выбранный вариант (первый пункт — «все группы»).
 const groupItems = computed(() => {
   const seen = new Map<string, string>()
-  const vid = variantId.value
-  for (const assignment of assignments.value) {
-    const at = String(assignment.test_template_id)
-    if (vid != null && vid !== '' && at !== vid) {
-      continue
-    }
+  for (const assignment of modeAssignments.value) {
     if (assignment.group_id != null) {
       const gkey = String(assignment.group_id)
       if (!seen.has(gkey)) {
@@ -129,45 +178,42 @@ const groupItems = computed(() => {
   const groups = [...seen.entries()]
     .map(([value, label]) => ({ value, label }))
     .sort((a, b) => a.label.localeCompare(b.label))
-  return [{ value: '0', label: 'Все группы' }, ...groups]
+  return [{ value: '0', label: 'Выберите группу' }, ...groups]
 })
 
-// Колонка «Группа» нужна, только когда показано несколько групп сразу.
-const showGroupColumn = computed(
-  () => focusedAssignmentId.value == null && groupId.value === '0' && groupItems.value.length > 2
+const studentItems = computed(() =>
+  studentCatalog.value.map(student => ({
+    value: student.student_id,
+    label: student.username
+  }))
 )
 
-async function loadAnalytics(silent = false) {
-  if (variantId.value == null || variantId.value === '') {
-    analytics.value = null
-    return
-  }
-  const requestId = ++analyticsRequest
-  if (!silent) {
-    loading.value = true
-  }
-  errorMessage.value = ''
+/**
+ * Доступные учителю/админу ученики (созданные + участники своих групп) —
+ * `/analytics/students` отдаёт полный доступный состав, в отличие от `/users/`,
+ * который для учителя ограничен только созданными им аккаунтами.
+ */
+async function loadAllStudents() {
+  studentCatalogLoading.value = true
+  studentCatalogError.value = ''
   try {
-    const selectedGroup = groupId.value === '0' ? undefined : Number(groupId.value)
-    const result = await analyticsApi.variant(Number(variantId.value), selectedGroup)
-    if (requestId === analyticsRequest) {
-      analytics.value = result
-    }
+    const result = await analyticsApi.students()
+    studentCatalog.value = result.students
+      .map(student => ({
+        student_id: student.student_id,
+        username: student.username
+      }))
+      .sort((a, b) => a.username.localeCompare(b.username))
   } catch (err) {
-    // Не перетираем актуальный срез ответом устаревшего запроса.
-    if (requestId === analyticsRequest) {
-      errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить аналитику')
-      analytics.value = null
-    }
+    studentCatalog.value = []
+    studentCatalogError.value = apiErrorMessage(err, 'Не удалось загрузить список учеников')
   } finally {
-    if (requestId === analyticsRequest) {
-      loading.value = false
-    }
+    studentCatalogLoading.value = false
   }
 }
 
 async function load() {
-  loading.value = true
+  catalogLoading.value = true
   errorMessage.value = ''
   try {
     // Справочник нужен для подписей/цветов предметов; его падение не должно
@@ -178,15 +224,20 @@ async function load() {
       subjectCatalog.value = []
     }
     assignments.value = await assignmentsApi.list()
+    catalogLoaded.value = true
 
     // Фокус на конкретном назначении (переход со страницы «Назначения»).
     const queryAssignment = Number(route.query.assignment)
+    let focusedAssignment: AssignmentResponse | null = null
     if (Number.isFinite(queryAssignment) && queryAssignment > 0) {
-      const target = assignments.value.find(item => item.id === queryAssignment)
-      if (target) {
-        focusedAssignmentId.value = target.id
-        variantId.value = String(target.test_template_id)
-        groupId.value = target.group_id != null ? String(target.group_id) : '0'
+      focusedAssignment = assignments.value.find(item => item.id === queryAssignment) ?? null
+      if (focusedAssignment) {
+        scopeMode.value = 'assignment'
+        // Сначала режим: синхронный prune при смене variantId должен видеть
+        // актуальный список назначений выбранного режима.
+        modeFilter.value = focusedAssignment.mode === 'trainer' ? 'trainer' : 'control'
+        selectedAssignmentId.value = String(focusedAssignment.id)
+        variantId.value = String(focusedAssignment.test_template_id)
       }
     }
 
@@ -196,22 +247,38 @@ async function load() {
         ? String(queryVariant)
         : variantItems.value[0]?.value
     }
-    if (groupId.value === '0') {
+    if (!focusedAssignment) {
       const queryGroup = Number(route.query.group)
       if (Number.isFinite(queryGroup) && queryGroup > 0) {
+        scopeMode.value = 'group'
         groupId.value = String(queryGroup)
       }
     }
   } catch (err) {
+    catalogLoaded.value = false
     errorMessage.value = apiErrorMessage(err, 'Не удалось загрузить назначения')
-    loading.value = false
-    return
+  } finally {
+    catalogLoading.value = false
   }
-  // Аналитика подтянется по watch на variantId/groupId (refs только что изменились).
+  // На вкладке «Вариант» аналитика подтянется по watch на фильтры;
+  // на вкладке «Ученики» загрузка варианта не блокирует экран.
+}
+
+/**
+ * «Повторить» после ошибки аналитики перечитывает срез (loadAnalytics),
+ * а не только справочник назначений; если справочник не загрузился — грузим его.
+ */
+async function retryCurrentError() {
+  if (catalogLoaded.value) {
+    await retry()
+  } else {
+    await load()
+  }
 }
 
 onMounted(load)
 onMounted(loadGroups)
+onMounted(loadAllStudents)
 
 // Во время контрольной автоматически обновляем активные попытки раз в 5 минут.
 let analyticsRefreshTimer: ReturnType<typeof setInterval> | null = null
@@ -231,11 +298,15 @@ onBeforeUnmount(() => {
   }
 })
 
-function refreshCurrentAnalytics() {
+async function refreshCurrentAnalytics() {
   if (activeTab.value === 'variant') {
-    void loadAnalytics()
+    if (!catalogLoaded.value || variantId.value == null || variantId.value === '') {
+      await load()
+      return
+    }
+    await loadAnalytics()
   } else {
-    void loadStudents()
+    await loadStudents()
   }
 }
 
@@ -247,491 +318,66 @@ function showCharts() {
   chartsVisible.value = true
 }
 
-// Один watch на оба параметра: смена варианта и группы не порождает два запроса.
-watch([variantId, groupId], () => {
-  // Сбрасываем группу, если она не относится к выбранному варианту.
-  if (!groupItems.value.some(item => item.value === groupId.value)) {
-    groupId.value = '0'
-    return
-  }
-  // Новый срез — старый поиск может скрыть всех учеников, сбрасываем его.
-  search.value = ''
-  loadAnalytics()
-})
-
-// Срез по выбранному варианту/группе; при фокусе на назначении — только его ученики.
-const scopedSubmissions = computed(() => {
-  const list = analytics.value?.submissions ?? []
-  if (focusedAssignmentId.value == null) {
-    return list
-  }
-  return list.filter(item => item.assignment_id === focusedAssignmentId.value)
-})
-
-// Считаем уникальных учеников: в срез может попасть один ученик из нескольких групп.
-const assignedCount = computed(
-  () => new Set(scopedSubmissions.value.map(item => item.student_id)).size
-)
-
-// Графики считаем по людям, а не по строкам назначений: если ученик попал в
-// срез из нескольких групп, оставляем его последнюю попытку.
-const chartSubmissions = computed(() => {
-  const byStudent = new Map<string, AnalyticsSubmission>()
-  for (const submission of scopedSubmissions.value) {
-    const previous = byStudent.get(submission.student_id)
-    if (!previous) {
-      byStudent.set(submission.student_id, submission)
-      continue
-    }
-    const previousTime = previous.finished_at ?? previous.started_at ?? ''
-    const nextTime = submission.finished_at ?? submission.started_at ?? ''
-    if (nextTime >= previousTime) {
-      byStudent.set(submission.student_id, submission)
-    }
-  }
-  return [...byStudent.values()]
-})
-
-const chartFinished = computed(
-  () => chartSubmissions.value.filter(item => item.is_finished)
-)
-
-const averageScore = computed(() => {
-  const scored = chartFinished.value
-    .map(item => item.score)
-    .filter((value): value is number => value != null)
-  if (!scored.length) {
-    return null
-  }
-  return scored.reduce((sum, value) => sum + value, 0) / scored.length
-})
-
-/** Средний балл с русским разделителем дробной части (4,5). */
-const averageScoreLabel = computed(() =>
-  averageScore.value == null
-    ? '—'
-    : averageScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
-)
-
-/** Есть ли у среза тестовые баллы (настроена шкала перевода). */
-const hasTestScores = computed(
-  () => chartFinished.value.some(item => item.test_score != null)
-)
-
-const averageTestScore = computed(() => {
-  const scored = chartFinished.value
-    .map(item => item.test_score)
-    .filter((value): value is number => value != null)
-  if (!scored.length) {
-    return null
-  }
-  return scored.reduce((sum, value) => sum + value, 0) / scored.length
-})
-
-const averageTestScoreLabel = computed(() =>
-  averageTestScore.value == null
-    ? '—'
-    : averageTestScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
-)
-
-// --- Данные графиков по варианту/группе ---
-
-/** Распределение первичных баллов: балл → сколько учеников. */
-const primaryDistribution = computed(() =>
-  histogram(
-    chartFinished.value
-      .map(item => item.score)
-      .filter((value): value is number => value != null),
-    1,
-    analytics.value?.max_score
+/** Сбрасывает назначение/группу, которых нет в списках выбранного варианта/режима. */
+function pruneOverviewFilters() {
+  const next = pruneDependentVariantFilters(
+    {
+      selectedAssignmentId: selectedAssignmentId.value,
+      groupId: groupId.value
+    },
+    assignmentItems.value.map(item => item.value),
+    groupItems.value.map(item => item.value)
   )
-)
-
-const primaryDistributionData = computed<ChartData<'bar'>>(() => ({
-  labels: primaryDistribution.value.labels,
-  datasets: [{
-    label: 'Учеников',
-    data: primaryDistribution.value.counts,
-    backgroundColor: CHART_COLORS.primarySoft,
-    borderColor: CHART_COLORS.primary,
-    borderWidth: 1,
-    borderRadius: 4,
-    maxBarThickness: 30
-  }]
-}))
-
-/** Распределение тестовых баллов: шаг 5, чтобы 100 баллов читались. */
-const testDistribution = computed(() => {
-  const values = chartFinished.value
-    .map(item => item.test_score)
-    .filter((value): value is number => value != null)
-  const max = values.length ? Math.max(100, ...values) : 100
-  return histogram(values, 5, max)
-})
-
-const testDistributionData = computed<ChartData<'bar'>>(() => ({
-  labels: testDistribution.value.labels,
-  datasets: [{
-    label: 'Учеников',
-    data: testDistribution.value.counts,
-    backgroundColor: CHART_COLORS.purpleSoft,
-    borderColor: CHART_COLORS.purple,
-    borderWidth: 1,
-    borderRadius: 4,
-    maxBarThickness: 30
-  }]
-}))
-
-interface TaskChartStat {
-  order: number
-  number: number
-  maxPoints: number
-  students: number
-  correct: number
-  partial: number
-  incorrect: number
-  pending: number
-  none: number
-  points: number
-  /** Набранные баллы в процентах от максимума по всем ученикам. */
-  scorePercent: number
+  selectedAssignmentId.value = next.selectedAssignmentId
+  groupId.value = next.groupId
 }
 
-/** Статусы и баллы по каждой позиции варианта (последние попытки учеников). */
-const taskChartStats = computed<TaskChartStat[]>(() => {
-  const tasks = analytics.value?.tasks ?? []
-  const rows = chartSubmissions.value
-  return tasks.map((task) => {
-    let correct = 0
-    let partial = 0
-    let incorrect = 0
-    let pending = 0
-    let none = 0
-    let points = 0
-    for (const row of rows) {
-      const status = row.statuses[String(task.order)]
-      if (status === 'correct') {
-        correct += 1
-      } else if (status === 'partial') {
-        partial += 1
-      } else if (status === 'incorrect') {
-        incorrect += 1
-      } else if (status === 'на_проверке') {
-        pending += 1
-      } else {
-        none += 1
-      }
-      const value = row.points?.[String(task.order)]
-      if (value != null) {
-        points += value
-      }
-    }
-    const students = rows.length
-    const maxTotal = students * task.max_points
+/**
+ * Критерии Части 2 API поддерживает только вариант/назначение/группу.
+ * Для остальных срезов («без группы», выбранные ученики) карточка скрывается,
+ * чтобы не выдавать variant-wide статистику за выбранный срез.
+ */
+const criteriaScopeKey = computed(() => {
+  const source = analytics.value
+  if (!source) {
+    return null
+  }
+  if (scopeMode.value === 'all') {
+    return { testTemplateId: source.test_template_id }
+  }
+  if (scopeMode.value === 'assignment' && selectedAssignmentId.value) {
     return {
-      order: task.order,
-      number: task.number,
-      maxPoints: task.max_points,
-      students,
-      correct,
-      partial,
-      incorrect,
-      pending,
-      none,
-      points,
-      scorePercent: maxTotal > 0 ? (points / maxTotal) * 100 : 0
+      testTemplateId: source.test_template_id,
+      assignmentId: Number(selectedAssignmentId.value)
     }
-  })
-})
-
-/** 100%-ная диаграмма выполнения: доли статусов по каждому заданию. */
-const taskCompletionData = computed<ChartData<'bar'>>(() => {
-  const stats = taskChartStats.value
-  const toPercent = (value: number, total: number) =>
-    total > 0 ? Math.round((value / total) * 1000) / 10 : 0
-  return {
-    labels: stats.map(item => String(item.order)),
-    datasets: [
-      {
-        label: 'Верно',
-        data: stats.map(item => toPercent(item.correct, item.students)),
-        backgroundColor: CHART_COLORS.success,
-        stack: 'tasks',
-        maxBarThickness: 28
-      },
-      {
-        label: 'Частично',
-        data: stats.map(item => toPercent(item.partial, item.students)),
-        backgroundColor: CHART_COLORS.warning,
-        stack: 'tasks',
-        maxBarThickness: 28
-      },
-      {
-        label: 'Неверно',
-        data: stats.map(item => toPercent(item.incorrect, item.students)),
-        backgroundColor: CHART_COLORS.error,
-        stack: 'tasks',
-        maxBarThickness: 28
-      },
-      {
-        label: 'На проверке',
-        data: stats.map(item => toPercent(item.pending, item.students)),
-        backgroundColor: CHART_COLORS.purple,
-        stack: 'tasks',
-        maxBarThickness: 28
-      },
-      {
-        label: 'Нет ответа',
-        data: stats.map(item => toPercent(item.none, item.students)),
-        backgroundColor: CHART_COLORS.mutedSoft,
-        stack: 'tasks',
-        maxBarThickness: 28
-      }
-    ]
   }
-})
-
-/** Средний процент от максимума по каждому заданию. */
-const taskScoreData = computed<ChartData<'bar'>>(() => ({
-  labels: taskChartStats.value.map(item => String(item.order)),
-  datasets: [{
-    label: '% от максимума',
-    data: taskChartStats.value.map(item => Math.round(item.scorePercent * 10) / 10),
-    backgroundColor: taskChartStats.value.map((item) => {
-      if (item.scorePercent >= 70) {
-        return CHART_COLORS.successSoft
-      }
-      if (item.scorePercent >= 40) {
-        return CHART_COLORS.warningSoft
-      }
-      return CHART_COLORS.errorSoft
-    }),
-    borderRadius: 4,
-    maxBarThickness: 28
-  }]
-}))
-
-/** Круговая диаграмма: верно / частично / неверно / нет ответа. */
-const solvedPieData = computed<ChartData<'doughnut'>>(() => {
-  const totals = { correct: 0, partial: 0, incorrect: 0, pending: 0, none: 0 }
-  for (const item of taskChartStats.value) {
-    totals.correct += item.correct
-    totals.partial += item.partial
-    totals.incorrect += item.incorrect
-    totals.pending += item.pending
-    totals.none += item.none
-  }
-  return {
-    labels: ['Верно', 'Частично', 'Неверно', 'На проверке', 'Нет ответа'],
-    datasets: [{
-      data: [totals.correct, totals.partial, totals.incorrect, totals.pending, totals.none],
-      backgroundColor: [
-        CHART_COLORS.success,
-        CHART_COLORS.warning,
-        CHART_COLORS.error,
-        CHART_COLORS.purple,
-        CHART_COLORS.mutedSoft
-      ],
-      borderWidth: 0
-    }]
-  }
-})
-
-/** Дневная динамика: средний первичный и тестовый балл сдач. */
-const timelinePoints = computed(() => {
-  const buckets = new Map<string, {
-    key: string
-    label: string
-    count: number
-    scoreSum: number
-    scoreCount: number
-    testSum: number
-    testCount: number
-  }>()
-  for (const row of chartFinished.value) {
-    const date = parseUtc(row.finished_at)
-    if (!date) {
-      continue
+  if (scopeMode.value === 'group' && groupId.value !== '0') {
+    return {
+      testTemplateId: source.test_template_id,
+      groupId: Number(groupId.value)
     }
-    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
-    const entry = buckets.get(key) ?? {
-      key,
-      label: date.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }),
-      count: 0,
-      scoreSum: 0,
-      scoreCount: 0,
-      testSum: 0,
-      testCount: 0
-    }
-    entry.count += 1
-    if (row.score != null) {
-      entry.scoreSum += row.score
-      entry.scoreCount += 1
-    }
-    if (row.test_score != null) {
-      entry.testSum += row.test_score
-      entry.testCount += 1
-    }
-    buckets.set(key, entry)
   }
-  return [...buckets.values()].sort((a, b) => a.key.localeCompare(b.key))
+  return null
 })
 
-const timelineData = computed<ChartData<'line'>>(() => {
-  const datasets: ChartData<'line'>['datasets'] = [{
-    label: 'Средний первичный',
-    data: timelinePoints.value.map(item =>
-      item.scoreCount ? Math.round((item.scoreSum / item.scoreCount) * 10) / 10 : null
-    ),
-    borderColor: CHART_COLORS.primary,
-    backgroundColor: CHART_COLORS.primary,
-    tension: 0.3,
-    spanGaps: true,
-    yAxisID: 'y'
-  }]
-  if (hasTestScores.value) {
-    datasets.push({
-      label: 'Средний тестовый',
-      data: timelinePoints.value.map(item =>
-        item.testCount ? Math.round((item.testSum / item.testCount) * 10) / 10 : null
-      ),
-      borderColor: CHART_COLORS.purple,
-      backgroundColor: CHART_COLORS.purple,
-      tension: 0.3,
-      spanGaps: true,
-      yAxisID: 'y1'
-    })
+const criteriaScopeLabel = computed(() => {
+  if (scopeMode.value === 'all') {
+    return 'варианту целиком (все назначения)'
   }
-  return {
-    labels: timelinePoints.value.map(item => item.label),
-    datasets
+  if (scopeMode.value === 'assignment') {
+    return 'выбранному назначению целиком'
   }
-})
-
-/** Распределение времени решения по корзинам. */
-const TIME_BUCKETS = [
-  { label: '< 30 мин', limit: 30 },
-  { label: '30–59 мин', limit: 60 },
-  { label: '60–89 мин', limit: 90 },
-  { label: '90–119 мин', limit: 120 },
-  { label: '120–179 мин', limit: 180 },
-  { label: '180 мин и больше', limit: Number.POSITIVE_INFINITY }
-]
-
-const timeSpentBuckets = computed(() => {
-  const counts = TIME_BUCKETS.map(() => 0)
-  for (const row of chartFinished.value) {
-    const minutes = row.execution_time_minutes
-    if (minutes == null) {
-      continue
-    }
-    const index = TIME_BUCKETS.findIndex(bucket => minutes < bucket.limit)
-    const target = index === -1 ? counts.length - 1 : index
-    counts[target] = (counts[target] ?? 0) + 1
+  if (scopeMode.value === 'group') {
+    return 'выбранной группе целиком'
   }
-  return counts
-})
-
-const timeSpentData = computed<ChartData<'bar'>>(() => ({
-  labels: TIME_BUCKETS.map(bucket => bucket.label),
-  datasets: [{
-    label: 'Учеников',
-    data: timeSpentBuckets.value,
-    backgroundColor: CHART_COLORS.tealSoft,
-    borderColor: CHART_COLORS.teal,
-    borderWidth: 1,
-    borderRadius: 4,
-    maxBarThickness: 42
-  }]
-}))
-
-/** Точки «время решения × первичный балл». */
-const scatterPoints = computed(() =>
-  chartFinished.value
-    .filter(row => row.score != null && row.execution_time_minutes != null)
-    .map(row => ({
-      x: row.execution_time_minutes as number,
-      y: row.score as number
-    }))
-)
-
-const timeScoreData = computed<ChartData<'scatter'>>(() => ({
-  datasets: [{
-    label: 'Ученики',
-    data: scatterPoints.value,
-    backgroundColor: CHART_COLORS.primarySoft,
-    borderColor: CHART_COLORS.primary,
-    pointRadius: 5,
-    pointHoverRadius: 7
-  }]
-}))
-
-const displayedSubmissions = computed(() => {
-  let list = [...scopedSubmissions.value]
-  const term = search.value.trim().toLowerCase()
-  if (term) {
-    list = list.filter(item => item.username.toLowerCase().includes(term))
-  }
-  return list
-})
-
-function statusColor(status: AnswerStatus | undefined): string {
-  if (status === 'correct') {
-    return 'bg-success'
-  }
-  if (status === 'partial') {
-    return 'bg-warning'
-  }
-  if (status === 'incorrect') {
-    return 'bg-error'
-  }
-  return 'bg-elevated border border-default'
-}
-
-function statusTitle(order: number, submission: AnalyticsSubmission): string {
-  const savedAnswer = submission.answers?.[String(order)]?.trim()
-  const task = analytics.value?.tasks.find(item => item.order === order)
-  const correctAnswer = task?.correct_answer?.trim()
-  const status = submission.statuses[String(order)]
-  const label = status === 'correct'
-    ? 'Верно'
-    : status === 'partial'
-      ? 'Частично верно'
-      : status === 'incorrect'
-        ? 'Неверно'
-        : status === 'на_проверке'
-          ? 'На проверке'
-          : 'Нет оценки'
-  const points = submission.points?.[String(order)]
-  const maxPoints = task?.max_points
-  const score = points != null && maxPoints != null ? ` · ${points}/${maxPoints} б.` : ''
-  const answerPart = savedAnswer
-    ? `Ответ ученика: ${savedAnswer}`
-    : (!submission.is_finished && submission.mode !== 'trainer'
-        ? 'Ответ ещё не сохранён'
-        : 'Ответ ученика: —')
-  const correctPart = correctAnswer ? `Правильный ответ: ${correctAnswer}` : ''
-  return [
-    `Задание ${order}: ${label}${score}`,
-    answerPart,
-    correctPart
-  ].filter(Boolean).join(' · ')
-}
-
-function statusLabel(status: AnswerStatus | undefined): string {
-  if (status === 'correct') return 'Верно'
-  if (status === 'partial') return 'Частично верно'
-  if (status === 'incorrect') return 'Неверно'
-  if (status === 'на_проверке') return 'На проверке'
   return ''
-}
+})
 
-function statusTextColor(status: AnswerStatus | undefined): string {
-  if (status === 'correct') return 'text-success'
-  if (status === 'partial' || status === 'на_проверке') return 'text-warning'
-  if (status === 'incorrect') return 'text-error'
-  return 'text-muted'
-}
+const criteriaScopeNote = computed(() =>
+  criteriaScopeKey.value
+    ? `Критерии считаются по ${criteriaScopeLabel.value}; фильтры режима, периода, статуса, учеников и правила попыток к ним не применяются.`
+    : ''
+)
 
 const reviewOpen = ref(false)
 const reviewLoading = ref(false)
@@ -743,40 +389,26 @@ const studentCardOpen = ref(false)
 const studentCardId = ref<string | null>(null)
 const studentCardName = ref<string | null>(null)
 
-function openStudentCard(submission: AnalyticsSubmission) {
-  studentCardId.value = submission.student_id
-  studentCardName.value = submission.username
+function openStudentCard(student: { student_id: string, username: string }) {
+  studentCardId.value = student.student_id
+  studentCardName.value = student.username
   studentCardOpen.value = true
 }
 
-/**
- * Прямой переход к ручной проверке работы ученика.
- *
- * Очередь фильтруется по ученику и варианту, поэтому учителю не нужно
- * заново искать работу в общем списке. `review_state=active` оставляет
- * только ответы, которые ещё ждут проверки.
- */
-function reviewQueueLink(submission: AnalyticsSubmission) {
-  const query: Record<string, string> = {
-    student_id: submission.student_id,
-    review_state: 'active'
-  }
-  if (analytics.value?.test_template_id != null) {
-    query.test_template_id = String(analytics.value.test_template_id)
-  }
-  return { path: '/dashboard/reviews', query }
+function openReviewQueue(student: { student_id: string }) {
+  void navigateTo(reviewQueueLink(analytics.value?.test_template_id, student.student_id))
 }
 
-async function openReview(submission: AnalyticsSubmission) {
-  if (!submission.attempt_id) {
+async function openAttemptReview(payload: { attemptId: string, username: string }) {
+  if (!isRealAttemptId(payload.attemptId)) {
     return
   }
-  reviewStudent.value = submission.username
+  reviewStudent.value = payload.username
   review.value = null
   reviewOpen.value = true
   reviewLoading.value = true
   try {
-    review.value = await attemptsApi.detail(submission.attempt_id)
+    review.value = await attemptsApi.detail(payload.attemptId)
   } catch (err) {
     toast.add({
       title: 'Не удалось загрузить попытку',
@@ -805,18 +437,16 @@ const hasCriteriaData = computed(
 
 async function loadCriteria() {
   const source = analytics.value
-  if (!source) {
+  const current = ++criteriaRequest
+  const scope = criteriaScopeKey.value
+  if (!source || !scope) {
     criteria.value = null
     criteriaReasons.value = null
+    criteriaLoading.value = false
     return
   }
-  const current = ++criteriaRequest
   criteriaLoading.value = true
   try {
-    const scope = {
-      testTemplateId: source.test_template_id,
-      groupId: groupId.value === '0' ? undefined : Number(groupId.value)
-    }
     const [stats, reasons] = await Promise.all([
       analyticsApi.criteria(source.subject, scope),
       analyticsApi.criteriaReasons(source.subject, scope)
@@ -845,14 +475,14 @@ const studentCriteriaLoading = ref(false)
 const studentCriteriaStudent = ref('')
 const studentCriteria = ref<StudentCriteriaAnalytics | null>(null)
 
-async function openStudentCriteria(submission: AnalyticsSubmission) {
-  studentCriteriaStudent.value = submission.username
+async function openStudentCriteria(student: { student_id: string, username: string }) {
+  studentCriteriaStudent.value = student.username
   studentCriteria.value = null
   studentCriteriaOpen.value = true
   studentCriteriaLoading.value = true
   try {
     studentCriteria.value = await analyticsApi.studentCriteria(
-      submission.student_id,
+      student.student_id,
       analytics.value?.subject
     )
   } catch (err) {
@@ -868,7 +498,6 @@ async function openStudentCriteria(submission: AnalyticsSubmission) {
 }
 
 // --- Вкладка «Ученики»: сводка по своим ученикам ---
-const activeTab = ref<'variant' | 'students'>('variant')
 const chartsVisible = ref(false)
 const groups = ref<GroupResponse[]>([])
 const studentGroupId = ref('0')
@@ -877,6 +506,8 @@ const studentsSearch = ref('')
 const studentsData = ref<AnalyticsStudentsResponse | null>(null)
 const studentsLoading = ref(false)
 const studentsError = ref('')
+// Ошибка фонового обновления: не скрывает последнюю удачную сводку.
+const studentsRefreshError = ref('')
 let studentsRequest = 0
 
 const studentGroupItems = computed(() => [
@@ -961,17 +592,25 @@ const topStudentsChartHeight = computed(
   () => Math.max(260, topStudents.value.length * 28)
 )
 
-/** Сколько учеников уже приступали к вариантам, а сколько ещё нет. */
-const studentsActivityData = computed<ChartData<'doughnut'>>(() => {
-  const total = studentsData.value?.students.length ?? 0
-  const active = studentsWithAttempts.value.length
-  return {
-    labels: ['Есть попытки', 'Нет попыток'],
-    datasets: [{
-      data: [active, Math.max(0, total - active)],
-      backgroundColor: [CHART_COLORS.success, CHART_COLORS.mutedSoft],
-      borderWidth: 0
-    }]
+/** KPI «Кто уже приступил»: доля учеников с хотя бы одной попыткой. */
+const studentsActivity = computed(() =>
+  studentActivitySummary(studentsData.value?.students ?? [])
+)
+
+/** Безопасные размеры страницы: учитываем число заданий, чтобы не получать 422. */
+const pageSizeOptions = computed(() =>
+  safePageSizeOptions(
+    analytics.value?.matrix.tasks.length ?? analytics.value?.tasks.length ?? 0,
+    pageSize.value
+  )
+)
+
+// При смене числа заданий/варианта текущий page_size может стать недопустимым:
+// поджимаем к максимальному безопасному (страницу на 1 сбросит overviewFilterKey).
+watch(pageSizeOptions, (options) => {
+  const next = clampPageSizeToOptions(pageSize.value, options)
+  if (next !== pageSize.value) {
+    pageSize.value = next
   }
 })
 
@@ -987,8 +626,9 @@ async function loadStudents(silent = false) {
   const requestId = ++studentsRequest
   if (!silent) {
     studentsLoading.value = true
+    studentsError.value = ''
+    studentsRefreshError.value = ''
   }
-  studentsError.value = ''
   try {
     const result = await analyticsApi.students({
       groupId: studentGroupId.value === '0' ? undefined : Number(studentGroupId.value),
@@ -996,11 +636,19 @@ async function loadStudents(silent = false) {
     })
     if (requestId === studentsRequest) {
       studentsData.value = result
+      studentsError.value = ''
+      studentsRefreshError.value = ''
     }
   } catch (err) {
     if (requestId === studentsRequest) {
-      studentsError.value = apiErrorMessage(err, 'Не удалось загрузить сводку по ученикам')
-      studentsData.value = null
+      const message = apiErrorMessage(err, 'Не удалось загрузить сводку по ученикам')
+      if (silent && studentsData.value != null) {
+        studentsRefreshError.value = message
+      } else {
+        studentsError.value = message
+        studentsRefreshError.value = ''
+        studentsData.value = null
+      }
     }
   } finally {
     if (requestId === studentsRequest) {
@@ -1013,24 +661,18 @@ watch(activeTab, (tab) => {
   if (tab === 'students' && studentsData.value == null && !studentsLoading.value) {
     void loadStudents()
   }
-})
+}, { immediate: true })
 
 watch([studentGroupId, studentSubject], () => {
   if (activeTab.value === 'students') {
     void loadStudents()
   }
 })
-
-onMounted(() => {
-  if (route.query.tab === 'students') {
-    activeTab.value = 'students'
-  }
-})
 </script>
 
 <template>
   <div class="space-y-6">
-    <div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div class="space-y-3">
         <div>
           <h1 class="text-xl font-semibold text-highlighted">
@@ -1062,83 +704,282 @@ onMounted(() => {
         </div>
       </div>
 
-      <UButton
-        label="Обновить"
-        icon="i-lucide-refresh-cw"
-        color="neutral"
-        variant="outline"
-        :loading="activeTab === 'variant' ? loading : studentsLoading"
-        @click="refreshCurrentAnalytics"
-      />
-      <UButton
-        :label="chartsVisible ? 'Свернуть графики' : 'Показать графики'"
-        :icon="chartsVisible ? 'i-lucide-chart-no-axes-column' : 'i-lucide-chart-column'"
-        color="neutral"
-        variant="ghost"
-        @click="toggleCharts"
-      />
+      <div class="flex flex-wrap items-center gap-2">
+        <UButton
+          label="Обновить"
+          icon="i-lucide-refresh-cw"
+          color="neutral"
+          variant="outline"
+          :loading="activeTab === 'variant' ? (catalogLoading || loading) : studentsLoading"
+          @click="refreshCurrentAnalytics"
+        />
+        <UButton
+          v-if="activeTab === 'students'"
+          :label="chartsVisible ? 'Свернуть графики' : 'Показать графики'"
+          :icon="chartsVisible ? 'i-lucide-chart-no-axes-column' : 'i-lucide-chart-column'"
+          color="neutral"
+          variant="ghost"
+          @click="toggleCharts"
+        />
+      </div>
+    </div>
 
-      <div
-        v-if="activeTab === 'variant'"
-        class="flex flex-col gap-3 sm:flex-row sm:items-end"
+    <div
+      v-if="activeTab === 'variant'"
+      class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+    >
+      <UFormField
+        label="Вариант"
+        class="w-full"
       >
-        <UFormField
-          label="Вариант"
-          class="w-full sm:w-72"
+        <USelectMenu
+          v-model="variantId"
+          :items="variantItems"
+          value-key="value"
+          placeholder="Поиск варианта…"
+          icon="i-lucide-file-text"
+          :search-input="{ placeholder: 'Введите название или предмет…', variant: 'none' }"
+          :disabled="!variantItems.length"
+          class="w-full"
         >
-          <USelectMenu
-            v-model="variantId"
-            :items="variantItems"
-            value-key="value"
-            placeholder="Поиск варианта…"
-            icon="i-lucide-file-text"
-            :search-input="{ placeholder: 'Введите название или предмет…', variant: 'none' }"
-            :disabled="!variantItems.length"
-            class="w-full"
-            @update:model-value="focusedAssignmentId = null"
-          >
-            <template #leading>
+          <template #leading>
+            <span
+              class="size-2 rounded-full shrink-0"
+              :class="variantDotClass(selectedVariantItem)"
+            />
+          </template>
+          <template #item-leading="{ item }">
+            <span
+              class="size-2 rounded-full shrink-0"
+              :class="variantDotClass(item)"
+            />
+          </template>
+          <template #item-label="{ item }">
+            <span class="flex min-w-0 items-baseline gap-1.5">
+              <span class="truncate">{{ item.label }}</span>
               <span
-                class="size-2 rounded-full shrink-0"
-                :class="variantDotClass(selectedVariantItem)"
-              />
-            </template>
-            <template #item-leading="{ item }">
-              <span
-                class="size-2 rounded-full shrink-0"
-                :class="variantDotClass(item)"
-              />
-            </template>
-            <template #item-label="{ item }">
-              <span class="flex min-w-0 items-baseline gap-1.5">
-                <span class="truncate">{{ item.label }}</span>
-                <span
-                  v-if="variantSubjectLabel(item)"
-                  class="text-xs text-muted truncate"
-                >
-                  {{ variantSubjectLabel(item) }}
-                </span>
+                v-if="variantSubjectLabel(item)"
+                class="text-xs text-muted truncate"
+              >
+                {{ variantSubjectLabel(item) }}
               </span>
-            </template>
-          </USelectMenu>
-        </UFormField>
+            </span>
+          </template>
+        </USelectMenu>
+      </UFormField>
 
-        <UFormField
-          label="Группа"
-          class="w-full sm:w-60"
+      <UFormField
+        label="Область"
+        class="w-full"
+      >
+        <select
+          v-model="scopeMode"
+          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+          aria-label="Область аналитики"
         >
-          <USelectMenu
-            v-model="groupId"
-            :items="groupItems"
-            value-key="value"
-            placeholder="Поиск группы…"
-            icon="i-lucide-users"
-            :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
-            :disabled="!groupItems.length || groupItems.length <= 1"
-            class="w-full"
-            @update:model-value="focusedAssignmentId = null"
+          <option
+            v-for="option in SCOPE_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </option>
+        </select>
+      </UFormField>
+
+      <UFormField
+        v-if="scopeMode === 'assignment'"
+        label="Назначение"
+        class="w-full"
+      >
+        <USelectMenu
+          v-model="selectedAssignmentId"
+          :items="assignmentItems"
+          value-key="value"
+          placeholder="Выберите назначение"
+          icon="i-lucide-clipboard-list"
+          :search-input="{ placeholder: 'Группа, ученик или номер…', variant: 'none' }"
+          :disabled="!assignmentItems.length"
+          class="w-full"
+        />
+      </UFormField>
+
+      <UFormField
+        v-if="scopeMode === 'group'"
+        label="Группа"
+        class="w-full"
+      >
+        <USelectMenu
+          v-model="groupId"
+          :items="groupItems"
+          value-key="value"
+          placeholder="Поиск группы…"
+          icon="i-lucide-users"
+          :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
+          :disabled="!groupItems.length || groupItems.length <= 1"
+          class="w-full"
+        />
+      </UFormField>
+
+      <UFormField
+        v-if="scopeMode === 'students'"
+        label="Ученики"
+        class="w-full"
+      >
+        <USelectMenu
+          v-model="selectedStudentIds"
+          :items="studentItems"
+          value-key="value"
+          multiple
+          placeholder="Выберите учеников"
+          icon="i-lucide-user-check"
+          :search-input="{ placeholder: 'Логин ученика…', variant: 'none' }"
+          :disabled="studentCatalogLoading || !studentItems.length"
+          class="w-full"
+        />
+        <p
+          v-if="studentCatalogLoading"
+          class="mt-1 text-xs text-muted"
+        >
+          Загрузка списка учеников…
+        </p>
+        <div
+          v-else-if="studentCatalogError"
+          class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-error/40 px-2 py-1.5 text-xs text-error"
+          role="alert"
+        >
+          <span>{{ studentCatalogError }}</span>
+          <UButton
+            label="Повторить"
+            icon="i-lucide-refresh-cw"
+            color="error"
+            variant="outline"
+            size="xs"
+            @click="loadAllStudents"
           />
-        </UFormField>
+        </div>
+      </UFormField>
+
+      <UFormField
+        label="Правило попыток"
+        class="w-full"
+      >
+        <select
+          v-model="attemptRule"
+          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+          aria-label="Правило выбора попытки"
+          :disabled="bestByTask"
+        >
+          <option
+            v-for="option in ATTEMPT_RULE_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </option>
+        </select>
+      </UFormField>
+
+      <label class="flex max-w-xs items-start gap-2 pb-2 text-sm text-default">
+        <input
+          v-model="bestByTask"
+          type="checkbox"
+          class="mt-0.5 size-4 rounded border-default"
+        >
+        <span>
+          Лучший результат по заданиям
+          <span class="block text-xs text-muted">{{ BEST_BY_TASK_LABEL }}</span>
+        </span>
+      </label>
+
+      <UFormField
+        label="Статус"
+        class="w-full"
+      >
+        <select
+          v-model="statusFilter"
+          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+          aria-label="Фильтр статуса"
+        >
+          <option
+            v-for="option in STATUS_FILTER_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </option>
+        </select>
+      </UFormField>
+
+      <UFormField
+        label="Режим"
+        class="w-full"
+      >
+        <select
+          v-model="modeFilter"
+          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+          aria-label="Фильтр режима"
+        >
+          <option
+            v-for="option in MODE_FILTER_OPTIONS"
+            :key="option.value"
+            :value="option.value"
+          >
+            {{ option.label }}
+          </option>
+        </select>
+      </UFormField>
+
+      <UFormField
+        label="Период с"
+        class="w-full"
+      >
+        <input
+          v-model="dateFrom"
+          type="date"
+          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+          aria-label="Дата начала периода"
+        >
+      </UFormField>
+      <UFormField
+        label="по"
+        class="w-full"
+      >
+        <input
+          v-model="dateTo"
+          type="date"
+          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+          aria-label="Дата окончания периода"
+        >
+      </UFormField>
+
+      <UFormField
+        label="Строк на странице"
+        class="w-full"
+      >
+        <select
+          v-model.number="pageSize"
+          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+          aria-label="Размер страницы"
+        >
+          <option
+            v-for="size in pageSizeOptions"
+            :key="size"
+            :value="size"
+          >
+            {{ size }}
+          </option>
+        </select>
+      </UFormField>
+
+      <div class="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-2">
+        <UButton
+          label="Сбросить фильтры"
+          icon="i-lucide-rotate-ccw"
+          color="neutral"
+          variant="ghost"
+          @click="resetOverviewFilters"
+        />
 
         <UPopover>
           <UButton
@@ -1211,82 +1052,54 @@ onMounted(() => {
           </template>
         </UPopover>
       </div>
-
-      <div
-        v-else
-        class="flex flex-col gap-3 sm:flex-row sm:items-end"
-      >
-        <UFormField
-          label="Группа"
-          class="w-full sm:w-60"
-        >
-          <USelectMenu
-            v-model="studentGroupId"
-            :items="studentGroupItems"
-            value-key="value"
-            placeholder="Все группы"
-            icon="i-lucide-users"
-            :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
-            :disabled="studentGroupItems.length <= 1"
-            class="w-full"
-          />
-        </UFormField>
-        <UFormField
-          label="Предмет"
-          class="w-full sm:w-56"
-        >
-          <USelectMenu
-            v-model="studentSubject"
-            :items="studentSubjectItems"
-            value-key="value"
-            placeholder="Все предметы"
-            icon="i-lucide-book-open"
-            class="w-full"
-          />
-        </UFormField>
-        <UInput
-          v-model="studentsSearch"
-          placeholder="Поиск по ученику"
-          icon="i-lucide-search"
-          aria-label="Поиск по ученику"
-          class="w-full sm:w-56"
-        />
-        <UButton
-          label="Обновить"
-          icon="i-lucide-refresh-cw"
-          color="neutral"
-          variant="soft"
-          :loading="studentsLoading"
-          @click="loadStudents()"
-        />
-      </div>
     </div>
 
     <div
-      v-if="focusedAssignment && activeTab === 'variant'"
-      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2"
+      v-else
+      class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4"
     >
-      <div class="flex items-center gap-2 text-sm">
-        <UIcon
-          name="i-lucide-filter"
-          class="size-4 shrink-0 text-primary"
+      <UFormField
+        label="Группа"
+        class="w-full"
+      >
+        <USelectMenu
+          v-model="studentGroupId"
+          :items="studentGroupItems"
+          value-key="value"
+          placeholder="Все группы"
+          icon="i-lucide-users"
+          :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
+          :disabled="studentGroupItems.length <= 1"
+          class="w-full"
         />
-        <span class="text-highlighted">
-          {{ focusedAssignment.variant_title ?? `Вариант #${focusedAssignment.test_template_id}` }}
-          <span class="text-muted">
-            · {{ focusedAssignment.group_id != null
-              ? `Группа: ${focusedAssignment.group_name ?? focusedAssignment.group_id}`
-              : `Ученик: ${focusedAssignment.student_username ?? focusedAssignment.student_id}` }}
-          </span>
-        </span>
-      </div>
+      </UFormField>
+      <UFormField
+        label="Предмет"
+        class="w-full"
+      >
+        <USelectMenu
+          v-model="studentSubject"
+          :items="studentSubjectItems"
+          value-key="value"
+          placeholder="Все предметы"
+          icon="i-lucide-book-open"
+          class="w-full"
+        />
+      </UFormField>
+      <UInput
+        v-model="studentsSearch"
+        placeholder="Поиск по ученику"
+        icon="i-lucide-search"
+        aria-label="Поиск по ученику"
+        class="w-full"
+      />
       <UButton
-        label="Показать все"
-        icon="i-lucide-x"
+        label="Обновить"
+        icon="i-lucide-refresh-cw"
         color="neutral"
-        variant="ghost"
-        size="xs"
-        @click="focusedAssignmentId = null"
+        variant="soft"
+        :loading="studentsLoading"
+        @click="loadStudents()"
       />
     </div>
 
@@ -1295,12 +1108,24 @@ onMounted(() => {
       color="error"
       variant="subtle"
       icon="i-lucide-triangle-alert"
+      role="alert"
       :description="errorMessage"
-      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: load }]"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'error', variant: 'outline', onClick: retryCurrentError }]"
+    />
+
+    <UAlert
+      v-if="refreshErrorMessage && activeTab === 'variant'"
+      color="warning"
+      variant="subtle"
+      icon="i-lucide-triangle-alert"
+      role="status"
+      title="Не удалось обновить аналитику"
+      :description="`Показаны последние загруженные данные. ${refreshErrorMessage}`"
+      :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'warning', variant: 'outline', onClick: () => loadAnalytics() }]"
     />
 
     <div
-      v-if="loading"
+      v-if="activeTab === 'variant' && (catalogLoading || loading)"
       class="flex items-center justify-center py-16"
     >
       <UIcon
@@ -1332,432 +1157,17 @@ onMounted(() => {
     </template>
 
     <template v-else-if="!errorMessage && activeTab === 'variant' && analytics">
-      <div class="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
-        <UCard>
-          <p class="text-3xl font-semibold text-highlighted">
-            {{ assignedCount }}
-          </p>
-          <p class="text-sm text-muted">
-            Всего учеников
-          </p>
-        </UCard>
-        <UCard>
-          <p class="text-3xl font-semibold text-success">
-            {{ chartFinished.length }}
-          </p>
-          <p class="text-sm text-muted">
-            Сдали работу
-          </p>
-        </UCard>
-        <UCard>
-          <p class="text-3xl font-semibold text-highlighted">
-            {{ averageScoreLabel }}
-          </p>
-          <p class="text-sm text-muted">
-            Средний первичный
-          </p>
-        </UCard>
-        <UCard>
-          <p
-            class="text-3xl font-semibold"
-            :class="averageTestScore == null ? 'text-muted' : 'text-primary'"
-          >
-            {{ averageTestScoreLabel }}
-          </p>
-          <p class="text-sm text-muted">
-            Средний тестовый
-          </p>
-        </UCard>
-        <UCard>
-          <p class="text-3xl font-semibold text-highlighted">
-            {{ analytics.max_score }}
-          </p>
-          <p class="text-sm text-muted">
-            Максимум первичных
-          </p>
-        </UCard>
-      </div>
-
-      <section
-        v-if="chartFinished.length && chartsVisible"
-        class="space-y-3"
-      >
-        <div class="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 class="text-lg font-semibold text-highlighted">
-            Графики
-          </h2>
-          <p class="text-xs text-muted">
-            Считаются по последней попытке каждого ученика. Первичный и тестовый баллы показаны отдельно.
-          </p>
-        </div>
-
-        <div class="grid gap-4 lg:grid-cols-2">
-          <AnalyticsChartCard
-            v-if="primaryDistribution.counts.length"
-            title="Распределение первичных баллов"
-            subtitle="Сколько учеников набрали каждый балл."
-            icon="i-lucide-chart-column"
-          >
-            <AnalyticsBarChart
-              :data="primaryDistributionData"
-              :options="barChartOptions({ integerTicks: true, showLegend: false })"
-              :height="270"
-            />
-          </AnalyticsChartCard>
-
-          <AnalyticsChartCard
-            v-if="hasTestScores && testDistribution.counts.length"
-            title="Распределение тестовых баллов"
-            subtitle="Шкала перевода, шаг 5 баллов."
-            icon="i-lucide-chart-column"
-          >
-            <AnalyticsBarChart
-              :data="testDistributionData"
-              :options="barChartOptions({ integerTicks: true, showLegend: false })"
-              :height="270"
-            />
-          </AnalyticsChartCard>
-
-          <AnalyticsChartCard
-            v-if="taskChartStats.length"
-            title="Выполнение заданий"
-            subtitle="Доли верных, частичных и неверных ответов по позициям варианта."
-            icon="i-lucide-chart-bar-big"
-          >
-            <AnalyticsBarChart
-              :data="taskCompletionData"
-              :options="barChartOptions({ stacked: true, showLegend: true, maxY: 100, integerTicks: false })"
-              :height="300"
-            />
-          </AnalyticsChartCard>
-
-          <AnalyticsChartCard
-            v-if="taskChartStats.length"
-            title="Средний балл по заданиям"
-            subtitle="Набранные баллы в процентах от максимума (с учётом всех учеников)."
-            icon="i-lucide-chart-no-axes-column"
-          >
-            <AnalyticsBarChart
-              :data="taskScoreData"
-              :options="barChartOptions({ maxY: 100, integerTicks: false, showLegend: false })"
-              :height="300"
-            />
-          </AnalyticsChartCard>
-
-          <AnalyticsChartCard
-            v-if="timelinePoints.length"
-            title="Баллы во времени"
-            subtitle="Средний балл по дням сдачи; тестовая шкала — на правой оси."
-            icon="i-lucide-chart-line"
-            class="lg:col-span-2"
-          >
-            <AnalyticsLineChart
-              :data="timelineData"
-              :options="lineChartOptions({ dualAxis: hasTestScores, showLegend: true })"
-              :height="280"
-            />
-          </AnalyticsChartCard>
-
-          <AnalyticsChartCard
-            v-if="timeSpentBuckets.some(count => count > 0)"
-            title="Время выполнения"
-            subtitle="Сколько учеников решили вариант за указанный интервал."
-            icon="i-lucide-timer"
-          >
-            <AnalyticsBarChart
-              :data="timeSpentData"
-              :options="barChartOptions({ showLegend: false })"
-              :height="270"
-            />
-          </AnalyticsChartCard>
-
-          <AnalyticsChartCard
-            v-if="scatterPoints.length"
-            title="Время и результат"
-            subtitle="Каждая точка — ученик: время решения и первичный балл."
-            icon="i-lucide-scatter-chart"
-          >
-            <AnalyticsScatterChart
-              :data="timeScoreData"
-              :options="scatterChartOptions()"
-              :height="270"
-            />
-          </AnalyticsChartCard>
-
-          <AnalyticsChartCard
-            v-if="taskChartStats.length"
-            title="Решено / не решено"
-            subtitle="Суммарно по всем заданиям и ученикам."
-            icon="i-lucide-pie-chart"
-          >
-            <AnalyticsDoughnutChart
-              :data="solvedPieData"
-              :options="doughnutChartOptions()"
-              :height="270"
-            />
-          </AnalyticsChartCard>
-        </div>
-      </section>
-
-      <UAlert
-        v-else-if="!chartFinished.length"
-        color="neutral"
-        variant="subtle"
-        icon="i-lucide-chart-column"
-        title="Графики появятся после первой сдачи"
-        description="Как только ученики завершат попытки, здесь появятся распределение баллов, выполнение заданий и динамика."
-      />
-      <UAlert
-        v-else
-        color="neutral"
-        variant="subtle"
-        icon="i-lucide-chart-column"
-        title="Графики скрыты"
-        description="Разверните графики, чтобы увидеть распределение баллов, выполнение заданий и динамику."
-        :actions="[{ label: 'Показать графики', icon: 'i-lucide-chart-column', onClick: showCharts }]"
+      <VariantOverview
+        :overview="analytics"
+        :show-criteria-action="hasCriteriaData"
+        @open-attempt="openAttemptReview"
+        @open-review="openReviewQueue"
+        @open-criteria="openStudentCriteria"
+        @open-student="openStudentCard"
+        @update:page="onOverviewPageChange"
       />
 
-      <UCard>
-        <template #header>
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <UBadge
-                v-if="analytics.subject"
-                :label="subjectName(analytics.subject, subjectCatalog)"
-                :class="colorStyle(analytics.subject).badge"
-                icon="i-lucide-book-open"
-              />
-              <UBadge
-                v-if="analytics.mode"
-                :label="analytics.mode === 'trainer' ? 'Тренажёр' : (analytics.mode === 'simulation' ? 'Станция КЕГЭ' : 'Проверочная')"
-                :icon="analytics.mode === 'trainer' ? 'i-lucide-dumbbell' : (analytics.mode === 'simulation' ? 'i-lucide-monitor-check' : 'i-lucide-clipboard-check')"
-                :color="analytics.mode === 'trainer' ? 'primary' : (analytics.mode === 'simulation' ? 'info' : 'neutral')"
-                variant="subtle"
-              />
-              <span class="text-sm text-muted">
-                {{ analytics.variant_title ?? `Вариант #${analytics.test_template_id}` }}
-              </span>
-            </div>
-            <div class="flex flex-wrap items-center gap-3">
-              <UInput
-                v-model="search"
-                placeholder="Поиск по ученику"
-                icon="i-lucide-search"
-                aria-label="Поиск по ученику"
-                size="sm"
-                class="w-full sm:w-52"
-              />
-              <UButton
-                label="Обновить"
-                icon="i-lucide-refresh-cw"
-                color="neutral"
-                variant="soft"
-                size="sm"
-                :loading="loading"
-                @click="loadAnalytics()"
-              />
-              <div class="flex flex-wrap items-center gap-3 text-xs text-muted">
-                <span class="inline-flex items-center gap-1.5">
-                  <span class="size-3 rounded-xs bg-success" /> верно
-                </span>
-                <span class="inline-flex items-center gap-1.5">
-                  <span class="size-3 rounded-xs bg-warning" /> частично
-                </span>
-                <span class="inline-flex items-center gap-1.5">
-                  <span class="size-3 rounded-xs bg-error" /> неверно
-                </span>
-                <span class="inline-flex items-center gap-1.5">
-                  <span class="size-3 rounded-xs bg-elevated border border-default" /> нет ответа
-                </span>
-              </div>
-            </div>
-          </div>
-        </template>
-
-        <div
-          v-if="!scopedSubmissions.length"
-          class="py-10 text-center"
-        >
-          <UIcon
-            name="i-lucide-users"
-            class="size-10 text-muted mx-auto mb-3"
-          />
-          <p class="font-medium text-highlighted">
-            Никого нет
-          </p>
-          <p class="text-sm text-muted mt-1">
-            Вариант ещё никому не назначен в этом срезе.
-          </p>
-        </div>
-        <div
-          v-else-if="!displayedSubmissions.length"
-          class="py-10 text-center"
-        >
-          <UIcon
-            name="i-lucide-user-search"
-            class="size-10 text-muted mx-auto mb-3"
-          />
-          <p class="font-medium text-highlighted">
-            Ничего не найдено
-          </p>
-          <p class="text-sm text-muted mt-1">
-            Измените поисковый запрос.
-          </p>
-        </div>
-
-        <div
-          v-else
-          class="overflow-x-auto"
-        >
-          <table class="w-full border-separate border-spacing-0 text-sm">
-            <thead>
-              <tr>
-                <th class="sticky left-0 z-10 bg-default px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Ученик
-                </th>
-                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Балл
-                </th>
-                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Тест
-                </th>
-                <th
-                  v-for="task in analytics.tasks"
-                  :key="task.order"
-                  class="px-1 py-2 text-center text-xs font-medium text-muted"
-                  :title="`Задание ${task.order} (№${task.number})`"
-                >
-                  {{ task.order }}
-                </th>
-                <th class="px-3 py-2" />
-              </tr>
-            </thead>
-            <tbody>
-              <template
-                v-for="(submission, index) in displayedSubmissions"
-                :key="`${submission.assignment_id}-${submission.student_id}`"
-              >
-                <tr
-                  v-if="showGroupColumn && (index === 0 || displayedSubmissions[index - 1]?.group_name !== submission.group_name)"
-                  class="bg-elevated"
-                >
-                  <td
-                    :colspan="analytics.tasks.length + 4"
-                    class="px-3 py-1.5 text-xs font-semibold uppercase tracking-wide text-muted"
-                  >
-                    {{ submission.group_name ?? 'Без группы' }}
-                  </td>
-                </tr>
-                <tr>
-                  <td class="sticky left-0 z-10 bg-default px-3 py-2 whitespace-nowrap">
-                    <p class="font-medium text-highlighted">
-                      {{ submission.username }}
-                    </p>
-                    <p class="text-xs text-muted">
-                      <template v-if="submission.is_finished">
-                        Сдано · попыток: {{ submission.attempts_count }}
-                      </template>
-                      <template v-else-if="submission.has_attempt">
-                        В процессе · попыток: {{ submission.attempts_count }}
-                      </template>
-                      <template v-else>
-                        Не приступал
-                      </template>
-                    </p>
-                  </td>
-                  <td class="px-3 py-2 whitespace-nowrap font-mono text-toned">
-                    <template v-if="submission.score != null">
-                      {{ submission.score }}/{{ analytics.max_score }}
-                    </template>
-                    <template v-else>
-                      —
-                    </template>
-                  </td>
-                  <td class="px-3 py-2 whitespace-nowrap font-mono text-toned">
-                    <template v-if="submission.test_score != null">
-                      {{ submission.test_score }}
-                    </template>
-                    <template v-else>
-                      —
-                    </template>
-                  </td>
-                  <td
-                    v-for="task in analytics.tasks"
-                    :key="task.order"
-                    class="px-1 py-2"
-                  >
-                    <div class="flex min-w-12 flex-col items-center gap-1">
-                      <span
-                        class="block h-5 w-5 cursor-help rounded-xs"
-                        role="img"
-                        :class="statusColor(submission.statuses[String(task.order)])"
-                        :title="statusTitle(task.order, submission)"
-                        :aria-label="statusTitle(task.order, submission)"
-                      />
-                      <span
-                        v-if="!submission.is_finished && submission.mode !== 'trainer' && submission.answers?.[String(task.order)]"
-                        class="max-w-24 truncate text-[10px] text-muted"
-                        :title="submission.answers[String(task.order)]"
-                      >
-                        {{ submission.answers[String(task.order)] }}
-                      </span>
-                      <span
-                        v-if="!submission.is_finished && submission.mode !== 'trainer' && submission.statuses[String(task.order)]"
-                        class="text-[10px] font-medium"
-                        :class="statusTextColor(submission.statuses[String(task.order)])"
-                      >
-                        {{ statusLabel(submission.statuses[String(task.order)]) }}
-                      </span>
-                    </div>
-                  </td>
-                  <td class="px-3 py-2 text-right">
-                    <div class="flex items-center justify-end gap-1">
-                      <UButton
-                        v-if="hasCriteriaData"
-                        label="Критерии"
-                        icon="i-lucide-list-checks"
-                        color="neutral"
-                        variant="ghost"
-                        size="xs"
-                        @click="openStudentCriteria(submission)"
-                      />
-                      <UButton
-                        icon="i-lucide-chart-line"
-                        color="neutral"
-                        variant="ghost"
-                        size="xs"
-                        aria-label="Успеваемость ученика"
-                        title="Успеваемость ученика"
-                        @click="openStudentCard(submission)"
-                      />
-                      <UButton
-                        label="Разбор"
-                        icon="i-lucide-search"
-                        color="neutral"
-                        variant="ghost"
-                        size="xs"
-                        :disabled="!submission.has_attempt"
-                        @click="openReview(submission)"
-                      />
-                      <UButton
-                        label="Проверить"
-                        icon="i-lucide-clipboard-check"
-                        color="primary"
-                        variant="ghost"
-                        size="xs"
-                        :disabled="!submission.has_attempt"
-                        :to="reviewQueueLink(submission)"
-                      />
-                    </div>
-                  </td>
-                </tr>
-              </template>
-            </tbody>
-          </table>
-        </div>
-      </UCard>
-
-      <UCard v-if="criteriaLoading || hasCriteriaData">
+      <UCard v-if="criteriaScopeKey && (criteriaLoading || hasCriteriaData)">
         <template #header>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1766,6 +1176,12 @@ onMounted(() => {
               </h2>
               <p class="text-sm text-muted">
                 Где чаще всего теряются баллы по проверенным развёрнутым ответам.
+              </p>
+              <p
+                v-if="criteriaScopeNote"
+                class="mt-1 text-xs text-muted"
+              >
+                {{ criteriaScopeNote }}
               </p>
             </div>
             <UBadge
@@ -1929,6 +1345,17 @@ onMounted(() => {
         </UCard>
       </div>
 
+      <UAlert
+        v-if="studentsRefreshError && !studentsLoading"
+        color="warning"
+        variant="subtle"
+        icon="i-lucide-triangle-alert"
+        role="status"
+        title="Не удалось обновить сводку по ученикам"
+        :description="`Показаны последние загруженные данные. ${studentsRefreshError}`"
+        :actions="[{ label: 'Повторить', icon: 'i-lucide-refresh-cw', color: 'warning', variant: 'outline', onClick: () => loadStudents() }]"
+      />
+
       <div
         v-if="studentsLoading"
         class="flex items-center justify-center py-16"
@@ -1979,14 +1406,38 @@ onMounted(() => {
             <AnalyticsChartCard
               v-if="studentsData?.students.length"
               title="Кто уже приступил"
-              subtitle="Ученики с хотя бы одной попыткой и без попыток."
-              icon="i-lucide-pie-chart"
+              :subtitle="`Ученики с хотя бы одной попыткой: ${studentsActivity.active} из ${studentsActivity.total}. Знаменатель — все ученики выбранного среза.`"
+              icon="i-lucide-user-check"
             >
-              <AnalyticsDoughnutChart
-                :data="studentsActivityData"
-                :options="doughnutChartOptions()"
-                :height="270"
-              />
+              <div class="space-y-3 py-2">
+                <div class="flex flex-wrap items-baseline justify-between gap-2">
+                  <p class="text-3xl font-semibold text-highlighted">
+                    {{ studentsActivity.active }}<span class="text-base font-normal text-muted"> / {{ studentsActivity.total }}</span>
+                  </p>
+                  <UBadge
+                    :label="studentsActivity.percent == null ? '—' : `${studentsActivity.percent}% приступили`"
+                    color="success"
+                    variant="subtle"
+                  />
+                </div>
+                <div
+                  class="h-2.5 w-full overflow-hidden rounded-full bg-elevated"
+                  role="progressbar"
+                  :aria-valuenow="studentsActivity.active"
+                  aria-valuemin="0"
+                  :aria-valuemax="studentsActivity.total"
+                  :aria-label="`Приступили к заданиям: ${studentsActivity.active} из ${studentsActivity.total}`"
+                >
+                  <div
+                    class="h-full rounded-full bg-success transition-all"
+                    :style="{ width: `${studentsActivity.percent ?? 0}%` }"
+                  />
+                </div>
+                <div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+                  <span>Есть попытки: {{ studentsActivity.active }}</span>
+                  <span>Нет попыток: {{ studentsActivity.inactive }}</span>
+                </div>
+              </div>
             </AnalyticsChartCard>
           </div>
         </section>

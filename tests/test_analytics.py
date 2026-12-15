@@ -1,6 +1,13 @@
 """Тесты аналитики: /api/v1/analytics/*"""
 from datetime import datetime, timedelta
+from types import SimpleNamespace
+import uuid
 
+from sqlalchemy import select
+
+from app.core.database import AsyncSessionLocal
+from app.models.models import StudentAnswer, Task, TestAttempt, TestTemplate
+from app.services.analytics import answer_has_content
 from tests.conftest import (
     create_assignment,
     create_group,
@@ -552,3 +559,1380 @@ async def test_admin_can_view_group_tasks_statistics(
         headers=admin_headers,
     )
     assert resp.status_code == 200, resp.text
+
+
+# ------------------------------------------------------- ТЗ №3, этап 1 (analytics)
+
+
+async def _individual_assignment(client, headers, template_id, student_id: str) -> int:
+    resp = await client.post(
+        "/api/v1/assignments/",
+        json={"test_template_id": template_id, "student_id": student_id},
+        headers=headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
+
+
+async def _two_finished_attempts(client, headers, assignment_id, tasks):
+    scores = []
+    for answers in (["42", "ABC"], ["no", "ABC"]):
+        started = (
+            await client.post(
+                "/api/v1/attempts/start",
+                json={"assignment_id": assignment_id},
+                headers=headers,
+            )
+        ).json()
+        payload = [
+            {"task_id": t["task_id"], "user_answer": answers[i]}
+            for i, t in enumerate(started["tasks"][:2])
+        ]
+        resp = await client.post(
+            f"/api/v1/attempts/{started['attempt_id']}/submit",
+            json={"answers": payload},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+        scores.append((started["attempt_id"], started["tasks"]))
+    return scores
+
+
+async def test_variant_overview_contract_and_filters(
+    client, teacher_headers, admin_headers, make_user, auth_headers, enrolled_assignment
+):
+    """Новый контракт: контекст, KPI, матрица, сложность, распределение, пагинация."""
+    template_id = enrolled_assignment["test_template_id"]
+    student_id = await get_user_id("student")
+
+    # Индивидуальное назначение тому же ученику, который состоит в группе.
+    individual_id = await _individual_assignment(
+        client, teacher_headers, template_id, student_id
+    )
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"assignment_id": individual_id},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["context"]["assignment_id"] == individual_id
+    assert body["context"]["variant_title"]
+    assert body["attempt_rule"] == "last_finished"
+    assert body["best_by_task"] is False
+    assert body["denominator"]["students_count"] == 1
+    assert body["funnel"]["assigned"]["count"] == 1
+    assert body["funnel"]["assigned"]["total"] == 1
+    assert body["funnel"]["started"]["total"] == 1
+    assert body["funnel"]["finished"]["count"] == 0
+    assert body["matrix"]["tasks"][0]["number"] == 1
+    assert len(body["matrix"]["students"]) == 1
+    assert len(body["matrix"]["cells"]) == 1
+    assert body["distribution"]["total_finished"] == 0
+    assert body["pagination"] == {
+        "page": 1,
+        "page_size": 50,
+        "total_rows": 1,
+        "total_pages": 1,
+    }
+    assert set(body["tasks"][0]) >= {
+        "order", "number", "max_points", "earned_points", "max_points_total",
+        "raw_score_percent", "correct_count", "partial_count", "incorrect_count",
+        "no_answer_count", "pending_count", "mastery_percent",
+    }
+    assert body["tasks"][0]["raw_score_percent"] is None
+    assert body["tasks"][0]["mastery_percent"] is None
+
+    # "Без группы": индивидуальное назначение включается, хотя ученик в группе.
+    no_group = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"without_group": "true"},
+        headers=teacher_headers,
+    )
+    assert no_group.status_code == 200, no_group.text
+    assert no_group.json()["denominator"]["students_count"] == 1
+    assert no_group.json()["submissions"][0]["assignment_id"] == individual_id
+
+    # Групповое назначение по-прежнему отделяется от индивидуального.
+    in_group = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"group_id": enrolled_assignment["group_id"]},
+        headers=teacher_headers,
+    )
+    assert in_group.json()["submissions"][0]["assignment_id"] == enrolled_assignment["assignment_id"]
+
+    # Выбранные ученики + лимиты.
+    selected = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"student_ids": student_id},
+        headers=teacher_headers,
+    )
+    assert selected.status_code == 200, selected.text
+    assert selected.json()["context"]["student_ids"] == [student_id]
+    assert selected.json()["denominator"]["students_count"] == 2  # обе цели одного ученика
+
+    too_big = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"page_size": 201},
+        headers=teacher_headers,
+    )
+    assert too_big.status_code == 422
+
+    paged = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"page": 2, "page_size": 1},
+        headers=teacher_headers,
+    )
+    assert paged.json()["pagination"]["total_pages"] == 2
+    assert len(paged.json()["students"]) == 1
+
+
+async def test_variant_overview_attempt_rules_best_by_task_and_pending(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Все правила выбора попыток, best_by_task без attempt_id и pending вне знаменателя."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    attempts = await _two_finished_attempts(
+        client, student_headers, assignment_id, enrolled_assignment["tasks"]
+    )
+    first_id, second_id = attempts[0][0], attempts[1][0]
+
+    async def overview(params):
+        resp = await client.get(
+            f"/api/v1/analytics/variants/{template_id}/overview",
+            params=params,
+            headers=teacher_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    last = await overview({"attempt_rule": "last_finished"})
+    assert last["submissions"][0]["attempt_id"] == str(second_id)
+    assert last["submissions"][0]["score"] == 1.0
+    assert last["submissions"][0]["attempts_count"] == 2
+    assert last["submissions"][0]["period_attempts_count"] == 2
+    assert last["submissions"][0]["selected_attempts_count"] == 1
+    assert last["denominator"]["attempts_count"] == 2
+    assert last["denominator"]["period_attempts_count"] == 2
+    assert last["denominator"]["selected_attempts_count"] == 1
+
+    first = await overview({"attempt_rule": "first_finished"})
+    assert first["submissions"][0]["attempt_id"] == str(first_id)
+    assert first["submissions"][0]["score"] == 2.0
+
+    best = await overview({"attempt_rule": "best_finished"})
+    assert best["submissions"][0]["attempt_id"] == str(first_id)
+    assert best["submissions"][0]["score"] == 2.0
+
+    all_rows = await overview({"attempt_rule": "all"})
+    assert all_rows["pagination"]["total_rows"] == 2
+    assert {r["attempt_id"] for r in all_rows["students"]} == {str(first_id), str(second_id)}
+    assert all_rows["distribution"]["total_finished"] == 2
+    assert all(r["attempts_count"] == 1 for r in all_rows["students"])
+    assert all(r["period_attempts_count"] == 2 for r in all_rows["students"])
+    assert all(r["selected_attempts_count"] == 1 for r in all_rows["students"])
+    assert all(r["all_time_attempts_count"] == 2 for r in all_rows["students"])
+    assert all_rows["denominator"]["attempts_count"] == 2
+    assert all_rows["denominator"]["period_attempts_count"] == 2
+    assert all_rows["denominator"]["selected_attempts_count"] == 2
+    assert all_rows["denominator"]["attempts_all_time_count"] == 2
+
+    best_tasks = await overview({"best_by_task": "true"})
+    assert best_tasks["best_by_task"] is True
+    assert best_tasks["submissions"][0]["attempt_id"] is None
+    assert best_tasks["submissions"][0]["period_attempts_count"] == 2
+    assert best_tasks["submissions"][0]["selected_attempts_count"] == 2
+    assert best_tasks["denominator"]["selected_attempts_count"] == 2
+    assert best_tasks["pagination"]["total_rows"] == 1
+    cells = best_tasks["matrix"]["cells"]
+    row_key = next(iter(cells))
+    assert cells[row_key]["1"]["points"] == 1.0
+    assert cells[row_key]["2"]["points"] == 1.0
+    assert cells[row_key]["1"]["attempt_id"] is None
+
+    # Pending-ответ второй попытки по заданию 1 не попадает в graded-знаменатель.
+    async with AsyncSessionLocal() as session:
+        task_id = attempts[0][1][0]["task_id"]
+        result = await session.execute(
+            select(StudentAnswer).where(
+                StudentAnswer.attempt_id == second_id,
+                StudentAnswer.task_id == task_id,
+            )
+        )
+        answer = result.scalar_one()
+        answer.status = "на_проверке"
+        answer.points = 0
+        await session.commit()
+
+    pending = await overview({"attempt_rule": "last_finished"})
+    assert pending["submissions"][0]["status"] == "pending_review"
+    task_one = next(t for t in pending["tasks"] if t["number"] == 1)
+    assert task_one["pending_count"] == 1
+    # Оценённым осталось только задание 2 первой/второй попытки (1 баланс).
+    assert task_one["earned_points"] == 0
+    assert task_one["max_points_total"] == 0
+    assert task_one["raw_score_percent"] is None
+    task_two = next(t for t in pending["tasks"] if t["number"] == 2)
+    assert task_two["max_points_total"] == 1
+    assert task_two["raw_score_percent"] == 100.0
+
+
+async def test_variant_overview_selected_students_idor_and_status_filter(
+    client, teacher_headers, admin_headers, make_user, enrolled_assignment
+):
+    """Чужой ученик по student_ids → 403; админ видит; status-фильтр работает."""
+    template_id = enrolled_assignment["test_template_id"]
+    await make_user("outsider", "outsiderpass", "student")
+    outsider_id = await get_user_id("outsider")
+
+    forbidden = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"student_ids": outsider_id},
+        headers=teacher_headers,
+    )
+    assert forbidden.status_code == 403
+
+    as_admin = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"student_ids": outsider_id},
+        headers=admin_headers,
+    )
+    assert as_admin.status_code == 200, as_admin.text
+    assert as_admin.json()["denominator"]["students_count"] == 0
+
+    not_started = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"status": "not_started"},
+        headers=teacher_headers,
+    )
+    assert not_started.status_code == 200
+    assert not_started.json()["denominator"]["students_count"] == 1
+
+    finished_only = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"status": "finished", "date_from": "2020-01-01", "date_to": "2030-01-01"},
+        headers=teacher_headers,
+    )
+    assert finished_only.status_code == 200
+    assert finished_only.json()["pagination"]["total_rows"] == 0
+    assert finished_only.json()["context"]["date_from"] == "2020-01-01"
+
+
+async def test_legacy_group_tasks_stats_compatible_with_new_params(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Legacy-форма ответа сохранена, новые параметры опциональны."""
+    assigned = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        headers=teacher_headers,
+    )
+    assert assigned.status_code == 200
+    body = assigned.json()
+    assert body["group_id"] == enrolled_assignment["group_id"]
+    assert body["tasks_statistics"] == []
+
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": enrolled_assignment["assignment_id"]},
+            headers=student_headers,
+        )
+    ).json()
+    answers_map = {
+        str(started["tasks"][0]["task_id"]): "42",
+        str(started["tasks"][1]["task_id"]): "no",
+    }
+    submitted = await client.post(
+        f"/api/v1/attempts/{started['attempt_id']}/submit",
+        json={
+            "answers": [
+                {
+                    "task_id": t["task_id"],
+                    "user_answer": answers_map.get(str(t["task_id"]), ""),
+                }
+                for t in started["tasks"]
+            ]
+        },
+        headers=student_headers,
+    )
+    assert submitted.status_code == 200, submitted.text
+
+    legacy = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        headers=teacher_headers,
+    )
+    stats = {s["task_number"]: s for s in legacy.json()["tasks_statistics"]}
+    assert stats[1]["success_rate_percent"] == 100.0
+    assert stats[2]["success_rate_percent"] == 0.0
+    assert set(stats[1]) >= {
+        "subject", "task_number", "total_answers", "correct_answers",
+        "success_rate_percent", "points_earned", "points_max", "score_ratio_percent",
+    }
+
+    with_rule = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        params={
+            "attempt_rule": "last_finished",
+            "date_from": "2020-01-01",
+            "date_to": "2030-01-01",
+        },
+        headers=teacher_headers,
+    )
+    assert with_rule.status_code == 200, with_rule.text
+    assert with_rule.json()["attempt_rule"] == "last_finished"
+    assert with_rule.json()["tasks_statistics"]
+
+    invalid = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        params={"attempt_rule": "unknown"},
+        headers=teacher_headers,
+    )
+    assert invalid.status_code == 422
+
+
+async def _update_answer(attempt_id: str, task_id: str, **values) -> None:
+    async with AsyncSessionLocal() as session:
+        result = await session.execute(
+            select(StudentAnswer).where(
+                StudentAnswer.attempt_id == attempt_id,
+                StudentAnswer.task_id == task_id,
+            )
+        )
+        answer = result.scalar_one()
+        for key, value in values.items():
+            setattr(answer, key, value)
+        await session.commit()
+
+
+def test_answer_has_content_variants():
+    """file/code/comment/payload/attachments/баллы считаются ответом, пустой payload — нет."""
+    blank = SimpleNamespace(
+        user_answer="", code=None, comment=None, payload={},
+        points=0.0, is_correct=False, status="incorrect",
+    )
+    assert answer_has_content(blank) is False
+    assert answer_has_content(SimpleNamespace(**{**vars(blank), "payload": {"selected": []}})) is False
+    assert answer_has_content(blank, has_attachments=True) is True
+    assert answer_has_content(SimpleNamespace(**{**vars(blank), "code": "print(1)"})) is True
+    assert answer_has_content(SimpleNamespace(**{**vars(blank), "comment": "см. фото"})) is True
+    assert answer_has_content(SimpleNamespace(**{**vars(blank), "payload": {"selected": ["A"]}})) is True
+    assert answer_has_content(SimpleNamespace(**{**vars(blank), "points": 1.0})) is True
+    assert answer_has_content(SimpleNamespace(**{**vars(blank), "is_correct": True})) is True
+
+
+async def test_variant_overview_code_comment_only_not_no_answer(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Ответ только кодом/комментарием не превращается в no_answer."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={
+            "answers": [
+                {"task_id": t1, "user_answer": "wrong"},
+                {"task_id": t2, "user_answer": "wrong"},
+            ]
+        },
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    await _update_answer(attempt_id, t1, user_answer="", code="print(42)")
+    await _update_answer(attempt_id, t2, user_answer="", payload={}, comment="см. фото")
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    cells = body["submissions"][0]["cells"]
+    assert cells["1"]["status"] == "incorrect"
+    assert cells["2"]["status"] == "incorrect"
+    assert all(t["no_answer_count"] == 0 for t in body["tasks"])
+
+
+async def test_variant_overview_pending_best_by_task_denominator(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """best_by_task: pending вне graded-знаменателя, raw и distribution по graded."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={
+            "answers": [
+                {"task_id": t1, "user_answer": "42"},
+                {"task_id": t2, "user_answer": "ABC"},
+            ]
+        },
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    await _update_answer(
+        attempt_id, t1, status="на_проверке", points=0.0, is_correct=False,
+    )
+
+    async with AsyncSessionLocal() as session:
+        before_attempts = len((await session.execute(select(TestAttempt.id))).scalars().all())
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"best_by_task": "true"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    submission = body["submissions"][0]
+    assert submission["attempt_id"] is None
+    assert submission["score"] == 1.0
+    assert submission["graded_max_score"] == 1.0
+    assert submission["raw_score_percent"] == 100.0
+    task1 = next(t for t in body["tasks"] if t["number"] == 1)
+    task2 = next(t for t in body["tasks"] if t["number"] == 2)
+    assert task1["pending_count"] == 1
+    assert task1["max_points_total"] == 0
+    assert task1["raw_score_percent"] is None
+    assert task2["max_points_total"] == 1
+    assert task2["raw_score_percent"] == 100.0
+    assert body["distribution"]["total_finished"] == 1
+    assert body["distribution"]["primary"] == [{"bucket": "1", "count": 1, "total": 1}]
+
+    async with AsyncSessionLocal() as session:
+        after_attempts = len((await session.execute(select(TestAttempt.id))).scalars().all())
+    assert after_attempts == before_attempts
+
+
+async def test_variant_overview_counts_respect_period(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """attempts_count/has_attempt/submissions_count согласованы с периодом; all_time отдельно."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    submit = await client.post(
+        f"/api/v1/attempts/{started['attempt_id']}/submit",
+        json={"answers": [{"task_id": started["tasks"][0]["task_id"], "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+
+    outside = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"date_from": "2099-01-01", "date_to": "2099-12-31"},
+        headers=teacher_headers,
+    )
+    assert outside.status_code == 200, outside.text
+    row = outside.json()["submissions"][0]
+    assert row["status"] == "not_started"
+    assert row["has_attempt"] is False
+    assert row["attempts_count"] == 0
+    assert row["period_attempts_count"] == 0
+    assert row["selected_attempts_count"] == 0
+    assert row["all_time_attempts_count"] == 1
+    assert outside.json()["submissions_count"] == 0
+    assert outside.json()["denominator"]["period_attempts_count"] == 0
+    assert outside.json()["denominator"]["selected_attempts_count"] == 0
+
+    inside = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert inside.status_code == 200, inside.text
+    row = inside.json()["submissions"][0]
+    assert row["has_attempt"] is True
+    assert row["attempts_count"] == 1
+    assert row["period_attempts_count"] == 1
+    assert row["selected_attempts_count"] == 1
+    assert row["all_time_attempts_count"] == 1
+    assert inside.json()["submissions_count"] == 1
+    assert inside.json()["denominator"]["period_attempts_count"] == 1
+    assert inside.json()["denominator"]["selected_attempts_count"] == 1
+
+
+async def test_variant_legacy_default_mode_all_and_overview_control(
+    client, teacher_headers, enrolled_assignment
+):
+    """Legacy /variants/{id} без mode видит trainer; /overview по умолчанию control."""
+    template_id = enrolled_assignment["test_template_id"]
+    trainer = await client.post(
+        "/api/v1/assignments/",
+        json={
+            "test_template_id": template_id,
+            "group_id": enrolled_assignment["group_id"],
+            "mode": "trainer",
+        },
+        headers=teacher_headers,
+    )
+    assert trainer.status_code == 201, trainer.text
+
+    legacy = await client.get(
+        f"/api/v1/analytics/variants/{template_id}",
+        headers=teacher_headers,
+    )
+    assert legacy.status_code == 200, legacy.text
+    legacy_modes = {row["mode"] for row in legacy.json()["submissions"]}
+    assert "trainer" in legacy_modes
+    assert "exam" in legacy_modes
+
+    overview = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert overview.status_code == 200, overview.text
+    overview_modes = {row["mode"] for row in overview.json()["submissions"]}
+    assert overview_modes == {"exam"}
+
+
+async def test_empty_pending_and_whitespace_payload_ignored_everywhere(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Пустой pending/пробельный payload не считается содержимым ни в одном endpoint."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    task_id = started["tasks"][0]["task_id"]
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={"answers": [{"task_id": task_id, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+    await _update_answer(
+        attempt_id,
+        task_id,
+        user_answer="",
+        code=None,
+        comment=None,
+        payload={"selected": ["   "]},
+        status="на_проверке",
+        points=0.0,
+        is_correct=False,
+    )
+
+    overview = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert overview.status_code == 200, overview.text
+    body = overview.json()
+    assert body["students"][0]["status"] != "pending_review"
+    assert body["students"][0]["pending_count"] == 0
+    task_meta = next(t for t in body["tasks"] if t["number"] == 1)
+    assert task_meta["pending_count"] == 0
+    assert task_meta["no_answer_count"] == 1
+
+    stats = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        headers=teacher_headers,
+    )
+    assert stats.status_code == 200, stats.text
+    assert stats.json()["tasks_statistics"] == []
+
+    student_id = await get_user_id("student")
+    mastery = await client.get(
+        "/api/v1/analytics/task-mastery",
+        params={"subject": "informatics", "scope": "student", "student_id": student_id},
+        headers=teacher_headers,
+    )
+    assert mastery.status_code == 200, mastery.text
+    assert mastery.json()["numbers"] == []
+
+
+async def test_group_tasks_stats_pending_only_not_zero(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Pending-only tasks-stats не показывает 0%, отдаёт pending_count отдельно."""
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": enrolled_assignment["assignment_id"]},
+            headers=student_headers,
+        )
+    ).json()
+    t1 = started["tasks"][0]["task_id"]
+    submit = await client.post(
+        f"/api/v1/attempts/{started['attempt_id']}/submit",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+    await _update_answer(
+        started["attempt_id"], t1, status="на_проверке", points=0.0, is_correct=False,
+    )
+
+    resp = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    stats = {item["task_number"]: item for item in resp.json()["tasks_statistics"]}
+    assert stats[1]["total_answers"] == 0
+    assert stats[1]["pending_count"] == 1
+    assert stats[1]["success_rate_percent"] is None
+    assert stats[1]["score_ratio_percent"] is None
+
+
+async def test_variant_overview_variant_access_and_date_validation(
+    client, admin_headers, teacher_headers, teacher2_headers, seeded_variant, enrolled_assignment
+):
+    """Доступ к варианту проверяется до выдачи correct_answer; date_from <= date_to."""
+    private_import = await client.post("/api/v1/tasks/import/999", headers=admin_headers)
+    assert private_import.status_code == 201, private_import.text
+    private_template_id = private_import.json()["test_template_id"]
+
+    forbidden = await client.get(
+        f"/api/v1/analytics/variants/{private_template_id}/overview",
+        headers=teacher2_headers,
+    )
+    assert forbidden.status_code == 403
+
+    as_admin = await client.get(
+        f"/api/v1/analytics/variants/{private_template_id}/overview",
+        headers=admin_headers,
+    )
+    assert as_admin.status_code == 200, as_admin.text
+
+    bad_overview = await client.get(
+        f"/api/v1/analytics/variants/{private_template_id}/overview",
+        params={"date_from": "2026-02-01", "date_to": "2026-01-01"},
+        headers=admin_headers,
+    )
+    assert bad_overview.status_code == 422
+
+    bad_legacy = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        params={"date_from": "2026-02-01", "date_to": "2026-01-01"},
+        headers=teacher_headers,
+    )
+    assert bad_legacy.status_code == 422
+
+
+async def test_variant_overview_normal_row_graded_denominator_excludes_pending(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Обычная строка: raw/graded_max/distribution по graded-ячейкам, pending отдельно."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    attempt_id = started["attempt_id"]
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    submit = await client.post(
+        f"/api/v1/attempts/{attempt_id}/submit",
+        json={
+            "answers": [
+                {"task_id": t1, "user_answer": "42"},
+                {"task_id": t2, "user_answer": "ABC"},
+            ]
+        },
+        headers=student_headers,
+    )
+    assert submit.status_code == 200, submit.text
+    await _update_answer(attempt_id, t1, status="на_проверке", points=0.0, is_correct=False)
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    row = body["students"][0]
+    assert row["status"] == "pending_review"
+    assert row["score"] == 1.0
+    assert row["graded_max_score"] == 1.0
+    assert row["raw_score_percent"] == 100.0
+    assert row["pending_count"] == 1
+    assert row["max_score"] == 2
+    assert body["distribution"]["total_finished"] == 1
+    assert body["distribution"]["primary"] == [{"bucket": "1", "count": 1, "total": 1}]
+    assert body["funnel"]["pending_review"] == {"count": 1, "total": 1}
+    assert body["funnel"]["reviewed"] == {"count": 0, "total": 1}
+
+    await _update_answer(attempt_id, t2, status="на_проверке", points=0.0, is_correct=False)
+    all_pending = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert all_pending.status_code == 200, all_pending.text
+    body = all_pending.json()
+    row = body["students"][0]
+    assert row["score"] is None
+    assert row["graded_max_score"] is None
+    assert row["raw_score_percent"] is None
+    assert row["status"] == "pending_review"
+    assert body["distribution"]["total_finished"] == 0
+    assert body["funnel"]["pending_review"] == {"count": 1, "total": 1}
+    assert body["funnel"]["reviewed"] == {"count": 0, "total": 1}
+
+
+async def test_variant_overview_funnel_all_and_best_by_task_pending_in_other_attempt(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Pending в другой завершённой попытке учитывается в funnel для all/best_by_task."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    first = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    first_id = first["attempt_id"]
+    t1, t2 = first["tasks"][0]["task_id"], first["tasks"][1]["task_id"]
+    assert (
+        await client.post(
+            f"/api/v1/attempts/{first_id}/submit",
+            json={
+                "answers": [
+                    {"task_id": t1, "user_answer": "42"},
+                    {"task_id": t2, "user_answer": "ABC"},
+                ]
+            },
+            headers=student_headers,
+        )
+    ).status_code == 200
+    second = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    second_id = second["attempt_id"]
+    assert (
+        await client.post(
+            f"/api/v1/attempts/{second_id}/submit",
+            json={"answers": [{"task_id": t2, "user_answer": "ABC"}]},
+            headers=student_headers,
+        )
+    ).status_code == 200
+    await _update_answer(first_id, t1, status="на_проверке", points=0.0, is_correct=False)
+
+    async def overview(params):
+        resp = await client.get(
+            f"/api/v1/analytics/variants/{template_id}/overview",
+            params=params,
+            headers=teacher_headers,
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    all_rows = await overview({"attempt_rule": "all"})
+    assert all_rows["funnel"]["pending_review"] == {"count": 1, "total": 2}
+    assert all_rows["funnel"]["reviewed"] == {"count": 1, "total": 2}
+    assert all_rows["funnel"]["finished"] == {"count": 1, "total": 1}
+
+    best = await overview({"best_by_task": "true"})
+    assert best["students"][0]["status"] == "pending_review"
+    assert best["funnel"]["pending_review"] == {"count": 1, "total": 1}
+    assert best["funnel"]["reviewed"] == {"count": 0, "total": 1}
+
+
+async def test_variant_overview_best_by_task_pending_separate_from_graded(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """best_by_task: pending из другой попытки не теряется при наличии graded."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    first = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    first_id = first["attempt_id"]
+    t1, t2 = first["tasks"][0]["task_id"], first["tasks"][1]["task_id"]
+    assert (
+        await client.post(
+            f"/api/v1/attempts/{first_id}/submit",
+            json={
+                "answers": [
+                    {"task_id": t1, "user_answer": "42"},
+                    {"task_id": t2, "user_answer": "ABC"},
+                ]
+            },
+            headers=student_headers,
+        )
+    ).status_code == 200
+    second = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    second_id = second["attempt_id"]
+    assert (
+        await client.post(
+            f"/api/v1/attempts/{second_id}/submit",
+            json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+            headers=student_headers,
+        )
+    ).status_code == 200
+    await _update_answer(second_id, t1, status="на_проверке", points=0.0, is_correct=False)
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"best_by_task": "true"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    row = body["students"][0]
+    assert row["status"] == "pending_review"
+    assert row["result_status"] == "pending_review"
+    assert row["pending_count"] == 1
+    assert body["funnel"]["pending_review"] == {"count": 1, "total": 1}
+    assert body["funnel"]["reviewed"] == {"count": 0, "total": 1}
+    task_one = next(t for t in body["tasks"] if t["number"] == 1)
+    assert task_one["pending_count"] == 1
+    assert task_one["correct_count"] == 1
+    assert task_one["max_points_total"] == 1
+    assert task_one["raw_score_percent"] == 100.0
+    cell = next(iter(body["matrix"]["cells"].values()))["1"]
+    assert cell["status"] == "correct"
+    assert cell["points"] == 1.0
+
+
+async def test_variant_overview_finished_then_in_progress_separates_result_and_live(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Старая завершённая + новая in_progress: live in_progress, результат по завершённой."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    finished = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    finished_id = finished["attempt_id"]
+    t1, t2 = finished["tasks"][0]["task_id"], finished["tasks"][1]["task_id"]
+    assert (
+        await client.post(
+            f"/api/v1/attempts/{finished_id}/submit",
+            json={
+                "answers": [
+                    {"task_id": t1, "user_answer": "42"},
+                    {"task_id": t2, "user_answer": "ABC"},
+                ]
+            },
+            headers=student_headers,
+        )
+    ).status_code == 200
+    live = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    live_id = live["attempt_id"]
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    row = body["students"][0]
+    assert row["status"] == "in_progress"
+    assert row["live_status"] == "in_progress"
+    assert row["result_status"] == "finished"
+    assert row["attempt_id"] == finished_id
+    assert row["live_attempt_id"] == live_id
+    assert row["score"] == 2.0
+    assert row["raw_score_percent"] == 100.0
+    assert body["submissions"][0]["cells"]["1"]["status"] == "correct"
+    assert body["submissions"][0]["is_finished"] is True
+    assert body["funnel"]["in_progress"] == {"count": 1, "total": 1}
+    assert body["funnel"]["started"] == {"count": 1, "total": 1}
+    assert body["funnel"]["finished"] == {"count": 1, "total": 1}
+    # Live-черновик не добавляет строку в расчёт метрик: учитывается выбранная завершённая попытка.
+    assert body["denominator"]["rows_count"] == 1
+    assert body["denominator"]["metrics_rows_count"] == 1
+
+    in_progress = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"status": "in_progress"},
+        headers=teacher_headers,
+    )
+    assert in_progress.status_code == 200, in_progress.text
+    assert in_progress.json()["pagination"]["total_rows"] == 1
+    assert in_progress.json()["students"][0]["attempt_id"] == finished_id
+
+
+async def test_variant_overview_in_progress_only_draft_does_not_affect_metrics(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """Черновик без завершённых попыток: live-ячейки/статусы есть, метрики пусты."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    draft_id = started["attempt_id"]
+    t1 = started["tasks"][0]["task_id"]
+    save = await client.put(
+        f"/api/v1/attempts/{draft_id}/answers",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert save.status_code == 200, save.text
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    row = body["students"][0]
+    assert row["status"] == "in_progress"
+    assert row["result_status"] == "in_progress"
+    assert row["live_status"] == "in_progress"
+    assert row["attempt_id"] == draft_id
+    assert row["live_attempt_id"] == draft_id
+    assert row["score"] is None
+    assert row["pending_count"] == 0
+    assert body["submissions"][0]["is_finished"] is False
+
+    # Live-ячейка черновика сохраняется для просмотра учителем.
+    cell = body["matrix"]["cells"][row["row_key"]]["1"]
+    assert cell["status"] == "correct"
+    assert cell["points"] == 1.0
+    assert cell["answer"] == "42"
+    assert cell["attempt_id"] == draft_id
+
+    # Метрики задач/raw/mastery не искажаются черновиком.
+    for task in body["tasks"]:
+        assert task["earned_points"] == 0.0
+        assert task["max_points_total"] == 0.0
+        assert task["raw_score_percent"] is None
+        assert task["correct_count"] == 0
+        assert task["partial_count"] == 0
+        assert task["incorrect_count"] == 0
+        assert task["no_answer_count"] == 0
+        assert task["pending_count"] == 0
+        assert task["mastery_percent"] is None
+    assert body["distribution"]["total_finished"] == 0
+    assert body["distribution"]["primary"] == []
+    assert body["funnel"]["started"] == {"count": 1, "total": 1}
+    assert body["funnel"]["in_progress"] == {"count": 1, "total": 1}
+    assert body["funnel"]["finished"] == {"count": 0, "total": 1}
+    assert body["funnel"]["pending_review"] == {"count": 0, "total": 0}
+    assert body["funnel"]["reviewed"] == {"count": 0, "total": 0}
+    # Live-строка остаётся в матрице/воронке, но не входит в строки расчёта метрик.
+    assert body["denominator"]["rows_count"] == 1
+    assert body["denominator"]["metrics_rows_count"] == 0
+    assert body["pagination"]["total_rows"] == 1
+
+    filtered = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"status": "in_progress"},
+        headers=teacher_headers,
+    )
+    assert filtered.status_code == 200, filtered.text
+    filtered_body = filtered.json()
+    assert filtered_body["pagination"]["total_rows"] == 1
+    assert filtered_body["students"][0]["attempt_id"] == draft_id
+    assert filtered_body["denominator"]["metrics_rows_count"] == 0
+    assert all(t["max_points_total"] == 0.0 for t in filtered_body["tasks"])
+    assert all(t["mastery_percent"] is None for t in filtered_body["tasks"])
+
+
+async def test_variant_overview_draft_student_does_not_increase_metrics_rows(
+    client, student_headers, teacher_headers, make_user, auth_headers, enrolled_assignment
+):
+    """Завершённая строка + live-черновик другого ученика: метрики считают только 1 строку."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    t1 = started["tasks"][0]["task_id"]
+    submitted = await client.post(
+        f"/api/v1/attempts/{started['attempt_id']}/submit",
+        json={"answers": [{"task_id": t1, "user_answer": "42"}]},
+        headers=student_headers,
+    )
+    assert submitted.status_code == 200, submitted.text
+
+    before = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert before.status_code == 200, before.text
+    before_body = before.json()
+    assert before_body["denominator"]["metrics_rows_count"] == 1
+
+    draft_username, draft_password = await make_user("draft_student", "draftpass", "student")
+    draft_headers = await auth_headers(draft_username, draft_password)
+    code = await get_group_invite_code(client, teacher_headers, enrolled_assignment["group_id"])
+    joined = await client.post(
+        "/api/v1/groups/join", json={"invite_code": code}, headers=draft_headers
+    )
+    assert joined.status_code == 200, joined.text
+    draft = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=draft_headers,
+        )
+    ).json()
+    draft_t1 = draft["tasks"][0]["task_id"]
+    saved = await client.put(
+        f"/api/v1/attempts/{draft['attempt_id']}/answers",
+        json={"answers": [{"task_id": draft_t1, "user_answer": "42"}]},
+        headers=draft_headers,
+    )
+    assert saved.status_code == 200, saved.text
+
+    after = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert after.status_code == 200, after.text
+    body = after.json()
+    # Draft остаётся live-строкой в матрице и воронке, но не входит в расчёт метрик.
+    assert body["denominator"]["rows_count"] == 2
+    assert body["denominator"]["metrics_rows_count"] == 1
+    assert body["funnel"]["started"] == {"count": 2, "total": 2}
+    assert body["funnel"]["in_progress"] == {"count": 1, "total": 2}
+    assert body["funnel"]["finished"] == {"count": 1, "total": 2}
+    assert len(body["matrix"]["students"]) == 2
+    draft_row = next(r for r in body["students"] if r["username"] == "draft_student")
+    assert draft_row["status"] == "in_progress"
+    assert draft_row["attempt_id"] == draft["attempt_id"]
+    draft_cell = body["matrix"]["cells"][draft_row["row_key"]]["1"]
+    assert draft_cell["status"] == "correct"
+    assert draft_cell["answer"] == "42"
+    task_one = next(t for t in body["tasks"] if t["number"] == 1)
+    assert task_one["correct_count"] == 1
+    assert task_one["max_points_total"] == 1.0
+
+
+async def test_without_group_hides_assignment_group_membership(
+    client, teacher_headers, auth_headers, make_user, enrolled_assignment
+):
+    """В «без группы» ученик с попыткой по групп. назначению не показывается участником."""
+    outsider_username, outsider_password = await make_user(
+        "outside_group", "outsidepass", "student"
+    )
+    outsider_id = await get_user_id(outsider_username)
+    template_id = enrolled_assignment["test_template_id"]
+    group_id = enrolled_assignment["group_id"]
+    # Делаем ученика доступным учителю через другую его группу (created_by/группа).
+    other_group_id = await create_group(client, teacher_headers, "Другая группа")
+    code = await get_group_invite_code(client, teacher_headers, other_group_id)
+    outsider_headers = await auth_headers(outsider_username, outsider_password)
+    joined = await client.post(
+        "/api/v1/groups/join", json={"invite_code": code}, headers=outsider_headers
+    )
+    assert joined.status_code == 200, joined.text
+    # Гарантируем, что assignment_id != group_id, чтобы проверка assignment_group_id
+    # не проходила случайно на совпавших числах из разных последовательностей.
+    assignment_id = enrolled_assignment["assignment_id"]
+    while assignment_id == group_id:
+        assignment_id = await create_assignment(client, teacher_headers, template_id, group_id)
+    assert assignment_id != group_id
+    async with AsyncSessionLocal() as session:
+        now = datetime.utcnow()
+        session.add(
+            TestAttempt(
+                test_template_id=template_id,
+                student_id=uuid.UUID(outsider_id),
+                assignment_id=assignment_id,
+                started_at=now - timedelta(minutes=10),
+                finished_at=now,
+                score=0.0,
+            )
+        )
+        await session.commit()
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"without_group": "true"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    rows = [r for r in body["students"] if str(r["student_id"]) == outsider_id]
+    assert len(rows) == 1
+    assert rows[0]["group_id"] is None
+    assert rows[0]["group_name"] is None
+    assert rows[0]["assignment_group_id"] == group_id
+    assert rows[0]["assignment_id"] == assignment_id
+    matrix_rows = [r for r in body["matrix"]["students"] if str(r["student_id"]) == outsider_id]
+    assert len(matrix_rows) == 1
+    assert matrix_rows[0]["group_id"] is None
+    assert matrix_rows[0]["assignment_group_id"] == group_id
+    assert matrix_rows[0]["assignment_id"] == assignment_id
+
+
+async def test_without_group_excludes_foreign_student_outside_teacher_scope(
+    client, teacher_headers, admin_headers, make_user, enrolled_assignment
+):
+    """Чужой ученик с попыткой по назначению не попадает в срез «без группы» учителя."""
+    outsider_username, _ = await make_user("foreign_group_student", "foreignpass", "student")
+    outsider_id = await get_user_id(outsider_username)
+    template_id = enrolled_assignment["test_template_id"]
+    assignment_id = enrolled_assignment["assignment_id"]
+    async with AsyncSessionLocal() as session:
+        now = datetime.utcnow()
+        session.add(
+            TestAttempt(
+                test_template_id=template_id,
+                student_id=uuid.UUID(outsider_id),
+                assignment_id=assignment_id,
+                started_at=now - timedelta(minutes=10),
+                finished_at=now,
+                score=0.0,
+            )
+        )
+        await session.commit()
+
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"without_group": "true"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert not [
+        r for r in body["students"] if str(r["student_id"]) == outsider_id
+    ]
+    assert not [
+        r for r in body["matrix"]["students"] if str(r["student_id"]) == outsider_id
+    ]
+
+    # Админ видит всех учеников, включая чужого для учителя.
+    as_admin = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        params={"without_group": "true"},
+        headers=admin_headers,
+    )
+    assert as_admin.status_code == 200, as_admin.text
+    assert any(
+        str(r["student_id"]) == outsider_id
+        for r in as_admin.json()["students"]
+    )
+
+
+async def test_tasks_stats_attempt_rule_groups_null_assignment_by_template(
+    client, teacher_headers, enrolled_assignment
+):
+    """assignment_id=NULL: last_finished выбирает попытку отдельно по каждому варианту."""
+    student_id = uuid.UUID(await get_user_id("student"))
+    now = datetime.utcnow()
+    async with AsyncSessionLocal() as session:
+        template_a = TestTemplate(
+            title="Null assignment A", subject="informatics", is_public=True,
+        )
+        template_b = TestTemplate(
+            title="Null assignment B", subject="informatics", is_public=True,
+        )
+        session.add_all([template_a, template_b])
+        await session.flush()
+        task_a = Task(
+            subject="informatics", number=1, exam_number=1,
+            text="<p>A</p>", key="1", max_score=1,
+        )
+        task_b = Task(
+            subject="informatics", number=1, exam_number=1,
+            text="<p>B</p>", key="1", max_score=1,
+        )
+        session.add_all([task_a, task_b])
+        await session.flush()
+        attempt_a = TestAttempt(
+            test_template_id=template_a.id,
+            assignment_id=None,
+            student_id=student_id,
+            started_at=now - timedelta(hours=2),
+            finished_at=now - timedelta(hours=1),
+            score=1.0,
+        )
+        attempt_b = TestAttempt(
+            test_template_id=template_b.id,
+            assignment_id=None,
+            student_id=student_id,
+            started_at=now - timedelta(minutes=30),
+            finished_at=now,
+            score=0.0,
+        )
+        session.add_all([attempt_a, attempt_b])
+        await session.flush()
+        session.add_all([
+            StudentAnswer(
+                attempt_id=attempt_a.id,
+                task_id=task_a.id,
+                user_answer="1",
+                is_correct=True,
+                status="correct",
+                points=1.0,
+                answered_at=now - timedelta(hours=1),
+            ),
+            StudentAnswer(
+                attempt_id=attempt_b.id,
+                task_id=task_b.id,
+                user_answer="0",
+                is_correct=False,
+                status="incorrect",
+                points=0.0,
+                answered_at=now,
+            ),
+        ])
+        await session.commit()
+
+    resp = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        params={"subject": "informatics", "attempt_rule": "last_finished"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+    stats = {item["task_number"]: item for item in resp.json()["tasks_statistics"]}
+    assert stats[1]["total_answers"] == 2
+    assert stats[1]["correct_answers"] == 1
+    assert stats[1]["success_rate_percent"] == 50.0
+
+
+async def test_tasks_stats_attempt_rule_uses_finished_attempt_without_answers(
+    client, student_headers, teacher_headers, enrolled_assignment
+):
+    """last_finished выбирает пустую завершённую попытку, а не предыдущую с ответами."""
+    assignment_id = enrolled_assignment["assignment_id"]
+    template_id = enrolled_assignment["test_template_id"]
+    started = (
+        await client.post(
+            "/api/v1/attempts/start",
+            json={"assignment_id": assignment_id},
+            headers=student_headers,
+        )
+    ).json()
+    t1, t2 = started["tasks"][0]["task_id"], started["tasks"][1]["task_id"]
+    assert (
+        await client.post(
+            f"/api/v1/attempts/{started['attempt_id']}/submit",
+            json={
+                "answers": [
+                    {"task_id": t1, "user_answer": "42"},
+                    {"task_id": t2, "user_answer": "ABC"},
+                ]
+            },
+            headers=student_headers,
+        )
+    ).status_code == 200
+    student_id = await get_user_id("student")
+    async with AsyncSessionLocal() as session:
+        now = datetime.utcnow()
+        empty_attempt = TestAttempt(
+            test_template_id=template_id,
+            student_id=student_id,
+            assignment_id=assignment_id,
+            started_at=now - timedelta(minutes=1),
+            finished_at=now,
+            score=None,
+        )
+        session.add(empty_attempt)
+        await session.commit()
+        empty_attempt_id = str(empty_attempt.id)
+
+    last = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        params={"attempt_rule": "last_finished"},
+        headers=teacher_headers,
+    )
+    assert last.status_code == 200, last.text
+    assert last.json()["tasks_statistics"] == []
+
+    first = await client.get(
+        f"/api/v1/analytics/groups/{enrolled_assignment['group_id']}/tasks-stats",
+        params={"attempt_rule": "first_finished"},
+        headers=teacher_headers,
+    )
+    assert first.status_code == 200, first.text
+    first_stats = {s["task_number"]: s for s in first.json()["tasks_statistics"]}
+    assert first_stats[1]["success_rate_percent"] == 100.0
+
+    overview = await client.get(
+        f"/api/v1/analytics/variants/{template_id}/overview",
+        headers=teacher_headers,
+    )
+    assert overview.status_code == 200, overview.text
+    row = overview.json()["students"][0]
+    assert row["attempt_id"] == empty_attempt_id
+    assert row["score"] is None
+
+
+async def test_variant_overview_matrix_limit_uses_actual_page(
+    client, teacher_headers, enrolled_assignment, monkeypatch
+):
+    """Лимит ячеек считается по фактической странице, а не page_size * tasks."""
+    import app.services.analytics as analytics_service
+
+    monkeypatch.setattr(analytics_service, "MAX_MATRIX_CELLS", 2)
+    resp = await client.get(
+        f"/api/v1/analytics/variants/{enrolled_assignment['test_template_id']}/overview",
+        params={"page_size": 200},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 200, resp.text
+
+    monkeypatch.setattr(analytics_service, "MAX_MATRIX_CELLS", 1)
+    too_big = await client.get(
+        f"/api/v1/analytics/variants/{enrolled_assignment['test_template_id']}/overview",
+        params={"page_size": 200},
+        headers=teacher_headers,
+    )
+    assert too_big.status_code == 422

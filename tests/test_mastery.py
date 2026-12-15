@@ -1,17 +1,26 @@
 """Юнит-тесты математики отчёта по номерам заданий (без БД)."""
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 from app.core.mastery import (
     Aggregate,
     Observation,
     aggregate,
     confidence_label,
+    best_observations_by_key,
+    graded_denominator,
     mastery_percent,
     observation_value,
+    raw_score_percent,
     recency_weight,
     success_percent,
     trend_percent,
     wilson_interval,
+)
+from app.services.analytics import (
+    allowed_attempt_ids_by_rule,
+    pick_attempts_by_rule,
+    select_attempts_for_row,
 )
 
 NOW = datetime(2026, 11, 19, 12, 0, 0)
@@ -103,3 +112,89 @@ def test_aggregate_handles_empty_and_zero_max():
     assert empty.mean() == 0
     assert mastery_percent(empty, 0.7) == 70.0
     assert Aggregate().graded_samples == 0
+
+
+
+def test_raw_score_percent_denominator():
+    """Сырой процент = sum(earned)/sum(max), пустой знаменатель — None."""
+    assert raw_score_percent(3, 4) == 75.0
+    assert raw_score_percent(1, 3) == 33.3
+    assert raw_score_percent(0, 2) == 0.0
+    assert raw_score_percent(1, 0) is None
+
+
+def test_graded_denominator_excludes_pending():
+    observations = [
+        *(_observations([1, 0.5], "partial")),
+        *(_observations([0], "на_проверке")),
+    ]
+    assert graded_denominator(observations) == (2, 1)
+    assert graded_denominator([]) == (0, 0)
+
+
+def test_best_observations_by_key_partial_and_pending():
+    """best-by-task берёт максимум балла, не создавая новую попытку."""
+    records = [
+        ("s1:t1", Observation(value=0.0, answered_at=NOW, status="incorrect")),
+        ("s1:t1", Observation(value=0.5, answered_at=NOW, status="partial")),
+        ("s1:t1", Observation(value=0.5, answered_at=NOW, status="correct")),
+        ("s1:t1", Observation(value=0.0, answered_at=NOW, status="на_проверке")),
+        ("s2:t1", Observation(value=0.25, answered_at=NOW, status="partial")),
+    ]
+    best = best_observations_by_key(records)
+    assert set(best) == {"s1:t1", "s2:t1"}
+    assert best["s1:t1"].value == 0.5
+    assert best["s1:t1"].status == "correct"
+    assert best["s2:t1"].status == "partial"
+
+
+def test_pick_attempts_by_rule_includes_finished_attempts_without_answers():
+    """Попытка без ответов участвует в выборе last/best/first; all — все завершённые."""
+    first = SimpleNamespace(
+        id="a1", student_id="s1", assignment_id=1, test_template_id=1,
+        started_at=NOW - timedelta(hours=3), finished_at=NOW - timedelta(hours=2),
+        score=2.0,
+    )
+    empty_last = SimpleNamespace(
+        id="a2", student_id="s1", assignment_id=1, test_template_id=1,
+        started_at=NOW - timedelta(hours=1), finished_at=NOW,
+        score=None,
+    )
+    draft = SimpleNamespace(
+        id="a3", student_id="s1", assignment_id=1, test_template_id=1,
+        started_at=NOW + timedelta(minutes=1), finished_at=None,
+        score=None,
+    )
+    attempts = [first, empty_last, draft]
+    assert [a.id for a in pick_attempts_by_rule(attempts, "last_finished")] == ["a2"]
+    assert [a.id for a in pick_attempts_by_rule(attempts, "first_finished")] == ["a1"]
+    assert [a.id for a in pick_attempts_by_rule(attempts, "best_finished")] == ["a1"]
+    assert [a.id for a in pick_attempts_by_rule(attempts, "all")] == ["a1", "a2"]
+
+    assert allowed_attempt_ids_by_rule(attempts, "all") is None
+    assert allowed_attempt_ids_by_rule(attempts, "last_finished") == {"a2"}
+
+
+def test_select_attempts_for_row_uses_deterministic_id_tie_breaker():
+    """Одинаковые таймстемпы/баллы: выбор попытки совпадает с pick_attempts_by_rule."""
+    def _attempt(attempt_id: str, score: float = 1.0):
+        return SimpleNamespace(
+            id=attempt_id,
+            student_id="s1",
+            assignment_id=1,
+            test_template_id=1,
+            started_at=NOW - timedelta(hours=1),
+            finished_at=NOW,
+            score=score,
+        )
+
+    attempts = [_attempt("b"), _attempt("c"), _attempt("a")]
+    for rule in ("last_finished", "first_finished", "best_finished", "all"):
+        picked, display, count, _ = select_attempts_for_row(attempts, attempt_rule=rule)
+        expected = pick_attempts_by_rule(attempts, rule)
+        assert [a.id for a in picked] == [a.id for a in expected]
+        assert display is picked[-1]
+        assert count == 3
+    assert [a.id for a in select_attempts_for_row(attempts, attempt_rule="first_finished")[0]] == ["a"]
+    assert [a.id for a in select_attempts_for_row(attempts, attempt_rule="last_finished")[0]] == ["c"]
+    assert [a.id for a in select_attempts_for_row(attempts, attempt_rule="all")[0]] == ["a", "b", "c"]

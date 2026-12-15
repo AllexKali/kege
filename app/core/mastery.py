@@ -14,7 +14,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from math import sqrt
-from typing import Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 # Сила априорного знания: сколько «средних» решений номера эквивалентны
 # базовому уровню предмета. 10 подобрано так, чтобы 3/3 не давало 100%.
@@ -107,6 +107,15 @@ def aggregate(
     return result
 
 
+def baseline_value(stats: Optional[Aggregate]) -> float:
+    """Сырой базовый уровень (доля 0..1); нет статистики — 0.0.
+
+    Единый helper для overview и task-mastery, чтобы mastery совпадал без
+    зависимости от округлённого ``baseline_percent``.
+    """
+    return stats.mean() if stats is not None else 0.0
+
+
 def baseline_percent(stats: Aggregate) -> Optional[float]:
     """Базовый уровень номера по предмету в процентах (None — нет данных)."""
     if stats.effective_samples <= 0:
@@ -190,3 +199,52 @@ def trend_percent(
     if not recent or not previous:
         return None
     return round((sum(recent) / len(recent) - sum(previous) / len(previous)) * 100, 1)
+
+
+def raw_score_percent(earned_points: float, max_points: float) -> Optional[float]:
+    """Сырой процент балла: sum(earned) / sum(max) * 100.
+
+    ``на_проверке`` не попадает ни вчислитель, ни в graded-знаменатель —
+    вызывающий код обязан передавать только оценённые наблюдения.
+    """
+    if max_points <= 0:
+        return None
+    return round(float(earned_points) / float(max_points) * 100, 1)
+
+
+def graded_denominator(observations: Iterable[Observation]) -> tuple[int, int]:
+    """Число graded-наблюдений и отдельный счётчик ожидающих проверки."""
+    observations = list(observations)
+    pending = sum(1 for obs in observations if obs.status == "на_проверке")
+    return len(observations) - pending, pending
+
+
+def best_observations_by_key(
+    observations: Iterable[tuple[Any, Observation]],
+) -> Dict[Any, Observation]:
+    """Лучшее наблюдение по каждому ключу (например, ``student_id + task_id``).
+
+    При равном балле предпочтительнее ``correct``, затем более свежая запись.
+    ``на_проверке`` участвует только как separate-наблюдение и не выигрывает
+    у оценённого ответа.
+    """
+    status_rank = {"correct": 3, "partial": 2, "incorrect": 1, "на_проверке": 0}
+    best: Dict[Any, Observation] = {}
+    for key, obs in observations:
+        current = best.get(key)
+        if current is None:
+            best[key] = obs
+            continue
+        candidate = (
+            obs.value,
+            status_rank.get(obs.status, 1),
+            obs.answered_at,
+        )
+        existing = (
+            current.value,
+            status_rank.get(current.status, 1),
+            current.answered_at,
+        )
+        if candidate > existing:
+            best[key] = obs
+    return best
