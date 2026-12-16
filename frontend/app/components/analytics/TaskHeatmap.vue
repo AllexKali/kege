@@ -44,12 +44,25 @@ function masteryText(task: DynamicsHeatmapTask): string {
 
 <template>
   <div class="space-y-2">
-    <p class="text-xs text-muted">
-      Сырой процент = набранные баллы / максимум оценённых; «на проверке» в знаменатель не входит.
-      Mastery показан отдельной колонкой и не смешивается с сырым процентом.
-      Отдельных строк на каждый вариант: {{ rows.length }} · наблюдений в знаменателе:
-      {{ gradedObservations }} · на проверке: {{ pendingObservations }}.
-    </p>
+    <UCollapsible>
+      <UButton
+        label="Как рассчитаны показатели"
+        icon="i-lucide-info"
+        color="neutral"
+        variant="ghost"
+        size="xs"
+        trailing-icon="i-lucide-chevron-down"
+        aria-label="Как рассчитаны показатели тепловой карты заданий"
+      />
+      <template #content>
+        <p class="text-xs text-muted">
+          Сырой процент = набранные баллы / максимум оценённых; «на проверке» в знаменатель не входит.
+          Mastery показан отдельной колонкой и не смешивается с сырым процентом.
+          Отдельных строк на каждый вариант: {{ rows.length }} · наблюдений в знаменателе:
+          {{ gradedObservations }} · на проверке: {{ pendingObservations }}.
+        </p>
+      </template>
+    </UCollapsible>
 
     <div
       v-if="!rows.length"

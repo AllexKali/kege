@@ -36,6 +36,14 @@ import { formatDateTime, parseUtc } from '~/utils/datetime'
 import { gradeColor } from '~/utils/gradeColor'
 import { subjectName } from '~/utils/subjects'
 import { calendarEndExclusive, defaultStudentJournalPeriod, previousJournalPeriod } from '~/utils/studentJournal'
+import {
+  compareSortValues,
+  parseSortOption,
+  sortByPreference,
+  sortOptionValue,
+  stableSorted
+} from '~/utils/presentationSort'
+import { useSortPreference } from '~/composables/useSortPreference'
 
 definePageMeta({ title: 'Ученик', roles: ['teacher', 'admin'] })
 
@@ -233,6 +241,94 @@ async function revokeReport(report: StudentReportListItem) {
   }
 }
 
+// Подтверждение отзыва ссылки перед необратимым действием.
+const revokeConfirmOpen = ref(false)
+const pendingRevokeReport = ref<StudentReportListItem | null>(null)
+
+function requestRevokeReport(report: StudentReportListItem) {
+  pendingRevokeReport.value = report
+  revokeConfirmOpen.value = true
+}
+
+async function confirmRevokeReport() {
+  const report = pendingRevokeReport.value
+  revokeConfirmOpen.value = false
+  pendingRevokeReport.value = null
+  if (report) {
+    await revokeReport(report)
+  }
+}
+
+/** Русская плюрализация для сводок в заголовках accordion. */
+function plural(count: number, one: string, few: string, many: string): string {
+  const mod10 = count % 10
+  const mod100 = count % 100
+  if (mod10 === 1 && mod100 !== 11) {
+    return `${count} ${one}`
+  }
+  if (mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)) {
+    return `${count} ${few}`
+  }
+  return `${count} ${many}`
+}
+
+const journalAccordionOpen = ref<string[]>(['results', 'dynamics'])
+
+/**
+ * Пункты журнала: открыты «Результаты за период» и «Динамика», остальные
+ * свёрнуты. Разделы без содержимого не показываются (попытки — всегда).
+ * Сводные значения уже посчитаны в payload и не пересчитываются.
+ */
+const journalAccordionItems = computed(() => {
+  const current = journal.value
+  if (!current) {
+    return []
+  }
+  const items = [
+    {
+      value: 'results',
+      slot: 'results',
+      label: `Результаты за период · ${plural(current.results.length, 'вариант', 'варианта', 'вариантов')}`
+    },
+    {
+      value: 'dynamics',
+      slot: 'dynamics',
+      label: `Динамика · ${plural(dailyDynamics.value.length, 'день', 'дня', 'дней')}`
+    }
+  ]
+  if (current.task_activity?.length) {
+    items.push({
+      value: 'task_activity',
+      slot: 'task_activity',
+      label: `Решённые задания по датам · ${current.task_activity.length}`
+    })
+  }
+  if (current.task_numbers.length) {
+    items.push({
+      value: 'task_numbers',
+      slot: 'task_numbers',
+      label: `Номера заданий · ${current.task_numbers.length}`
+    })
+  }
+  if (current.homework.length) {
+    items.push({
+      value: 'homework',
+      slot: 'homework',
+      label: `Домашние задания · ${current.homework.length}`
+    })
+  }
+  items.push(
+    { value: 'lesson_work', slot: 'lesson_work', label: 'Занятия и ручные записи' },
+    { value: 'reports', slot: 'reports', label: 'Отчёты для родителя' },
+    {
+      value: 'attempts',
+      slot: 'attempts',
+      label: `История попыток · ${filteredAttempts.value.length}`
+    }
+  )
+  return items
+})
+
 async function copyReportLink() {
   if (reportToken.value) await navigator.clipboard.writeText(`${window.location.origin}/report/${reportToken.value}`)
 }
@@ -293,6 +389,84 @@ const filteredTasks = computed(() =>
   (taskStats.value?.tasks ?? []).filter(
     task => selectedSubject.value === 'all' || task.subject === selectedSubject.value
   )
+)
+
+// Presentation-only сортировка истории попыток по дате (сначала новые по умолчанию).
+type StudentAttemptsSortField = 'date'
+const studentAttemptsSort = useSortPreference<StudentAttemptsSortField>(
+  'analytics:v1:student:attempts-table',
+  ['date'],
+  { field: 'date', direction: 'desc' }
+)
+const STUDENT_ATTEMPTS_SORT_OPTIONS = [
+  { label: 'Сначала новые', value: 'date:desc' },
+  { label: 'Сначала старые', value: 'date:asc' }
+]
+function setStudentAttemptsSort(value: string) {
+  studentAttemptsSort.value = parseSortOption<StudentAttemptsSortField>(
+    value,
+    ['date'],
+    { field: 'date', direction: 'desc' }
+  )
+}
+const sortedFilteredAttempts = computed(() =>
+  stableSorted(filteredAttempts.value, (a, b) =>
+    compareSortValues(
+      a.finished_at ?? a.started_at ?? '',
+      b.finished_at ?? b.started_at ?? '',
+      studentAttemptsSort.value.direction
+    )
+  )
+)
+
+// Presentation-only сортировка заданий на графиках: отдельные refs/ключи на виджет.
+type StudentTasksSortField = 'number' | 'value'
+const studentTaskScoreSort = useSortPreference<StudentTasksSortField>(
+  'analytics:v1:student:task-score-chart',
+  ['number', 'value'],
+  { field: 'number', direction: 'asc' }
+)
+const STUDENT_TASK_SCORE_SORT_OPTIONS = [
+  { label: 'По номеру', value: 'number:asc' },
+  { label: 'По значению ↑', value: 'value:asc' },
+  { label: 'По значению ↓', value: 'value:desc' }
+]
+function setStudentTaskScoreSort(value: string) {
+  studentTaskScoreSort.value = parseSortOption<StudentTasksSortField>(
+    value,
+    ['number', 'value'],
+    { field: 'number', direction: 'asc' }
+  )
+}
+const sortedFilteredTasks = computed(() =>
+  sortByPreference(filteredTasks.value, studentTaskScoreSort.value, {
+    number: task => task.task_number,
+    value: task => task.score_ratio_percent
+  })
+)
+
+const studentTaskStatusSort = useSortPreference<StudentTasksSortField>(
+  'analytics:v1:student:task-status-chart',
+  ['number', 'value'],
+  { field: 'number', direction: 'asc' }
+)
+const STUDENT_TASK_STATUS_SORT_OPTIONS = [
+  { label: 'По номеру', value: 'number:asc' },
+  { label: 'По значению ↑', value: 'value:asc' },
+  { label: 'По значению ↓', value: 'value:desc' }
+]
+function setStudentTaskStatusSort(value: string) {
+  studentTaskStatusSort.value = parseSortOption<StudentTasksSortField>(
+    value,
+    ['number', 'value'],
+    { field: 'number', direction: 'asc' }
+  )
+}
+const sortedFilteredTasksByStatus = computed(() =>
+  sortByPreference(filteredTasks.value, studentTaskStatusSort.value, {
+    number: task => task.task_number,
+    value: task => task.score_ratio_percent
+  })
 )
 
 const hasTestScores = computed(
@@ -394,11 +568,11 @@ function percent(value: number, total: number): number {
 }
 
 const taskScoreData = computed<ChartData<'bar'>>(() => ({
-  labels: filteredTasks.value.map(taskLabel),
+  labels: sortedFilteredTasks.value.map(taskLabel),
   datasets: [{
     label: '% от максимума',
-    data: filteredTasks.value.map(task => task.score_ratio_percent),
-    backgroundColor: filteredTasks.value.map((task) => {
+    data: sortedFilteredTasks.value.map(task => task.score_ratio_percent),
+    backgroundColor: sortedFilteredTasks.value.map((task) => {
       if (task.score_ratio_percent >= 70) {
         return CHART_COLORS.successSoft
       }
@@ -413,11 +587,11 @@ const taskScoreData = computed<ChartData<'bar'>>(() => ({
 }))
 
 const taskStatusData = computed<ChartData<'bar'>>(() => ({
-  labels: filteredTasks.value.map(taskLabel),
+  labels: sortedFilteredTasksByStatus.value.map(taskLabel),
   datasets: [
     {
       label: 'Верно',
-      data: filteredTasks.value.map(task =>
+      data: sortedFilteredTasksByStatus.value.map(task =>
         percent(task.correct_answers, task.total_answers)
       ),
       backgroundColor: CHART_COLORS.success,
@@ -426,7 +600,7 @@ const taskStatusData = computed<ChartData<'bar'>>(() => ({
     },
     {
       label: 'Частично',
-      data: filteredTasks.value.map(task =>
+      data: sortedFilteredTasksByStatus.value.map(task =>
         percent(task.partial_answers, task.total_answers)
       ),
       backgroundColor: CHART_COLORS.warning,
@@ -435,7 +609,7 @@ const taskStatusData = computed<ChartData<'bar'>>(() => ({
     },
     {
       label: 'Неверно',
-      data: filteredTasks.value.map(task =>
+      data: sortedFilteredTasksByStatus.value.map(task =>
         percent(task.incorrect_answers, task.total_answers)
       ),
       backgroundColor: CHART_COLORS.error,
@@ -444,7 +618,7 @@ const taskStatusData = computed<ChartData<'bar'>>(() => ({
     },
     {
       label: 'На проверке',
-      data: filteredTasks.value.map(task =>
+      data: sortedFilteredTasksByStatus.value.map(task =>
         percent(task.pending_answers, task.total_answers)
       ),
       backgroundColor: CHART_COLORS.purple,
@@ -593,9 +767,6 @@ watch(studentId, async () => {
           <h1 class="text-xl font-semibold text-highlighted">
             {{ student?.username ?? 'Ученик' }}
           </h1>
-          <p class="text-sm text-muted">
-            Все попытки ученика, баллы по заданиям и разбор решений.
-          </p>
         </div>
         <div
           v-if="student?.groups.length"
@@ -679,7 +850,6 @@ watch(studentId, async () => {
           </p>
           <p class="text-sm text-muted">
             Учитывается в статистике с баллом
-            <span class="block text-xs text-muted">завершённые попытки и черновики тренажёра</span>
           </p>
         </UCard>
         <UCard>
@@ -719,17 +889,13 @@ watch(studentId, async () => {
           <h2 class="text-lg font-semibold text-highlighted">
             Графики
           </h2>
-          <p class="text-xs text-muted">
-            Первичный и тестовый баллы по учитываемым в статистике попыткам (завершённые попытки и черновики тренажёра);
-            полоса задания — доля от его максимума.
-          </p>
         </div>
 
         <div class="grid gap-4 lg:grid-cols-2">
           <AnalyticsChartCard
             v-if="scoredAttempts.length"
             title="Баллы по попыткам"
-            subtitle="Хронология учитываемых в статистике попыток (завершённые попытки и черновики тренажёра); незавершённые проверочные не учитываются; тестовый балл — на правой оси."
+            subtitle="Тестовый балл — на правой оси."
             icon="i-lucide-chart-line"
             class="lg:col-span-2"
           >
@@ -746,6 +912,14 @@ watch(studentId, async () => {
             subtitle="Средний процент от максимума по каждому номеру."
             icon="i-lucide-chart-no-axes-column"
           >
+            <template #actions>
+              <AnalyticsSortControl
+                :model-value="sortOptionValue(studentTaskScoreSort)"
+                :options="STUDENT_TASK_SCORE_SORT_OPTIONS"
+                aria-label="Сортировка баллов по заданиям"
+                @update:model-value="setStudentTaskScoreSort"
+              />
+            </template>
             <AnalyticsBarChart
               :data="taskScoreData"
               :options="barChartOptions({ horizontal: true, maxY: 100, integerTicks: false, showLegend: false })"
@@ -759,6 +933,14 @@ watch(studentId, async () => {
             subtitle="Доли верных, частичных, неверных ответов и ответов на проверке."
             icon="i-lucide-chart-bar-big"
           >
+            <template #actions>
+              <AnalyticsSortControl
+                :model-value="sortOptionValue(studentTaskStatusSort)"
+                :options="STUDENT_TASK_STATUS_SORT_OPTIONS"
+                aria-label="Сортировка статусов ответов по заданиям"
+                @update:model-value="setStudentTaskStatusSort"
+              />
+            </template>
             <AnalyticsBarChart
               :data="taskStatusData"
               :options="barChartOptions({ horizontal: true, stacked: true, maxY: 100, integerTicks: false, showLegend: true })"
@@ -769,7 +951,7 @@ watch(studentId, async () => {
           <AnalyticsChartCard
             v-if="hasSolvedData"
             title="Итог по ответам"
-            subtitle="Суммарно по всем заданиям за учитываемые в статистике попытки (завершённые попытки и черновики тренажёра)."
+            subtitle="Суммарно по всем заданиям."
             icon="i-lucide-pie-chart"
           >
             <AnalyticsDoughnutChart
@@ -801,15 +983,7 @@ watch(studentId, async () => {
       />
 
       <section class="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 text-slate-900 shadow-sm">
-        <div class="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 class="text-lg font-semibold text-slate-900">
-              Журнал ученика
-            </h2>
-            <p class="text-sm text-slate-600">
-              Текущий период сравнивается с предыдущим аналогичным периодом.
-            </p>
-          </div>
+        <div class="flex flex-wrap items-end justify-end gap-3">
           <div class="flex flex-wrap items-end gap-2">
             <UFormField
               label="С"
@@ -849,21 +1023,14 @@ watch(studentId, async () => {
           color="error"
           :description="journalError"
         />
-        <div
+        <UAccordion
           v-if="journal"
-          class="grid gap-4 md:grid-cols-2"
+          v-model="journalAccordionOpen"
+          type="multiple"
+          :items="journalAccordionItems"
+          :unmount-on-hide="false"
         >
-          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
-            <template #header>
-              <div>
-                <h3 class="font-semibold text-slate-900">
-                  Результаты по вариантам
-                </h3>
-                <p class="text-xs text-slate-500">
-                  Первичные баллы по попыткам за выбранный период.
-                </p>
-              </div>
-            </template>
+          <template #results-body>
             <div
               v-if="journal.results.length"
               class="space-y-2"
@@ -887,19 +1054,9 @@ watch(studentId, async () => {
             >
               Нет данных за период.
             </p>
-          </UCard>
-          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
-            <template #header>
-              <div>
-                <h3 class="font-semibold text-slate-900">
-                  Динамика
-                </h3>
-                <p class="text-xs text-slate-500">
-                  Задания с сохранённым ответом и верные ответы по дням; учитываются все попытки,
-                  включая незавершённые.
-                </p>
-              </div>
-            </template>
+          </template>
+
+          <template #dynamics-body>
             <div
               v-if="dailyDynamics.length"
               class="space-y-3"
@@ -943,23 +1100,14 @@ watch(studentId, async () => {
               v-else
               class="text-sm text-slate-500"
             >
-              Нет данных дневной динамики за выбранный период.
+              Нет данных за период.
             </p>
             <p class="mt-2 text-xs text-slate-600">
               Средний первичный балл сейчас: {{ journal.dynamics.length ? (journal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / journal.dynamics.length).toFixed(1) : '—' }}; ранее: {{ previousJournal?.dynamics.length ? (previousJournal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / previousJournal.dynamics.length).toFixed(1) : '—' }}.
             </p>
-          </UCard>
-          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
-            <template #header>
-              <div>
-                <h3 class="font-semibold text-slate-900">
-                  Номера заданий
-                </h3>
-                <p class="text-xs text-slate-500">
-                  Доля верных ответов от проверенных заданий номера; задания на проверке учитываются отдельно.
-                </p>
-              </div>
-            </template>
+          </template>
+
+          <template #task-numbers-body>
             <StudentJournalTaskNumbers
               v-if="journal.task_numbers.length"
               :tasks="journal.task_numbers"
@@ -968,23 +1116,11 @@ watch(studentId, async () => {
               v-else
               class="text-sm text-slate-500"
             >
-              Нет данных по заданиям за период.
+              Нет данных за период.
             </p>
-          </UCard>
-          <UCard
-            v-if="journal.task_activity?.length"
-            class="bg-white text-slate-900 ring-1 ring-slate-200"
-          >
-            <template #header>
-              <div>
-                <h3 class="font-semibold text-slate-900">
-                  Решённые задания по датам
-                </h3>
-                <p class="text-xs text-slate-500">
-                  Сколько заданий каждого номера и типа встречалось и было решено в каждый день.
-                </p>
-              </div>
-            </template>
+          </template>
+
+          <template #task-activity-body>
             <div class="max-h-64 overflow-y-auto text-sm">
               <table class="w-full border-collapse text-left">
                 <thead class="text-xs text-slate-500">
@@ -1031,24 +1167,11 @@ watch(studentId, async () => {
                 </tbody>
               </table>
             </div>
-          </UCard>
-          <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
-            <template #header>
-              <div>
-                <h3 class="font-semibold text-slate-900">
-                  Домашние задания
-                </h3>
-                <p class="text-xs text-slate-500">
-                  Статус по ДЗ из календаря: выполнено по числу решённых заданий, срок — дата занятия.
-                </p>
-              </div>
-            </template>
+          </template>
+
+          <template #homework-body>
             <p class="text-sm text-slate-700">
               Сдано в срок: {{ homeworkOnTimeCount(journal.homework ?? []) }} / {{ journal.homework.length || 0 }}
-              (включая черновики тренажёра)
-            </p>
-            <p class="mt-1 text-xs text-slate-500">
-              Длительность попыток скрыта, чтобы не перегружать журнал второстепенной метрикой.
             </p>
             <div
               v-if="journal.homework.length"
@@ -1078,312 +1201,306 @@ watch(studentId, async () => {
                 />
               </div>
             </div>
-          </UCard>
-        </div>
-      </section>
+          </template>
 
-      <UCard
-        v-if="journal"
-        class="bg-white text-slate-900 ring-1 ring-slate-200"
-      >
-        <template #header>
-          <div class="flex items-center justify-between gap-2">
-            <div>
-              <h3 class="font-semibold text-slate-900">
-                Занятия и ручные записи
-              </h3>
-              <p class="text-xs text-slate-500">
-                Посещение и оценка за занятие из календаря. Для групп удобнее использовать общий журнал группы.
-              </p>
+          <template #lesson-work-body>
+            <div class="mb-3 flex items-center justify-end gap-2">
+              <span class="text-sm text-slate-500">Шкала {{ scaleMin }}–{{ scaleMax }}</span>
             </div>
-            <span class="text-sm text-slate-500">Шкала {{ scaleMin }}–{{ scaleMax }}</span>
-          </div>
-        </template>
-        <div class="mb-4 flex flex-wrap items-end gap-2">
-          <UFormField label="Мин. шкалы">
-            <UInput
-              v-model.number="scaleMin"
-              type="number"
-              min="0"
-              max="100"
-            />
-          </UFormField>
-          <UFormField label="Макс. шкалы">
-            <UInput
-              v-model.number="scaleMax"
-              type="number"
-              min="1"
-              max="100"
-            />
-          </UFormField>
-          <UButton
-            label="Сохранить шкалу"
-            variant="soft"
-            @click="saveScale"
-          />
-        </div>
-        <div
-          v-if="calendarLessons.length"
-          class="space-y-3"
-        >
-          <div
-            v-for="lesson in calendarLessons"
-            :key="`${lesson.event_id}-${lesson.occurrence_start}`"
-            class="flex flex-wrap items-center gap-2 border-t border-default pt-2"
-          >
-            <span class="min-w-40 text-sm">{{ formatDateTime(lesson.occurrence_start) }} · {{ lesson.title }}</span>
-            <USelect
-              :model-value="lessonRecord(lesson)?.attendance ?? 'present'"
-              :items="[{ value: 'present', label: 'Был' }, { value: 'absent', label: 'Отсутствовал' }, { value: 'late', label: 'Опоздал' }, { value: 'excused', label: 'Уважительная причина' }]"
-              value-key="value"
-              class="w-48"
-              @update:model-value="(value) => saveLesson(lesson, String(value), lessonRecord(lesson)?.grade ?? null)"
-            />
-            <UInput
-              :model-value="lessonRecord(lesson)?.grade == null ? '' : String(lessonRecord(lesson)?.grade)"
-              type="number"
-              :min="scaleMin"
-              :max="scaleMax"
-              placeholder="Оценка"
-              class="w-28"
-              :style="gradeInputStyle(lesson)"
-              @change="(event) => saveLesson(lesson, lessonRecord(lesson)?.attendance ?? 'present', parseGrade((event.target as HTMLInputElement).value))"
-            />
-          </div>
-        </div>
-        <p
-          v-else
-          class="text-sm text-muted"
-        >
-          Календарных занятий за период нет.
-        </p>
-        <div class="mt-4">
-          <UFormField label="Актуальное сообщение родителю">
-            <UTextarea
-              v-model="messageDraft"
-              :rows="3"
-              placeholder="Сообщение будет заменять предыдущее"
-              class="w-full"
-            />
-          </UFormField>
-          <UButton
-            class="mt-2"
-            label="Сохранить сообщение"
-            variant="soft"
-            @click="saveMessage"
-          />
-        </div>
-      </UCard>
-
-      <UCard class="bg-white text-slate-900 ring-1 ring-slate-200">
-        <template #header>
-          <div>
-            <h3 class="font-semibold text-slate-900">
-              Отчёт для родителя
-            </h3>
-            <p class="text-xs text-slate-500">
-              Ссылка показывает только выбранные разделы. Токен показывается один раз при создании; для новой ссылки создайте новый отчёт.
-            </p>
-          </div>
-        </template>
-        <div class="grid gap-2 sm:grid-cols-2">
-          <label
-            v-for="section in journalSections"
-            :key="section.key"
-            class="flex items-center gap-2 text-sm"
-          ><UCheckbox v-model="reportSections[section.key]" />{{ section.label }}</label>
-        </div>
-        <div class="mt-4 flex flex-wrap items-end gap-2">
-          <UFormField label="Действует до (пусто — бессрочно)">
-            <UInput
-              v-model="reportExpiry"
-              type="date"
-            />
-          </UFormField>
-          <UButton
-            label="Создать ссылку"
-            icon="i-lucide-link"
-            :loading="reportBusy"
-            @click="createReport"
-          />
-        </div>
-        <UAlert
-          v-if="reportToken"
-          class="mt-4"
-          color="success"
-          title="Ссылка создана. Токен показывается только сейчас."
-        >
-          <template #description>
-            <div class="flex flex-wrap items-center gap-2">
-              <code class="break-all">{{ `${reportOrigin}/report/${reportToken}` }}</code><UButton
-                label="Копировать"
-                size="xs"
+            <div class="mb-4 flex flex-wrap items-end gap-2">
+              <UFormField label="Мин. шкалы">
+                <UInput
+                  v-model.number="scaleMin"
+                  type="number"
+                  min="0"
+                  max="100"
+                />
+              </UFormField>
+              <UFormField label="Макс. шкалы">
+                <UInput
+                  v-model.number="scaleMax"
+                  type="number"
+                  min="1"
+                  max="100"
+                />
+              </UFormField>
+              <UButton
+                label="Сохранить шкалу"
                 variant="soft"
-                @click="copyReportLink"
+                @click="saveScale"
+              />
+            </div>
+            <div
+              v-if="calendarLessons.length"
+              class="space-y-3"
+            >
+              <div
+                v-for="lesson in calendarLessons"
+                :key="`${lesson.event_id}-${lesson.occurrence_start}`"
+                class="flex flex-wrap items-center gap-2 border-t border-default pt-2"
+              >
+                <span class="min-w-40 text-sm">{{ formatDateTime(lesson.occurrence_start) }} · {{ lesson.title }}</span>
+                <USelect
+                  :model-value="lessonRecord(lesson)?.attendance ?? 'present'"
+                  :items="[{ value: 'present', label: 'Был' }, { value: 'absent', label: 'Отсутствовал' }, { value: 'late', label: 'Опоздал' }, { value: 'excused', label: 'Уважительная причина' }]"
+                  value-key="value"
+                  class="w-48"
+                  @update:model-value="(value) => saveLesson(lesson, String(value), lessonRecord(lesson)?.grade ?? null)"
+                />
+                <UInput
+                  :model-value="lessonRecord(lesson)?.grade == null ? '' : String(lessonRecord(lesson)?.grade)"
+                  type="number"
+                  :min="scaleMin"
+                  :max="scaleMax"
+                  placeholder="Оценка"
+                  class="w-28"
+                  :style="gradeInputStyle(lesson)"
+                  @change="(event) => saveLesson(lesson, lessonRecord(lesson)?.attendance ?? 'present', parseGrade((event.target as HTMLInputElement).value))"
+                />
+              </div>
+            </div>
+            <p
+              v-else
+              class="text-sm text-muted"
+            >
+              Календарных занятий за период нет.
+            </p>
+            <div class="mt-4">
+              <UFormField label="Актуальное сообщение родителю">
+                <UTextarea
+                  v-model="messageDraft"
+                  :rows="3"
+                  placeholder="Сообщение будет заменять предыдущее"
+                  class="w-full"
+                />
+              </UFormField>
+              <UButton
+                class="mt-2"
+                label="Сохранить сообщение"
+                variant="soft"
+                @click="saveMessage"
               />
             </div>
           </template>
-        </UAlert>
-        <div
-          v-if="reports.length"
-          class="mt-4 space-y-2"
-        >
-          <div
-            v-for="report in reports"
-            :key="report.id"
-            class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 p-2 text-sm"
-          >
-            <div class="min-w-0">
-              <p class="text-slate-800">
-                {{ reportStatus(report) }} · создан {{ report.created_at ? formatDateTime(report.created_at) : '—' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}
-              </p>
+
+          <template #reports-body>
+            <div class="grid gap-2 sm:grid-cols-2">
+              <label
+                v-for="section in journalSections"
+                :key="section.key"
+                class="flex items-center gap-2 text-sm"
+              ><UCheckbox v-model="reportSections[section.key]" />{{ section.label }}</label>
             </div>
-            <div class="flex items-center gap-1">
+            <div class="mt-4 flex flex-wrap items-end gap-2">
+              <UFormField label="Действует до (пусто — бессрочно)">
+                <UInput
+                  v-model="reportExpiry"
+                  type="date"
+                />
+              </UFormField>
               <UButton
-                v-if="!report.revoked_at"
-                label="Отозвать"
-                color="error"
-                variant="ghost"
-                size="xs"
-                @click="revokeReport(report)"
+                label="Создать ссылку"
+                icon="i-lucide-link"
+                :loading="reportBusy"
+                @click="createReport"
               />
             </div>
-          </div>
-        </div>
-      </UCard>
-
-      <UCard>
-        <template #header>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2 class="font-semibold text-highlighted">
-                Попытки
-              </h2>
-              <p class="text-sm text-muted">
-                «Разбор» откроет ответы ученика по каждому заданию.
-              </p>
-            </div>
-            <UBadge
-              :label="`Показано: ${filteredAttempts.length}`"
-              color="neutral"
-              variant="subtle"
-              icon="i-lucide-history"
-            />
-          </div>
-        </template>
-
-        <div
-          v-if="!filteredAttempts.length"
-          class="py-10 text-center"
-        >
-          <UIcon
-            name="i-lucide-history"
-            class="size-10 text-muted mx-auto mb-3"
-          />
-          <p class="font-medium text-highlighted">
-            Попыток нет
-          </p>
-          <p class="text-sm text-muted mt-1">
-            {{ selectedSubject === 'all'
-              ? 'Ученик ещё не приступал к вариантам.'
-              : 'По выбранному предмету попыток нет.' }}
-          </p>
-        </div>
-
-        <div
-          v-else
-          class="overflow-x-auto"
-        >
-          <table class="w-full border-separate border-spacing-0 text-sm">
-            <thead>
-              <tr>
-                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Дата
-                </th>
-                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Вариант
-                </th>
-                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Предмет
-                </th>
-                <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
-                  Режим / статус
-                </th>
-                <th
-                  class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap"
-                  title="Длительность только для физически завершённых попыток"
-                >
-                  Время
-                </th>
-                <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
-                  Балл
-                </th>
-                <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
-                  Тестовый
-                </th>
-                <th class="px-3 py-2" />
-              </tr>
-            </thead>
-            <tbody>
-              <tr
-                v-for="attempt in filteredAttempts"
-                :key="attempt.attempt_id"
-                class="border-t border-default"
-              >
-                <td class="px-3 py-2 text-muted whitespace-nowrap">
-                  {{ formatDateTime(attempt.finished_at ?? attempt.started_at) }}
-                </td>
-                <td class="px-3 py-2 text-highlighted">
-                  {{ attempt.variant_title ?? `Вариант #${attempt.test_template_id}` }}
-                </td>
-                <td class="px-3 py-2 text-muted whitespace-nowrap">
-                  {{ attempt.subject ? subjectName(attempt.subject, subjectCatalog) : '—' }}
-                </td>
-                <td class="px-3 py-2 whitespace-nowrap">
-                  <span class="block text-xs text-muted">{{ assignmentModeLabel(attempt.mode) }}</span>
-                  <UBadge
-                    :label="attemptStatusLabel(attempt)"
-                    :color="attemptStatusColor(attempt)"
-                    variant="subtle"
-                    class="mt-1"
-                    :title="attemptStatusTitle(attempt)"
+            <UAlert
+              v-if="reportToken"
+              class="mt-4"
+              color="success"
+              title="Ссылка создана. Токен показывается только сейчас."
+            >
+              <template #description>
+                <div class="flex flex-wrap items-center gap-2">
+                  <code class="break-all">{{ `${reportOrigin}/report/${reportToken}` }}</code><UButton
+                    label="Копировать"
+                    size="xs"
+                    variant="soft"
+                    @click="copyReportLink"
                   />
-                </td>
-                <td
-                  class="px-3 py-2 text-right text-muted whitespace-nowrap"
-                  :title="attemptDurationTitle(attempt)"
-                >
-                  {{ attemptDuration(attempt) }}
-                </td>
-                <td class="px-3 py-2 text-right font-mono text-toned whitespace-nowrap">
-                  {{ attempt.score ?? '—' }}<span
-                    v-if="attempt.max_score != null"
-                    class="text-muted"
-                  >/{{ attempt.max_score }}</span>
-                </td>
-                <td
-                  class="px-3 py-2 text-right font-mono whitespace-nowrap"
-                  :class="attempt.test_score == null ? 'text-muted' : 'text-toned'"
-                >
-                  {{ attempt.test_score ?? '—' }}
-                </td>
-                <td class="px-3 py-2 text-right">
+                </div>
+              </template>
+            </UAlert>
+            <div
+              v-if="reports.length"
+              class="mt-4 space-y-2"
+            >
+              <div
+                v-for="report in reports"
+                :key="report.id"
+                class="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 bg-slate-50 p-2 text-sm"
+              >
+                <div class="min-w-0">
+                  <p class="text-slate-800">
+                    {{ reportStatus(report) }} · создан {{ report.created_at ? formatDateTime(report.created_at) : '—' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}
+                  </p>
+                </div>
+                <div class="flex items-center gap-1">
                   <UButton
-                    label="Разбор"
-                    icon="i-lucide-search"
-                    color="neutral"
+                    v-if="!report.revoked_at"
+                    label="Отозвать"
+                    color="error"
                     variant="ghost"
                     size="xs"
-                    :disabled="!attempt.finished_at"
-                    @click="openReview(attempt)"
+                    @click="requestRevokeReport(report)"
                   />
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </UCard>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <template #attempts-body>
+            <div class="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <UBadge
+                :label="`Показано: ${filteredAttempts.length}`"
+                color="neutral"
+                variant="subtle"
+                icon="i-lucide-history"
+              />
+              <AnalyticsSortControl
+                :model-value="sortOptionValue(studentAttemptsSort)"
+                :options="STUDENT_ATTEMPTS_SORT_OPTIONS"
+                aria-label="Сортировка истории попыток по дате"
+                @update:model-value="setStudentAttemptsSort"
+              />
+            </div>
+
+            <div
+              v-if="!filteredAttempts.length"
+              class="py-10 text-center"
+            >
+              <UIcon
+                name="i-lucide-history"
+                class="size-10 text-muted mx-auto mb-3"
+              />
+              <p class="font-medium text-highlighted">
+                Попыток нет
+              </p>
+              <p class="text-sm text-muted mt-1">
+                {{ selectedSubject === 'all'
+                  ? 'Ученик ещё не приступал к вариантам.'
+                  : 'По выбранному предмету попыток нет.' }}
+              </p>
+            </div>
+
+            <div
+              v-else
+              class="overflow-x-auto"
+            >
+              <table class="w-full border-separate border-spacing-0 text-sm">
+                <thead>
+                  <tr>
+                    <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                      Дата
+                    </th>
+                    <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                      Вариант
+                    </th>
+                    <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                      Предмет
+                    </th>
+                    <th class="px-3 py-2 text-left font-medium text-muted whitespace-nowrap">
+                      Режим / статус
+                    </th>
+                    <th
+                      class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap"
+                      title="Длительность только для физически завершённых попыток"
+                    >
+                      Время
+                    </th>
+                    <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                      Балл
+                    </th>
+                    <th class="px-3 py-2 text-right font-medium text-muted whitespace-nowrap">
+                      Тестовый
+                    </th>
+                    <th class="px-3 py-2" />
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="attempt in sortedFilteredAttempts"
+                    :key="attempt.attempt_id"
+                    class="border-t border-default"
+                  >
+                    <td class="px-3 py-2 text-muted whitespace-nowrap">
+                      {{ formatDateTime(attempt.finished_at ?? attempt.started_at) }}
+                    </td>
+                    <td class="px-3 py-2 text-highlighted">
+                      {{ attempt.variant_title ?? `Вариант #${attempt.test_template_id}` }}
+                    </td>
+                    <td class="px-3 py-2 text-muted whitespace-nowrap">
+                      {{ attempt.subject ? subjectName(attempt.subject, subjectCatalog) : '—' }}
+                    </td>
+                    <td class="px-3 py-2 whitespace-nowrap">
+                      <span class="block text-xs text-muted">{{ assignmentModeLabel(attempt.mode) }}</span>
+                      <UBadge
+                        :label="attemptStatusLabel(attempt)"
+                        :color="attemptStatusColor(attempt)"
+                        variant="subtle"
+                        class="mt-1"
+                        :title="attemptStatusTitle(attempt)"
+                      />
+                    </td>
+                    <td
+                      class="px-3 py-2 text-right text-muted whitespace-nowrap"
+                      :title="attemptDurationTitle(attempt)"
+                    >
+                      {{ attemptDuration(attempt) }}
+                    </td>
+                    <td class="px-3 py-2 text-right font-mono text-toned whitespace-nowrap">
+                      {{ attempt.score ?? '—' }}<span
+                        v-if="attempt.max_score != null"
+                        class="text-muted"
+                      >/{{ attempt.max_score }}</span>
+                    </td>
+                    <td
+                      class="px-3 py-2 text-right font-mono whitespace-nowrap"
+                      :class="attempt.test_score == null ? 'text-muted' : 'text-toned'"
+                    >
+                      {{ attempt.test_score ?? '—' }}
+                    </td>
+                    <td class="px-3 py-2 text-right">
+                      <UButton
+                        label="Разбор"
+                        icon="i-lucide-search"
+                        color="neutral"
+                        variant="ghost"
+                        size="xs"
+                        :disabled="!attempt.finished_at"
+                        @click="openReview(attempt)"
+                      />
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+        </UAccordion>
+      </section>
     </template>
+
+    <UModal
+      v-model:open="revokeConfirmOpen"
+      title="Отозвать ссылку? Родитель больше не сможет открыть этот отчёт."
+    >
+      <template #footer>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <UButton
+            label="Отмена"
+            color="neutral"
+            variant="outline"
+            @click="revokeConfirmOpen = false"
+          />
+          <UButton
+            label="Отозвать"
+            color="error"
+            @click="confirmRevokeReport"
+          />
+        </div>
+      </template>
+    </UModal>
 
     <UModal
       v-model:open="reviewOpen"

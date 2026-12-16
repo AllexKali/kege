@@ -39,6 +39,8 @@ import {
 
 const stubs = {
   UCard: { template: '<div class="u-card"><slot name="header" /><slot /></div>' },
+  UCollapsible: { template: '<div class="u-collapsible"><slot /><slot name="content" /></div>' },
+  AnalyticsSortControl: { props: ['modelValue', 'options'], template: '<select class="sort-control" />' },
   UButton: {
     props: ['label', 'disabled', 'to'],
     template: '<button :disabled="disabled" :data-to="to && typeof to === \'object\' ? to.path : to">{{ label }}<slot /></button>'
@@ -371,8 +373,13 @@ describe('buildVariantOverviewParams и сброс зависимых фильт
 
   it('legacy tab из query трактуется явно', () => {
     expect(resolveAnalyticsTab({ tab: 'students' })).toBe('students')
-    expect(resolveAnalyticsTab({ tab: 'variant' })).toBe('variant')
-    expect(resolveAnalyticsTab({})).toBe('variant')
+    expect(resolveAnalyticsTab({ tab: 'tasks' })).toBe('tasks')
+    expect(resolveAnalyticsTab({ tab: 'dynamics' })).toBe('dynamics')
+    expect(resolveAnalyticsTab({ tab: 'variant' })).toBe('overview')
+    expect(resolveAnalyticsTab({ tab: 'overview' })).toBe('overview')
+    expect(resolveAnalyticsTab({})).toBe('overview')
+    expect(resolveAnalyticsTab({ tab: 'unknown' })).toBe('overview')
+    expect(resolveAnalyticsTab(undefined)).toBe('overview')
   })
 
   it('безопасные page_size не превышают лимит ячеек матрицы', () => {
@@ -438,7 +445,7 @@ describe('useVariantOverview', () => {
     expect(overview.loading.value).toBe(false)
     expect(overview.errorMessage.value).toBe('')
 
-    activeTab.value = 'variant'
+    activeTab.value = 'overview'
     await flushPromises()
 
     expect(variantOverview).toHaveBeenCalledTimes(1)
@@ -447,7 +454,7 @@ describe('useVariantOverview', () => {
   })
 
   it('повторная загрузка после ошибки вызывает loadAnalytics и очищает ошибку', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     const { analyticsApi, variantOverview } = makeApi({ rejectOnce: true })
     const overview = useVariantOverview({ analyticsApi, activeTab })
     overview.variantId.value = '10'
@@ -467,7 +474,7 @@ describe('useVariantOverview', () => {
   })
 
   it('валидация «Выберите назначение» повторяема и не блокирует loading', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     const { analyticsApi, variantOverview } = makeApi()
     const overview = useVariantOverview({ analyticsApi, activeTab })
     overview.variantId.value = '10'
@@ -490,7 +497,7 @@ describe('useVariantOverview', () => {
   })
 
   it('without_group отправляет флаг withoutGroup, а group с groupId=0 не шлёт запрос', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     const { analyticsApi, variantOverview } = makeApi()
     const overview = useVariantOverview({ analyticsApi, activeTab })
     overview.variantId.value = '10'
@@ -543,7 +550,7 @@ describe('useVariantOverview', () => {
   })
 
   it('prune зависимых фильтров выполняется синхронно до запроса при смене variantId/modeFilter', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     const { analyticsApi, variantOverview } = makeApi()
     const overview = useVariantOverview({
       analyticsApi,
@@ -573,7 +580,7 @@ describe('useVariantOverview', () => {
   })
 
   it('422 «Матрица слишком большая» уменьшает page_size и восстанавливает первую загрузку', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     let failed = false
     const variantOverview = vi.fn(async (_id: number, _params?: VariantOverviewParams) => {
       if (!failed) {
@@ -600,7 +607,7 @@ describe('useVariantOverview', () => {
   })
 
   it('повторный 422 на минимальном page_size не уходит в бесконечный цикл и оставляет Retry', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     const variantOverview = vi.fn(async () => {
       throw {
         status: 422,
@@ -626,7 +633,7 @@ describe('useVariantOverview', () => {
   })
 
   it('silent-refresh ошибка сохраняет последний удачный срез и отдаёт неразрушающую ошибку', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     let mode: 'ok' | 'fail' = 'ok'
     const variantOverview = vi.fn(async () => {
       if (mode === 'fail') {
@@ -657,7 +664,7 @@ describe('useVariantOverview', () => {
   })
 
   it('уменьшение total_pages на silent refresh возвращает page в последнюю доступную без цикла', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     let totalPages = 5
     const variantOverview = vi.fn(async (_id: number, _params?: VariantOverviewParams) => {
       return makeOverview({
@@ -684,7 +691,7 @@ describe('useVariantOverview', () => {
   })
 
   it('total_pages = 0 или undefined трактуется как одна страница и не зацикливает загрузку', async () => {
-    const activeTab = ref<AnalyticsTab>('variant')
+    const activeTab = ref<AnalyticsTab>('overview')
     let totalPages: number | undefined = 4
     const variantOverview = vi.fn(async (_id: number, _params?: VariantOverviewParams) => {
       return makeOverview({
@@ -977,6 +984,23 @@ describe('VariantOverview', () => {
     const wrapper = mountOverview(overview)
 
     expect(wrapper.find('tbody th[scope="row"]').text()).toContain('Без группы · назначение группы #7')
+  })
+
+  it('представление tasks показывает показатели по заданиям без матрицы и учеников', () => {
+    const wrapper = mount(VariantOverview, {
+      props: { overview: makeOverview(), view: 'tasks' },
+      global: { stubs }
+    })
+    const text = wrapper.text()
+    expect(text).toContain('Показатели по заданиям')
+    expect(text).toContain('Сложность заданий')
+    expect(text).not.toContain('Ученики × задания')
+  })
+
+  it('представление overview по умолчанию не дублирует таблицу показателей по заданиям', () => {
+    const wrapper = mountOverview(makeOverview())
+    expect(wrapper.text()).not.toContain('Показатели по заданиям')
+    expect(wrapper.text()).toContain('Ученики × задания')
   })
 
   it('подпись знаменателя использует period/selected attempts и не называет их «в расчёте»', () => {

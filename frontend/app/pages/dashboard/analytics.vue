@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import type { ChartData } from 'chart.js'
 import type {
+  AnalyticsModeFilter,
+  AnalyticsOverviewScope,
+  AnalyticsStatusFilter,
   AnalyticsStudentRow,
   AnalyticsStudentsResponse,
   AssignmentResponse,
   AttemptDetail,
+  AttemptRule,
   CriteriaAnalytics,
   CriteriaReasons,
   GroupResponse,
@@ -24,6 +28,7 @@ import {
 } from '~/utils/charts'
 import {
   BEST_BY_TASK_LABEL,
+  DEFAULT_ATTEMPT_RULE,
   MODE_FILTER_OPTIONS,
   SCOPE_OPTIONS,
   STATUS_FILTER_OPTIONS,
@@ -31,7 +36,10 @@ import {
   attemptRuleHint,
   attemptRuleOptions,
   clampPageSizeToOptions,
+  defaultOverviewFilters,
   isRealAttemptId,
+  isVariantOverviewTab,
+  periodLabel,
   pruneDependentVariantFilters,
   resolveAnalyticsTab,
   reviewQueueLink,
@@ -39,6 +47,25 @@ import {
   studentActivitySummary,
   type AnalyticsTab
 } from '~/utils/analyticsOverview'
+import {
+  DEFAULT_DYNAMICS_ATTEMPT_RULE,
+  DEFAULT_DYNAMICS_GRANULARITY,
+  DEFAULT_DYNAMICS_MODE,
+  DYNAMICS_ALL_OPTION,
+  DYNAMICS_GRANULARITY_OPTIONS,
+  DYNAMICS_SCOPE_OPTIONS,
+  defaultDynamicsFilters,
+  dynamicsAssignmentTargetApplies,
+  dynamicsFiltersForAssignment,
+  dynamicsGranularityLabel,
+  type DynamicsFilterState
+} from '~/utils/analyticsDynamics'
+import {
+  parseSortOption,
+  sortByPreference,
+  sortOptionValue
+} from '~/utils/presentationSort'
+import { useSortPreference } from '~/composables/useSortPreference'
 
 definePageMeta({ title: 'Аналитика', roles: ['teacher', 'admin'] })
 
@@ -94,7 +121,6 @@ const {
   refreshErrorMessage,
   loadAnalytics,
   retry,
-  resetOverviewFilters,
   onOverviewPageChange
 } = useVariantOverview({
   analyticsApi,
@@ -106,6 +132,681 @@ const studentCatalogLoading = ref(false)
 const studentCatalogError = ref('')
 const catalogLoading = ref(false)
 const catalogLoaded = ref(false)
+
+// --- Вкладки и query ---
+const analyticsTabItems = [
+  { label: 'Обзор', value: 'overview', icon: 'i-lucide-file-text' },
+  { label: 'Ученики', value: 'students', icon: 'i-lucide-users' },
+  { label: 'Задания', value: 'tasks', icon: 'i-lucide-clipboard-list' },
+  { label: 'Динамика', value: 'dynamics', icon: 'i-lucide-trending-up' }
+]
+
+watch(activeTab, (tab) => {
+  if (String(route.query.tab ?? '') === tab) {
+    return
+  }
+  void navigateTo(
+    { path: route.path, query: { ...route.query, tab } },
+    { replace: true }
+  )
+})
+
+// --- Drawer фильтров: draft не меняет данные до «Применить» ---
+const filterDrawerOpen = ref(false)
+const isMobileDrawer = ref(false)
+let drawerMediaQuery: MediaQueryList | null = null
+function onDrawerMediaChange(event: MediaQueryListEvent) {
+  isMobileDrawer.value = event.matches
+}
+onMounted(() => {
+  drawerMediaQuery = window.matchMedia('(max-width: 767px)')
+  isMobileDrawer.value = drawerMediaQuery.matches
+  drawerMediaQuery.addEventListener('change', onDrawerMediaChange)
+})
+onBeforeUnmount(() => {
+  drawerMediaQuery?.removeEventListener('change', onDrawerMediaChange)
+  drawerMediaQuery = null
+})
+
+function focusFiltersButton() {
+  document.getElementById('analytics-filters-button')?.focus()
+}
+
+interface OverviewDraft {
+  variantId: string | undefined
+  scopeMode: AnalyticsOverviewScope
+  selectedAssignmentId: string
+  groupId: string
+  selectedStudentIds: string[]
+  attemptRule: AttemptRule
+  bestByTask: boolean
+  statusFilter: AnalyticsStatusFilter
+  modeFilter: AnalyticsModeFilter
+  dateFrom: string
+  dateTo: string
+  pageSize: number
+}
+
+const overviewDraft = reactive<OverviewDraft>({
+  variantId: undefined,
+  scopeMode: 'all',
+  selectedAssignmentId: '',
+  groupId: '0',
+  selectedStudentIds: [],
+  attemptRule: DEFAULT_ATTEMPT_RULE,
+  bestByTask: false,
+  statusFilter: 'all',
+  modeFilter: 'control',
+  dateFrom: '',
+  dateTo: '',
+  pageSize: 50
+})
+
+const studentsDraft = reactive({
+  groupId: '0',
+  subject: 'all',
+  search: ''
+})
+
+// Применённые фильтры динамики: страница держит состояние для chips/drawer,
+// компонент динамики применяет черновик через applyFilters одним пакетом.
+const dynamicsFilters = reactive<DynamicsFilterState>(defaultDynamicsFilters())
+const dynamicsDraft = reactive<DynamicsFilterState>(defaultDynamicsFilters())
+
+/** Первый доступный предмет — стандартное значение фильтра динамики. */
+const defaultDynamicsSubject = computed(() => subjectCatalog.value[0]?.code ?? '')
+
+/**
+ * Deep-link `?assignment=…` применяется к фильтрам динамики один раз при
+ * загрузке страницы: remount вкладки после ручных правок не перезаписывает их.
+ */
+const dynamicsInitialAssignmentApplied = ref(false)
+
+let syncingDraft = false
+
+function copyAppliedToDrafts() {
+  syncingDraft = true
+  try {
+    overviewDraft.variantId = variantId.value
+    overviewDraft.scopeMode = scopeMode.value
+    overviewDraft.selectedAssignmentId = selectedAssignmentId.value
+    overviewDraft.groupId = groupId.value
+    overviewDraft.selectedStudentIds = [...selectedStudentIds.value]
+    overviewDraft.attemptRule = attemptRule.value
+    overviewDraft.bestByTask = bestByTask.value
+    overviewDraft.statusFilter = statusFilter.value
+    overviewDraft.modeFilter = modeFilter.value
+    overviewDraft.dateFrom = dateFrom.value
+    overviewDraft.dateTo = dateTo.value
+    overviewDraft.pageSize = pageSize.value
+    studentsDraft.groupId = studentGroupId.value
+    studentsDraft.subject = studentSubject.value
+    studentsDraft.search = studentsSearch.value
+    Object.assign(dynamicsDraft, { ...dynamicsFilters })
+  } finally {
+    syncingDraft = false
+  }
+}
+
+function openFilters() {
+  copyAppliedToDrafts()
+  filterDrawerOpen.value = true
+}
+
+function closeFiltersDrawer() {
+  filterDrawerOpen.value = false
+  focusFiltersButton()
+}
+
+function resetDraftToDefaults() {
+  if (isVariantOverviewTab(activeTab.value)) {
+    const defaults = defaultOverviewFilters()
+    syncingDraft = true
+    try {
+      // Вариант — контекст среза, а не сбрасываемый фильтр (как в прежнем «Сбросить фильтры»).
+      overviewDraft.scopeMode = defaults.scopeMode
+      overviewDraft.selectedAssignmentId = defaults.selectedAssignmentId
+      overviewDraft.groupId = defaults.groupId
+      overviewDraft.selectedStudentIds = [...defaults.selectedStudentIds]
+      overviewDraft.attemptRule = defaults.attemptRule
+      overviewDraft.bestByTask = defaults.bestByTask
+      overviewDraft.statusFilter = defaults.statusFilter
+      overviewDraft.modeFilter = defaults.modeFilter
+      overviewDraft.dateFrom = defaults.dateFrom
+      overviewDraft.dateTo = defaults.dateTo
+      overviewDraft.pageSize = defaults.pageSize
+    } finally {
+      syncingDraft = false
+    }
+  } else if (activeTab.value === 'students') {
+    studentsDraft.groupId = '0'
+    studentsDraft.subject = 'all'
+    studentsDraft.search = ''
+  } else {
+    Object.assign(dynamicsDraft, defaultDynamicsFilters(), {
+      subject: defaultDynamicsSubject.value
+    })
+  }
+}
+
+function applyDraftFilters() {
+  if (isVariantOverviewTab(activeTab.value)) {
+    // Порядок важен: mode/variant запускают синхронный prune зависимых
+    // полей, поэтому назначение/группу ставим после них.
+    modeFilter.value = overviewDraft.modeFilter
+    variantId.value = overviewDraft.variantId
+    scopeMode.value = overviewDraft.scopeMode
+    selectedAssignmentId.value = overviewDraft.selectedAssignmentId
+    groupId.value = overviewDraft.groupId
+    selectedStudentIds.value = [...overviewDraft.selectedStudentIds]
+    attemptRule.value = overviewDraft.attemptRule
+    bestByTask.value = overviewDraft.bestByTask
+    statusFilter.value = overviewDraft.statusFilter
+    dateFrom.value = overviewDraft.dateFrom
+    dateTo.value = overviewDraft.dateTo
+    pageSize.value = overviewDraft.pageSize
+  } else if (activeTab.value === 'students') {
+    studentGroupId.value = studentsDraft.groupId
+    studentSubject.value = studentsDraft.subject
+    studentsSearch.value = studentsDraft.search
+  } else if (activeTab.value === 'dynamics') {
+    // Ручное применение фильтров: deep-link назначения больше не применяется.
+    dynamicsInitialAssignmentApplied.value = true
+    if (dynamicsComponentRef.value) {
+      dynamicsComponentRef.value.applyFilters({ ...dynamicsDraft })
+    } else {
+      Object.assign(dynamicsFilters, {
+        ...dynamicsDraft,
+        subject: dynamicsDraft.subject || defaultDynamicsSubject.value
+      })
+    }
+  }
+  closeFiltersDrawer()
+}
+
+// Списки drawer «Обзора»/«Заданий» считаются от черновика, не от применённого среза.
+const draftVariantAssignments = computed(() => {
+  const vid = overviewDraft.variantId
+  if (vid == null || vid === '') {
+    return assignments.value
+  }
+  return assignments.value.filter(assignment => String(assignment.test_template_id) === vid)
+})
+const draftModeAssignments = computed(() =>
+  draftVariantAssignments.value.filter(assignment =>
+    assignmentMatchesMode(assignment.mode, overviewDraft.modeFilter)
+  )
+)
+const draftAssignmentItems = computed(() =>
+  draftModeAssignments.value
+    .map((assignment) => {
+      const target = assignment.group_id != null
+        ? assignment.group_name ?? `Группа #${assignment.group_id}`
+        : assignment.student_username ?? assignment.student_id ?? 'Ученик'
+      return { value: String(assignment.id), label: `${target} · назначение #${assignment.id}` }
+    })
+    .sort((a, b) => a.label.localeCompare(b.label))
+)
+const draftGroupItems = computed(() => {
+  const seen = new Map<string, string>()
+  for (const assignment of draftModeAssignments.value) {
+    if (assignment.group_id != null) {
+      const gkey = String(assignment.group_id)
+      if (!seen.has(gkey)) {
+        seen.set(gkey, assignment.group_name ?? `Группа #${assignment.group_id}`)
+      }
+    }
+  }
+  const groups = [...seen.entries()]
+    .map(([value, label]) => ({ value, label }))
+    .sort((a, b) => a.label.localeCompare(b.label))
+  return [{ value: '0', label: 'Выберите группу' }, ...groups]
+})
+const draftAttemptRuleItems = computed(() => attemptRuleOptions(overviewDraft.modeFilter))
+const draftAttemptRuleHint = computed(() => attemptRuleHint(overviewDraft.modeFilter))
+const draftPageSizeOptions = computed(() =>
+  safePageSizeOptions(
+    analytics.value?.matrix.tasks.length ?? analytics.value?.tasks.length ?? 0,
+    overviewDraft.pageSize
+  )
+)
+const draftSelectedVariantItem = computed(() =>
+  variantItems.value.find(item => item.value === overviewDraft.variantId)
+)
+
+watch(
+  [() => overviewDraft.variantId, () => overviewDraft.modeFilter],
+  () => {
+    if (syncingDraft) {
+      return
+    }
+    const next = pruneDependentVariantFilters(
+      {
+        selectedAssignmentId: overviewDraft.selectedAssignmentId,
+        groupId: overviewDraft.groupId
+      },
+      draftAssignmentItems.value.map(item => item.value),
+      draftGroupItems.value.map(item => item.value)
+    )
+    overviewDraft.selectedAssignmentId = next.selectedAssignmentId
+    overviewDraft.groupId = next.groupId
+  },
+  { flush: 'sync' }
+)
+
+// Списки drawer «Динамики» от черновика.
+const draftDynamicsSubjectAssignments = computed(() =>
+  assignments.value.filter(assignment =>
+    assignment.subject === dynamicsDraft.subject
+    && assignmentMatchesMode(assignment.mode, dynamicsDraft.mode)
+  )
+)
+const draftDynamicsVariantItems = computed(() => {
+  const seen = new Map<string, { value: string, label: string }>()
+  for (const assignment of draftDynamicsSubjectAssignments.value) {
+    const key = String(assignment.test_template_id)
+    if (!seen.has(key)) {
+      seen.set(key, {
+        value: key,
+        label: assignment.variant_title ?? `Вариант #${assignment.test_template_id}`
+      })
+    }
+  }
+  return [...seen.values()].sort((a, b) => a.label.localeCompare(b.label))
+})
+const draftDynamicsAssignmentItems = computed(() =>
+  draftDynamicsSubjectAssignments.value
+    .filter(assignment =>
+      !dynamicsDraft.variantId || String(assignment.test_template_id) === dynamicsDraft.variantId
+    )
+    .filter(assignment => dynamicsAssignmentTargetApplies(
+      assignment,
+      dynamicsDraft.scope,
+      dynamicsDraft.groupId,
+      dynamicsDraft.studentId
+    ))
+    .map((assignment) => {
+      const target = assignment.group_id != null
+        ? assignment.group_name ?? `Группа #${assignment.group_id}`
+        : assignment.student_username ?? assignment.student_id ?? 'Ученик'
+      return { value: String(assignment.id), label: `${target} · назначение #${assignment.id}` }
+    })
+    .sort((a, b) => a.label.localeCompare(b.label))
+)
+const draftDynamicsVariantSelectItems = computed(() => [
+  { value: DYNAMICS_ALL_OPTION, label: 'Все варианты предмета' },
+  ...draftDynamicsVariantItems.value
+])
+const draftDynamicsAssignmentSelectItems = computed(() => [
+  { value: DYNAMICS_ALL_OPTION, label: 'Все назначения' },
+  ...draftDynamicsAssignmentItems.value
+])
+const draftDynamicsAttemptRuleItems = computed(() => attemptRuleOptions(dynamicsDraft.mode))
+const draftDynamicsAttemptRuleHint = computed(() => attemptRuleHint(dynamicsDraft.mode))
+
+const draftDynamicsVariantIdModel = computed({
+  get: () => dynamicsDraft.variantId || DYNAMICS_ALL_OPTION,
+  set: (value: string | undefined) => {
+    dynamicsDraft.variantId = !value || value === DYNAMICS_ALL_OPTION ? '' : value
+  }
+})
+const draftDynamicsAssignmentIdModel = computed({
+  get: () => dynamicsDraft.assignmentId || DYNAMICS_ALL_OPTION,
+  set: (value: string | undefined) => {
+    dynamicsDraft.assignmentId = !value || value === DYNAMICS_ALL_OPTION ? '' : value
+  }
+})
+
+watch(() => dynamicsDraft.subject, () => {
+  if (!syncingDraft) {
+    dynamicsDraft.variantId = ''
+    dynamicsDraft.assignmentId = ''
+  }
+}, { flush: 'sync' })
+watch(() => dynamicsDraft.variantId, () => {
+  if (!syncingDraft) {
+    dynamicsDraft.assignmentId = ''
+  }
+}, { flush: 'sync' })
+watch(() => dynamicsDraft.mode, () => {
+  if (!syncingDraft) {
+    dynamicsDraft.assignmentId = ''
+  }
+}, { flush: 'sync' })
+watch(() => dynamicsDraft.scope, () => {
+  if (!syncingDraft) {
+    dynamicsDraft.assignmentId = ''
+  }
+}, { flush: 'sync' })
+watch(() => dynamicsDraft.groupId, () => {
+  if (!syncingDraft) {
+    dynamicsDraft.assignmentId = ''
+  }
+}, { flush: 'sync' })
+watch(() => dynamicsDraft.studentId, () => {
+  if (!syncingDraft) {
+    dynamicsDraft.assignmentId = ''
+  }
+}, { flush: 'sync' })
+
+// --- Chips применённых фильтров: клик открывает drawer и чистит только черновик ---
+interface FilterChip {
+  id: string
+  /** Название фильтра для aria-label «Изменить фильтр: …». */
+  name: string
+  label: string
+  /** Очищает соответствующее поле черновика; применённый фильтр не меняется. */
+  clearDraftFilter: () => void
+}
+
+/**
+ * Клик по chip открывает drawer с очищенным черновиком фильтра.
+ * При закрытом drawer черновик предварительно синхронизируется с применённым
+ * срезом; при уже открытом drawer его остальные правки не сбрасываются.
+ */
+function openFiltersFromChip(chip: FilterChip) {
+  if (!filterDrawerOpen.value) {
+    copyAppliedToDrafts()
+  }
+  chip.clearDraftFilter()
+  filterDrawerOpen.value = true
+}
+
+const overviewFilterChips = computed<FilterChip[]>(() => {
+  const chips: FilterChip[] = []
+  const defaultVariant = variantItems.value[0]?.value
+  if (variantId.value && variantId.value !== defaultVariant) {
+    const label = selectedVariantItem.value?.label ?? 'Вариант'
+    chips.push({
+      id: 'variant',
+      name: 'Вариант',
+      label: `Вариант: ${label}`,
+      clearDraftFilter: () => {
+        const next = variantItems.value[0]?.value
+        overviewDraft.variantId = next
+      }
+    })
+  }
+  if (scopeMode.value === 'assignment' && selectedAssignmentId.value) {
+    const label = assignmentItems.value.find(item => item.value === selectedAssignmentId.value)?.label
+      ?? `Назначение #${selectedAssignmentId.value}`
+    chips.push({
+      id: 'assignment',
+      name: 'Назначение',
+      label,
+      clearDraftFilter: () => {
+        overviewDraft.selectedAssignmentId = ''
+        overviewDraft.scopeMode = 'all'
+      }
+    })
+  }
+  if (scopeMode.value === 'group' && groupId.value !== '0') {
+    const label = groupItems.value.find(item => item.value === groupId.value)?.label ?? 'Группа'
+    chips.push({
+      id: 'group',
+      name: 'Группа',
+      label: `Группа: ${label}`,
+      clearDraftFilter: () => {
+        overviewDraft.groupId = '0'
+        overviewDraft.scopeMode = 'all'
+      }
+    })
+  }
+  if (scopeMode.value === 'students' && selectedStudentIds.value.length) {
+    const names = selectedStudentIds.value
+      .map(id => studentItems.value.find(item => item.value === id)?.label ?? id)
+      .join(', ')
+    chips.push({
+      id: 'students',
+      name: 'Ученики',
+      label: `Ученики: ${names}`,
+      clearDraftFilter: () => {
+        overviewDraft.selectedStudentIds = []
+        overviewDraft.scopeMode = 'all'
+      }
+    })
+  }
+  if (scopeMode.value === 'without_group') {
+    chips.push({
+      id: 'without_group',
+      name: 'Область',
+      label: 'Область: Без группы',
+      clearDraftFilter: () => {
+        overviewDraft.scopeMode = 'all'
+      }
+    })
+  }
+  if (attemptRule.value !== DEFAULT_ATTEMPT_RULE) {
+    const label = attemptRuleOptions(modeFilter.value)
+      .find(option => option.value === attemptRule.value)?.label ?? attemptRule.value
+    chips.push({
+      id: 'attemptRule',
+      name: 'Правило попыток',
+      label: `Правило попыток: ${label}`,
+      clearDraftFilter: () => {
+        overviewDraft.attemptRule = DEFAULT_ATTEMPT_RULE
+      }
+    })
+  }
+  if (bestByTask.value) {
+    chips.push({
+      id: 'bestByTask',
+      name: 'Лучший результат по заданиям',
+      label: 'Лучший результат по заданиям',
+      clearDraftFilter: () => {
+        overviewDraft.bestByTask = false
+      }
+    })
+  }
+  if (statusFilter.value !== 'all') {
+    const label = STATUS_FILTER_OPTIONS.find(option => option.value === statusFilter.value)?.label
+      ?? statusFilter.value
+    chips.push({
+      id: 'status',
+      name: 'Статус',
+      label: `Статус: ${label}`,
+      clearDraftFilter: () => {
+        overviewDraft.statusFilter = 'all'
+      }
+    })
+  }
+  if (modeFilter.value !== 'control') {
+    const label = MODE_FILTER_OPTIONS.find(option => option.value === modeFilter.value)?.label
+      ?? modeFilter.value
+    chips.push({
+      id: 'mode',
+      name: 'Режим',
+      label: `Режим: ${label}`,
+      clearDraftFilter: () => {
+        overviewDraft.modeFilter = 'control'
+      }
+    })
+  }
+  if (dateFrom.value || dateTo.value) {
+    chips.push({
+      id: 'period',
+      name: 'Период',
+      label: `Период: ${periodLabel(dateFrom.value, dateTo.value)}`,
+      clearDraftFilter: () => {
+        overviewDraft.dateFrom = ''
+        overviewDraft.dateTo = ''
+      }
+    })
+  }
+  if (pageSize.value !== 50) {
+    chips.push({
+      id: 'pageSize',
+      name: 'Строк на странице',
+      label: `Строк на странице: ${pageSize.value}`,
+      clearDraftFilter: () => {
+        overviewDraft.pageSize = 50
+      }
+    })
+  }
+  return chips
+})
+
+const studentsFilterChips = computed<FilterChip[]>(() => {
+  const chips: FilterChip[] = []
+  if (studentGroupId.value !== '0') {
+    const label = studentGroupItems.value.find(item => item.value === studentGroupId.value)?.label
+      ?? 'Группа'
+    chips.push({
+      id: 'students-group',
+      name: 'Группа',
+      label: `Группа: ${label}`,
+      clearDraftFilter: () => {
+        studentsDraft.groupId = '0'
+      }
+    })
+  }
+  if (studentSubject.value !== 'all') {
+    const label = studentSubjectItems.value.find(item => item.value === studentSubject.value)?.label
+      ?? 'Предмет'
+    chips.push({
+      id: 'students-subject',
+      name: 'Предмет',
+      label: `Предмет: ${label}`,
+      clearDraftFilter: () => {
+        studentsDraft.subject = 'all'
+      }
+    })
+  }
+  if (studentsSearch.value.trim()) {
+    chips.push({
+      id: 'students-search',
+      name: 'Поиск по ученику',
+      label: `Поиск: ${studentsSearch.value.trim()}`,
+      clearDraftFilter: () => {
+        studentsDraft.search = ''
+      }
+    })
+  }
+  return chips
+})
+
+const dynamicsFilterChips = computed<FilterChip[]>(() => {
+  const chips: FilterChip[] = []
+  const applied = dynamicsFilters
+  if (applied.subject && applied.subject !== defaultDynamicsSubject.value) {
+    const label = subjectName(applied.subject, subjectCatalog.value)
+    chips.push({
+      id: 'dynamics-subject',
+      name: 'Предмет',
+      label: `Предмет: ${label}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.subject = defaultDynamicsSubject.value
+      }
+    })
+  }
+  if (applied.scope === 'student' && applied.studentId) {
+    const label = studentCatalog.value.find(s => s.student_id === applied.studentId)?.username
+      ?? 'Ученик'
+    chips.push({
+      id: 'dynamics-student',
+      name: 'Ученик',
+      label: `Ученик: ${label}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.studentId = ''
+      }
+    })
+  }
+  if (applied.scope === 'group' && applied.groupId !== '0') {
+    const label = groups.value.find(g => String(g.id) === applied.groupId)?.name ?? 'Группа'
+    chips.push({
+      id: 'dynamics-group',
+      name: 'Группа',
+      label: `Группа: ${label}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.scope = 'student'
+        dynamicsDraft.groupId = '0'
+      }
+    })
+  }
+  if (applied.variantId) {
+    const label = assignments.value.find(a => String(a.test_template_id) === applied.variantId)?.variant_title
+      ?? `Вариант #${applied.variantId}`
+    chips.push({
+      id: 'dynamics-variant',
+      name: 'Вариант',
+      label: `Вариант: ${label}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.variantId = ''
+      }
+    })
+  }
+  if (applied.assignmentId) {
+    chips.push({
+      id: 'dynamics-assignment',
+      name: 'Назначение',
+      label: `Назначение #${applied.assignmentId}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.assignmentId = ''
+      }
+    })
+  }
+  if (applied.mode !== DEFAULT_DYNAMICS_MODE) {
+    const label = MODE_FILTER_OPTIONS.find(option => option.value === applied.mode)?.label ?? applied.mode
+    chips.push({
+      id: 'dynamics-mode',
+      name: 'Режим',
+      label: `Режим: ${label}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.mode = DEFAULT_DYNAMICS_MODE
+      }
+    })
+  }
+  if (applied.attemptRule !== DEFAULT_DYNAMICS_ATTEMPT_RULE) {
+    const label = attemptRuleOptions(applied.mode)
+      .find(option => option.value === applied.attemptRule)?.label ?? applied.attemptRule
+    chips.push({
+      id: 'dynamics-attemptRule',
+      name: 'Правило попыток',
+      label: `Правило попыток: ${label}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.attemptRule = DEFAULT_DYNAMICS_ATTEMPT_RULE
+      }
+    })
+  }
+  if (applied.scope === 'group' && applied.periodGranularity !== DEFAULT_DYNAMICS_GRANULARITY) {
+    chips.push({
+      id: 'dynamics-granularity',
+      name: 'Гранулярность периодов',
+      label: `Гранулярность: ${dynamicsGranularityLabel(applied.periodGranularity)}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.periodGranularity = DEFAULT_DYNAMICS_GRANULARITY
+      }
+    })
+  }
+  if (applied.dateFrom || applied.dateTo) {
+    chips.push({
+      id: 'dynamics-period',
+      name: 'Период',
+      label: `Период: ${periodLabel(applied.dateFrom, applied.dateTo)}`,
+      clearDraftFilter: () => {
+        dynamicsDraft.dateFrom = ''
+        dynamicsDraft.dateTo = ''
+      }
+    })
+  }
+  return chips
+})
+
+const activeFilterChips = computed<FilterChip[]>(() => {
+  if (isVariantOverviewTab(activeTab.value)) {
+    return overviewFilterChips.value
+  }
+  if (activeTab.value === 'students') {
+    return studentsFilterChips.value
+  }
+  return dynamicsFilterChips.value
+})
+
+const filtersButtonLabel = computed(() =>
+  activeFilterChips.value.length
+    ? `Фильтры (${activeFilterChips.value.length})`
+    : 'Фильтры'
+)
 
 // Варианты, по которым есть назначения: название + предмет (для цвета),
 // отсортированы по предмету, затем по названию.
@@ -250,6 +951,15 @@ async function load() {
         modeFilter.value = focusedAssignment.mode === 'trainer' ? 'trainer' : 'control'
         selectedAssignmentId.value = String(focusedAssignment.id)
         variantId.value = String(focusedAssignment.test_template_id)
+        // Динамика: deep-link применяем один раз к применённым фильтрам
+        // страницы, чтобы remount вкладки не перезаписывал ручные правки.
+        if (!dynamicsInitialAssignmentApplied.value) {
+          dynamicsInitialAssignmentApplied.value = true
+          Object.assign(
+            dynamicsFilters,
+            dynamicsFiltersForAssignment(focusedAssignment, dynamicsFilters.subject)
+          )
+        }
       }
     }
 
@@ -296,7 +1006,7 @@ onMounted(loadAllStudents)
 let analyticsRefreshTimer: ReturnType<typeof setInterval> | null = null
 onMounted(() => {
   analyticsRefreshTimer = setInterval(() => {
-    if (activeTab.value === 'variant' && variantId.value) {
+    if (isVariantOverviewTab(activeTab.value) && variantId.value) {
       void loadAnalytics(true)
     } else if (activeTab.value === 'students') {
       void loadStudents(true)
@@ -310,13 +1020,17 @@ onBeforeUnmount(() => {
   }
 })
 
+const dynamicsComponentRef = ref<InstanceType<typeof AnalyticsDynamics> | null>(null)
+
 async function refreshCurrentAnalytics() {
-  if (activeTab.value === 'variant') {
+  if (isVariantOverviewTab(activeTab.value)) {
     if (!catalogLoaded.value || variantId.value == null || variantId.value === '') {
       await load()
       return
     }
     await loadAnalytics()
+  } else if (activeTab.value === 'dynamics') {
+    dynamicsComponentRef.value?.reload()
   } else {
     await loadStudents()
   }
@@ -546,9 +1260,6 @@ const studentsWithStatEligible = computed(
   () => (studentsData.value?.students ?? []).filter(row => row.stat_eligible_attempts_count > 0)
 )
 
-const attemptRuleSelectItems = computed(() => attemptRuleOptions(modeFilter.value))
-const attemptRuleModeHint = computed(() => attemptRuleHint(modeFilter.value))
-
 /** Есть ли по вкладке «Ученики» данные хотя бы для одного графика. */
 const hasStudentsCharts = computed(
   () => (studentsData.value?.students.length ?? 0) > 0
@@ -586,13 +1297,68 @@ const studentsAverageTestLabel = computed(() =>
     : studentsAverageTestScore.value.toLocaleString('ru-RU', { maximumFractionDigits: 1 })
 )
 
+// Presentation-only сортировка вкладки «Ученики» (отдельные ключи на виджет).
+type StudentsChartSortField = 'score' | 'username'
+const studentsChartSort = useSortPreference<StudentsChartSortField>(
+  'analytics:v1:students:chart',
+  ['score', 'username'],
+  { field: 'score', direction: 'desc' }
+)
+const STUDENTS_CHART_SORT_OPTIONS = [
+  { label: 'По баллу', value: 'score:desc' },
+  { label: 'По имени', value: 'username:asc' }
+]
+function setStudentsChartSort(value: string) {
+  studentsChartSort.value = parseSortOption<StudentsChartSortField>(
+    value,
+    ['score', 'username'],
+    { field: 'score', direction: 'desc' }
+  )
+}
+
+type StudentsTableSortField = 'username' | 'average_score' | 'average_test_score'
+const studentsTableSort = useSortPreference<StudentsTableSortField>(
+  'analytics:v1:students:table',
+  ['username', 'average_score', 'average_test_score'],
+  { field: 'username', direction: 'asc' }
+)
+const STUDENTS_TABLE_SORT_OPTIONS = [
+  { label: 'По имени ↑', value: 'username:asc' },
+  { label: 'По имени ↓', value: 'username:desc' },
+  { label: 'По баллу ↑', value: 'average_score:asc' },
+  { label: 'По баллу ↓', value: 'average_score:desc' },
+  { label: 'По проценту ↑', value: 'average_test_score:asc' },
+  { label: 'По проценту ↓', value: 'average_test_score:desc' }
+]
+function setStudentsTableSort(value: string) {
+  studentsTableSort.value = parseSortOption<StudentsTableSortField>(
+    value,
+    ['username', 'average_score', 'average_test_score'],
+    { field: 'username', direction: 'asc' }
+  )
+}
+
+const sortedFilteredStudents = computed(() =>
+  sortByPreference(filteredStudents.value, studentsTableSort.value, {
+    username: row => row.username,
+    average_score: row => row.average_score,
+    average_test_score: row => row.average_test_score
+  })
+)
+
 /** Топ учеников по среднему первичному баллу (для горизонтальной диаграммы). */
-const topStudents = computed(() =>
-  [...studentsWithAttempts.value]
+const topStudents = computed(() => {
+  const top = [...studentsWithAttempts.value]
     .filter(row => row.average_score != null)
     .sort((a, b) => (b.average_score ?? 0) - (a.average_score ?? 0))
     .slice(0, 12)
-)
+  return studentsChartSort.value.field === 'username'
+    ? sortByPreference(top, studentsChartSort.value, {
+        score: row => row.average_score,
+        username: row => row.username
+      })
+    : top
+})
 
 const topStudentsData = computed<ChartData<'bar'>>(() => ({
   labels: topStudents.value.map(row => row.username),
@@ -691,458 +1457,687 @@ watch([studentGroupId, studentSubject], () => {
 
 <template>
   <div class="space-y-6">
-    <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-      <div class="space-y-3">
-        <div>
-          <h1 class="text-xl font-semibold text-highlighted">
-            Аналитика
-          </h1>
-          <p class="text-sm text-muted">
-            {{ activeTab === 'variant'
-              ? 'Последняя попытка каждого ученика по варианту, графики и группировка по группам.'
-              : activeTab === 'dynamics'
-                ? 'Динамика по времени: попытки ученика или агрегат группы, пересдачи и номера заданий.'
-                : 'Сводка по ученикам: средние баллы, активность и переход к разбору решений.' }}
-          </p>
-        </div>
-        <div class="inline-flex flex-wrap rounded-lg border border-default p-1">
+    <div class="space-y-3">
+      <h1 class="text-xl font-semibold text-highlighted">
+        Аналитика
+      </h1>
+      <div class="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+        <UTabs
+          :model-value="activeTab"
+          :items="analyticsTabItems"
+          :content="false"
+          color="primary"
+          variant="pill"
+          class="max-w-full overflow-x-auto"
+          @update:model-value="value => activeTab = value as AnalyticsTab"
+        />
+        <div class="flex flex-wrap items-center gap-2">
           <UButton
-            label="По варианту"
-            icon="i-lucide-file-text"
-            size="sm"
-            :color="activeTab === 'variant' ? 'primary' : 'neutral'"
-            :variant="activeTab === 'variant' ? 'soft' : 'ghost'"
-            @click="activeTab = 'variant'"
+            id="analytics-filters-button"
+            :label="filtersButtonLabel"
+            icon="i-lucide-list-filter"
+            color="neutral"
+            variant="outline"
+            aria-haspopup="dialog"
+            @click="openFilters"
           />
           <UButton
-            label="По ученикам"
-            icon="i-lucide-users"
-            size="sm"
-            :color="activeTab === 'students' ? 'primary' : 'neutral'"
-            :variant="activeTab === 'students' ? 'soft' : 'ghost'"
-            @click="activeTab = 'students'"
+            label="Обновить"
+            icon="i-lucide-refresh-cw"
+            color="neutral"
+            variant="outline"
+            :loading="isVariantOverviewTab(activeTab) ? (catalogLoading || loading) : activeTab === 'students' ? studentsLoading : false"
+            @click="refreshCurrentAnalytics"
           />
           <UButton
-            label="Динамика"
-            icon="i-lucide-trending-up"
-            size="sm"
-            :color="activeTab === 'dynamics' ? 'primary' : 'neutral'"
-            :variant="activeTab === 'dynamics' ? 'soft' : 'ghost'"
-            @click="activeTab = 'dynamics'"
+            v-if="activeTab === 'students'"
+            :label="chartsVisible ? 'Свернуть графики' : 'Показать графики'"
+            :icon="chartsVisible ? 'i-lucide-chart-no-axes-column' : 'i-lucide-chart-column'"
+            color="neutral"
+            variant="ghost"
+            @click="toggleCharts"
           />
+          <UPopover v-if="isVariantOverviewTab(activeTab)">
+            <UButton
+              label="Цвета"
+              icon="i-lucide-palette"
+              color="neutral"
+              variant="soft"
+              :trailing-icon="hasOverrides ? 'i-lucide-circle-dot' : undefined"
+            />
+            <template #content>
+              <div class="w-80 p-3">
+                <div class="mb-2 flex items-center justify-between">
+                  <p class="text-sm font-medium text-highlighted">
+                    Цвета предметов
+                  </p>
+                  <UButton
+                    v-if="hasOverrides"
+                    label="Сбросить"
+                    icon="i-lucide-rotate-ccw"
+                    color="neutral"
+                    variant="ghost"
+                    size="xs"
+                    @click="resetAll"
+                  />
+                </div>
+                <p class="mb-3 text-xs text-muted">
+                  Цвет подсвечивает варианты предмета в списке и заголовке.
+                </p>
+                <div
+                  v-if="!subjectCatalog.length"
+                  class="text-sm text-muted"
+                >
+                  Справочник предметов пуст.
+                </div>
+                <ul
+                  v-else
+                  class="space-y-2"
+                >
+                  <li
+                    v-for="subject in subjectCatalog"
+                    :key="subject.code"
+                    class="flex items-center justify-between gap-2"
+                  >
+                    <span class="flex min-w-0 items-center gap-2 text-sm text-toned">
+                      <span
+                        class="size-2.5 rounded-full shrink-0"
+                        :class="colorStyle(subject.code).dot"
+                      />
+                      <span class="truncate">{{ subject.name }}</span>
+                    </span>
+                    <span class="flex gap-1">
+                      <button
+                        v-for="key in SUBJECT_COLOR_KEYS"
+                        :key="key"
+                        type="button"
+                        class="size-5 rounded-full transition-transform hover:scale-110"
+                        :class="[
+                          colorKeyFor(subject.code) === key
+                            ? 'ring-2 ring-highlighted ring-offset-1 ring-offset-default'
+                            : '',
+                          colorStyleOverride(key)
+                        ]"
+                        :title="key"
+                        @click="setColor(subject.code, key)"
+                      />
+                    </span>
+                  </li>
+                </ul>
+              </div>
+            </template>
+          </UPopover>
         </div>
       </div>
-
       <div
-        v-if="activeTab !== 'dynamics'"
-        class="flex flex-wrap items-center gap-2"
+        v-if="activeFilterChips.length"
+        class="flex flex-wrap items-center gap-1.5"
+        aria-label="Активные фильтры"
       >
-        <UButton
-          label="Обновить"
-          icon="i-lucide-refresh-cw"
-          color="neutral"
-          variant="outline"
-          :loading="activeTab === 'variant' ? (catalogLoading || loading) : studentsLoading"
-          @click="refreshCurrentAnalytics"
-        />
-        <UButton
-          v-if="activeTab === 'students'"
-          :label="chartsVisible ? 'Свернуть графики' : 'Показать графики'"
-          :icon="chartsVisible ? 'i-lucide-chart-no-axes-column' : 'i-lucide-chart-column'"
-          color="neutral"
-          variant="ghost"
-          @click="toggleCharts"
-        />
+        <UTooltip
+          v-for="chip in activeFilterChips"
+          :key="chip.id"
+          :text="chip.label"
+        >
+          <UBadge
+            color="neutral"
+            variant="subtle"
+            class="max-w-60"
+          >
+            <span class="truncate">{{ chip.label }}</span>
+            <UButton
+              icon="i-lucide-x"
+              size="xs"
+              color="neutral"
+              variant="link"
+              :aria-label="`Изменить фильтр: ${chip.name}`"
+              @click="openFiltersFromChip(chip)"
+            />
+          </UBadge>
+        </UTooltip>
       </div>
     </div>
 
-    <div
-      v-if="activeTab === 'variant'"
-      class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+    <UDrawer
+      v-model:open="filterDrawerOpen"
+      title="Фильтры"
+      close
+      :direction="isMobileDrawer ? 'bottom' : 'right'"
+      :ui="{
+        content: 'sm:max-w-md max-h-[96dvh] overflow-hidden',
+        container: 'flex-1 min-h-0 overflow-hidden',
+        body: 'min-h-0 overflow-y-auto',
+        footer: 'shrink-0'
+      }"
+      @update:open="value => { if (!value) focusFiltersButton() }"
     >
-      <UFormField
-        label="Вариант"
-        class="w-full"
-      >
-        <USelectMenu
-          v-model="variantId"
-          :items="variantItems"
-          value-key="value"
-          placeholder="Поиск варианта…"
-          icon="i-lucide-file-text"
-          :search-input="{ placeholder: 'Введите название или предмет…', variant: 'none' }"
-          :disabled="!variantItems.length"
-          class="w-full"
-        >
-          <template #leading>
-            <span
-              class="size-2 rounded-full shrink-0"
-              :class="variantDotClass(selectedVariantItem)"
-            />
-          </template>
-          <template #item-leading="{ item }">
-            <span
-              class="size-2 rounded-full shrink-0"
-              :class="variantDotClass(item)"
-            />
-          </template>
-          <template #item-label="{ item }">
-            <span class="flex min-w-0 items-baseline gap-1.5">
-              <span class="truncate">{{ item.label }}</span>
-              <span
-                v-if="variantSubjectLabel(item)"
-                class="text-xs text-muted truncate"
+      <template #body>
+        <div class="space-y-3">
+          <div
+            v-if="isVariantOverviewTab(activeTab)"
+            class="space-y-3"
+          >
+            <UFormField
+              label="Вариант"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="overviewDraft.variantId"
+                :items="variantItems"
+                value-key="value"
+                placeholder="Поиск варианта…"
+                icon="i-lucide-file-text"
+                :search-input="{ placeholder: 'Введите название или предмет…', variant: 'none' }"
+                :disabled="!variantItems.length"
+                class="w-full"
               >
-                {{ variantSubjectLabel(item) }}
-              </span>
-            </span>
-          </template>
-        </USelectMenu>
-      </UFormField>
+                <template #leading>
+                  <span
+                    class="size-2 rounded-full shrink-0"
+                    :class="variantDotClass(draftSelectedVariantItem)"
+                  />
+                </template>
+                <template #item-leading="{ item }">
+                  <span
+                    class="size-2 rounded-full shrink-0"
+                    :class="variantDotClass(item)"
+                  />
+                </template>
+                <template #item-label="{ item }">
+                  <span class="flex min-w-0 items-baseline gap-1.5">
+                    <span class="truncate">{{ item.label }}</span>
+                    <span
+                      v-if="variantSubjectLabel(item)"
+                      class="text-xs text-muted truncate"
+                    >
+                      {{ variantSubjectLabel(item) }}
+                    </span>
+                  </span>
+                </template>
+              </USelectMenu>
+            </UFormField>
 
-      <UFormField
-        label="Область"
-        class="w-full"
-      >
-        <select
-          v-model="scopeMode"
-          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
-          aria-label="Область аналитики"
-        >
-          <option
-            v-for="option in SCOPE_OPTIONS"
-            :key="option.value"
-            :value="option.value"
-          >
-            {{ option.label }}
-          </option>
-        </select>
-      </UFormField>
+            <UFormField
+              label="Область"
+              class="w-full"
+            >
+              <select
+                v-model="overviewDraft.scopeMode"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Область аналитики"
+              >
+                <option
+                  v-for="option in SCOPE_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </UFormField>
 
-      <UFormField
-        v-if="scopeMode === 'assignment'"
-        label="Назначение"
-        class="w-full"
-      >
-        <USelectMenu
-          v-model="selectedAssignmentId"
-          :items="assignmentItems"
-          value-key="value"
-          placeholder="Выберите назначение"
-          icon="i-lucide-clipboard-list"
-          :search-input="{ placeholder: 'Группа, ученик или номер…', variant: 'none' }"
-          :disabled="!assignmentItems.length"
-          class="w-full"
-        />
-      </UFormField>
+            <UFormField
+              v-if="overviewDraft.scopeMode === 'assignment'"
+              label="Назначение"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="overviewDraft.selectedAssignmentId"
+                :items="draftAssignmentItems"
+                value-key="value"
+                placeholder="Выберите назначение"
+                icon="i-lucide-clipboard-list"
+                :search-input="{ placeholder: 'Группа, ученик или номер…', variant: 'none' }"
+                :disabled="!draftAssignmentItems.length"
+                class="w-full"
+              />
+            </UFormField>
 
-      <UFormField
-        v-if="scopeMode === 'group'"
-        label="Группа"
-        class="w-full"
-      >
-        <USelectMenu
-          v-model="groupId"
-          :items="groupItems"
-          value-key="value"
-          placeholder="Поиск группы…"
-          icon="i-lucide-users"
-          :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
-          :disabled="!groupItems.length || groupItems.length <= 1"
-          class="w-full"
-        />
-      </UFormField>
+            <UFormField
+              v-if="overviewDraft.scopeMode === 'group'"
+              label="Группа"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="overviewDraft.groupId"
+                :items="draftGroupItems"
+                value-key="value"
+                placeholder="Поиск группы…"
+                icon="i-lucide-users"
+                :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
+                :disabled="!draftGroupItems.length || draftGroupItems.length <= 1"
+                class="w-full"
+              />
+            </UFormField>
 
-      <UFormField
-        v-if="scopeMode === 'students'"
-        label="Ученики"
-        class="w-full"
-      >
-        <USelectMenu
-          v-model="selectedStudentIds"
-          :items="studentItems"
-          value-key="value"
-          multiple
-          placeholder="Выберите учеников"
-          icon="i-lucide-user-check"
-          :search-input="{ placeholder: 'Логин ученика…', variant: 'none' }"
-          :disabled="studentCatalogLoading || !studentItems.length"
-          class="w-full"
-        />
-        <p
-          v-if="studentCatalogLoading"
-          class="mt-1 text-xs text-muted"
-        >
-          Загрузка списка учеников…
-        </p>
-        <div
-          v-else-if="studentCatalogError"
-          class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-error/40 px-2 py-1.5 text-xs text-error"
-          role="alert"
-        >
-          <span>{{ studentCatalogError }}</span>
-          <UButton
-            label="Повторить"
-            icon="i-lucide-refresh-cw"
-            color="error"
-            variant="outline"
-            size="xs"
-            @click="loadAllStudents"
-          />
-        </div>
-      </UFormField>
-
-      <UFormField
-        label="Правило попыток"
-        class="w-full"
-      >
-        <select
-          v-model="attemptRule"
-          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
-          aria-label="Правило выбора попытки"
-          :disabled="bestByTask"
-        >
-          <option
-            v-for="option in attemptRuleSelectItems"
-            :key="option.value"
-            :value="option.value"
-          >
-            {{ option.label }}
-          </option>
-        </select>
-        <p
-          v-if="attemptRuleModeHint"
-          class="mt-1 text-xs text-muted"
-        >
-          {{ attemptRuleModeHint }}
-        </p>
-      </UFormField>
-
-      <label class="flex max-w-xs items-start gap-2 pb-2 text-sm text-default">
-        <input
-          v-model="bestByTask"
-          type="checkbox"
-          class="mt-0.5 size-4 rounded border-default"
-        >
-        <span>
-          Лучший результат по заданиям
-          <span class="block text-xs text-muted">{{ BEST_BY_TASK_LABEL }}</span>
-        </span>
-      </label>
-
-      <UFormField
-        label="Статус"
-        class="w-full"
-      >
-        <select
-          v-model="statusFilter"
-          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
-          aria-label="Фильтр статуса"
-        >
-          <option
-            v-for="option in STATUS_FILTER_OPTIONS"
-            :key="option.value"
-            :value="option.value"
-          >
-            {{ option.label }}
-          </option>
-        </select>
-      </UFormField>
-
-      <UFormField
-        label="Режим"
-        class="w-full"
-      >
-        <select
-          v-model="modeFilter"
-          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
-          aria-label="Фильтр режима"
-        >
-          <option
-            v-for="option in MODE_FILTER_OPTIONS"
-            :key="option.value"
-            :value="option.value"
-          >
-            {{ option.label }}
-          </option>
-        </select>
-      </UFormField>
-
-      <UFormField
-        label="Период с"
-        class="w-full"
-      >
-        <input
-          v-model="dateFrom"
-          type="date"
-          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
-          aria-label="Дата начала периода"
-        >
-      </UFormField>
-      <UFormField
-        label="по"
-        class="w-full"
-      >
-        <input
-          v-model="dateTo"
-          type="date"
-          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
-          aria-label="Дата окончания периода"
-        >
-      </UFormField>
-
-      <UFormField
-        label="Строк на странице"
-        class="w-full"
-      >
-        <select
-          v-model.number="pageSize"
-          class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
-          aria-label="Размер страницы"
-        >
-          <option
-            v-for="size in pageSizeOptions"
-            :key="size"
-            :value="size"
-          >
-            {{ size }}
-          </option>
-        </select>
-      </UFormField>
-
-      <div class="flex flex-wrap items-center gap-2 sm:col-span-2 lg:col-span-2">
-        <UButton
-          label="Сбросить фильтры"
-          icon="i-lucide-rotate-ccw"
-          color="neutral"
-          variant="ghost"
-          @click="resetOverviewFilters"
-        />
-
-        <UPopover>
-          <UButton
-            label="Цвета"
-            icon="i-lucide-palette"
-            color="neutral"
-            variant="soft"
-            :trailing-icon="hasOverrides ? 'i-lucide-circle-dot' : undefined"
-          />
-          <template #content>
-            <div class="w-80 p-3">
-              <div class="mb-2 flex items-center justify-between">
-                <p class="text-sm font-medium text-highlighted">
-                  Цвета предметов
-                </p>
-                <UButton
-                  v-if="hasOverrides"
-                  label="Сбросить"
-                  icon="i-lucide-rotate-ccw"
-                  color="neutral"
-                  variant="ghost"
-                  size="xs"
-                  @click="resetAll"
-                />
-              </div>
-              <p class="mb-3 text-xs text-muted">
-                Цвет подсвечивает варианты предмета в списке и заголовке.
+            <UFormField
+              v-if="overviewDraft.scopeMode === 'students'"
+              label="Ученики"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="overviewDraft.selectedStudentIds"
+                :items="studentItems"
+                value-key="value"
+                multiple
+                placeholder="Выберите учеников"
+                icon="i-lucide-user-check"
+                :search-input="{ placeholder: 'Логин ученика…', variant: 'none' }"
+                :disabled="studentCatalogLoading || !studentItems.length"
+                class="w-full"
+              />
+              <p
+                v-if="studentCatalogLoading"
+                class="mt-1 text-xs text-muted"
+              >
+                Загрузка списка учеников…
               </p>
               <div
-                v-if="!subjectCatalog.length"
-                class="text-sm text-muted"
+                v-else-if="studentCatalogError"
+                class="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-error/40 px-2 py-1.5 text-xs text-error"
+                role="alert"
               >
-                Справочник предметов пуст.
+                <span>{{ studentCatalogError }}</span>
+                <UButton
+                  label="Повторить"
+                  icon="i-lucide-refresh-cw"
+                  color="error"
+                  variant="outline"
+                  size="xs"
+                  @click="loadAllStudents"
+                />
               </div>
-              <ul
-                v-else
-                class="space-y-2"
-              >
-                <li
-                  v-for="subject in subjectCatalog"
-                  :key="subject.code"
-                  class="flex items-center justify-between gap-2"
-                >
-                  <span class="flex min-w-0 items-center gap-2 text-sm text-toned">
-                    <span
-                      class="size-2.5 rounded-full shrink-0"
-                      :class="colorStyle(subject.code).dot"
-                    />
-                    <span class="truncate">{{ subject.name }}</span>
-                  </span>
-                  <span class="flex gap-1">
-                    <button
-                      v-for="key in SUBJECT_COLOR_KEYS"
-                      :key="key"
-                      type="button"
-                      class="size-5 rounded-full transition-transform hover:scale-110"
-                      :class="[
-                        colorKeyFor(subject.code) === key
-                          ? 'ring-2 ring-highlighted ring-offset-1 ring-offset-default'
-                          : '',
-                        colorStyleOverride(key)
-                      ]"
-                      :title="key"
-                      @click="setColor(subject.code, key)"
-                    />
-                  </span>
-                </li>
-              </ul>
-            </div>
-          </template>
-        </UPopover>
-      </div>
-    </div>
+            </UFormField>
 
-    <div
-      v-else
-      class="grid grid-cols-1 items-end gap-3 sm:grid-cols-2 lg:grid-cols-4"
-    >
-      <UFormField
-        label="Группа"
-        class="w-full"
-      >
-        <USelectMenu
-          v-model="studentGroupId"
-          :items="studentGroupItems"
-          value-key="value"
-          placeholder="Все группы"
-          icon="i-lucide-users"
-          :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
-          :disabled="studentGroupItems.length <= 1"
-          class="w-full"
-        />
-      </UFormField>
-      <UFormField
-        label="Предмет"
-        class="w-full"
-      >
-        <USelectMenu
-          v-model="studentSubject"
-          :items="studentSubjectItems"
-          value-key="value"
-          placeholder="Все предметы"
-          icon="i-lucide-book-open"
-          class="w-full"
-        />
-      </UFormField>
-      <UInput
-        v-model="studentsSearch"
-        placeholder="Поиск по ученику"
-        icon="i-lucide-search"
-        aria-label="Поиск по ученику"
-        class="w-full"
-      />
-      <UButton
-        label="Обновить"
-        icon="i-lucide-refresh-cw"
-        color="neutral"
-        variant="soft"
-        :loading="studentsLoading"
-        @click="loadStudents()"
-      />
-    </div>
+            <UFormField
+              label="Правило попыток"
+              class="w-full"
+            >
+              <select
+                v-model="overviewDraft.attemptRule"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Правило выбора попытки"
+                :disabled="overviewDraft.bestByTask"
+              >
+                <option
+                  v-for="option in draftAttemptRuleItems"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+              <p
+                v-if="draftAttemptRuleHint"
+                class="mt-1 text-xs text-muted"
+              >
+                {{ draftAttemptRuleHint }}
+              </p>
+            </UFormField>
+
+            <label class="flex max-w-xs items-start gap-2 text-sm text-default">
+              <input
+                v-model="overviewDraft.bestByTask"
+                type="checkbox"
+                class="mt-0.5 size-4 rounded border-default"
+              >
+              <span>
+                Лучший результат по заданиям
+                <span class="block text-xs text-muted">{{ BEST_BY_TASK_LABEL }}</span>
+              </span>
+            </label>
+
+            <UFormField
+              label="Статус"
+              class="w-full"
+            >
+              <select
+                v-model="overviewDraft.statusFilter"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Фильтр статуса"
+              >
+                <option
+                  v-for="option in STATUS_FILTER_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </UFormField>
+
+            <UFormField
+              label="Режим"
+              class="w-full"
+            >
+              <select
+                v-model="overviewDraft.modeFilter"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Фильтр режима"
+              >
+                <option
+                  v-for="option in MODE_FILTER_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </UFormField>
+
+            <UFormField
+              label="Период с"
+              class="w-full"
+            >
+              <input
+                v-model="overviewDraft.dateFrom"
+                type="date"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Дата начала периода"
+              >
+            </UFormField>
+            <UFormField
+              label="по"
+              class="w-full"
+            >
+              <input
+                v-model="overviewDraft.dateTo"
+                type="date"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Дата окончания периода"
+              >
+            </UFormField>
+
+            <UFormField
+              label="Строк на странице"
+              class="w-full"
+            >
+              <select
+                v-model.number="overviewDraft.pageSize"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Размер страницы"
+              >
+                <option
+                  v-for="size in draftPageSizeOptions"
+                  :key="size"
+                  :value="size"
+                >
+                  {{ size }}
+                </option>
+              </select>
+            </UFormField>
+          </div>
+
+          <div
+            v-else-if="activeTab === 'students'"
+            class="space-y-3"
+          >
+            <UFormField
+              label="Группа"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="studentsDraft.groupId"
+                :items="studentGroupItems"
+                value-key="value"
+                placeholder="Все группы"
+                icon="i-lucide-users"
+                :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
+                :disabled="studentGroupItems.length <= 1"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField
+              label="Предмет"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="studentsDraft.subject"
+                :items="studentSubjectItems"
+                value-key="value"
+                placeholder="Все предметы"
+                icon="i-lucide-book-open"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField
+              label="Поиск по ученику"
+              class="w-full"
+            >
+              <UInput
+                v-model="studentsDraft.search"
+                placeholder="Поиск по ученику"
+                icon="i-lucide-search"
+                aria-label="Поиск по ученику"
+                class="w-full"
+              />
+            </UFormField>
+          </div>
+
+          <div
+            v-else
+            class="space-y-3"
+          >
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="text-xs font-semibold uppercase tracking-wide text-muted">Область</span>
+              <div class="inline-flex rounded-lg border border-default p-0.5">
+                <UButton
+                  v-for="option in DYNAMICS_SCOPE_OPTIONS"
+                  :key="option.value"
+                  :label="option.label"
+                  size="xs"
+                  :color="dynamicsDraft.scope === option.value ? 'primary' : 'neutral'"
+                  :variant="dynamicsDraft.scope === option.value ? 'soft' : 'ghost'"
+                  :aria-pressed="dynamicsDraft.scope === option.value"
+                  @click="dynamicsDraft.scope = option.value"
+                />
+              </div>
+            </div>
+
+            <UFormField
+              label="Предмет"
+              class="w-full"
+            >
+              <select
+                v-model="dynamicsDraft.subject"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Предмет динамики"
+              >
+                <option value="">
+                  Выберите предмет
+                </option>
+                <option
+                  v-for="item in subjectCatalog.map(subject => ({ value: subject.code, label: subject.name }))"
+                  :key="item.value"
+                  :value="item.value"
+                >
+                  {{ item.label }}
+                </option>
+              </select>
+            </UFormField>
+
+            <UFormField
+              v-if="dynamicsDraft.scope === 'student'"
+              label="Ученик"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="dynamicsDraft.studentId"
+                :items="studentItems"
+                value-key="value"
+                placeholder="Выберите ученика"
+                icon="i-lucide-user"
+                :search-input="{ placeholder: 'Логин ученика…', variant: 'none' }"
+                :disabled="!studentItems.length"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField
+              v-else
+              label="Группа"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="dynamicsDraft.groupId"
+                :items="[{ value: '0', label: 'Выберите группу' }, ...groups.map(group => ({ value: String(group.id), label: group.name }))]"
+                value-key="value"
+                placeholder="Выберите группу"
+                icon="i-lucide-users"
+                :search-input="{ placeholder: 'Название группы…', variant: 'none' }"
+                :disabled="!groups.length"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField
+              label="Вариант (опционально)"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="draftDynamicsVariantIdModel"
+                :items="draftDynamicsVariantSelectItems"
+                value-key="value"
+                placeholder="Все варианты предмета"
+                icon="i-lucide-file-text"
+                :search-input="{ placeholder: 'Название варианта…', variant: 'none' }"
+                :disabled="!draftDynamicsVariantItems.length"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField
+              label="Назначение (опционально)"
+              class="w-full"
+            >
+              <USelectMenu
+                v-model="draftDynamicsAssignmentIdModel"
+                :items="draftDynamicsAssignmentSelectItems"
+                value-key="value"
+                placeholder="Все назначения"
+                icon="i-lucide-clipboard-list"
+                :search-input="{ placeholder: 'Группа, ученик или номер…', variant: 'none' }"
+                :disabled="!draftDynamicsAssignmentItems.length"
+                class="w-full"
+              />
+            </UFormField>
+
+            <UFormField
+              label="Режим"
+              class="w-full"
+            >
+              <select
+                v-model="dynamicsDraft.mode"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Режим попыток"
+              >
+                <option
+                  v-for="option in MODE_FILTER_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </UFormField>
+
+            <UFormField
+              label="Правило попыток"
+              class="w-full"
+            >
+              <select
+                v-model="dynamicsDraft.attemptRule"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Правило выбора попыток"
+              >
+                <option
+                  v-for="option in draftDynamicsAttemptRuleItems"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+              <p
+                v-if="draftDynamicsAttemptRuleHint"
+                class="mt-1 text-xs text-muted"
+              >
+                {{ draftDynamicsAttemptRuleHint }}
+              </p>
+            </UFormField>
+
+            <UFormField
+              v-if="dynamicsDraft.scope === 'group'"
+              label="Гранулярность периодов"
+              class="w-full"
+            >
+              <select
+                v-model="dynamicsDraft.periodGranularity"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Гранулярность периодов группы"
+              >
+                <option
+                  v-for="option in DYNAMICS_GRANULARITY_OPTIONS"
+                  :key="option.value"
+                  :value="option.value"
+                >
+                  {{ option.label }}
+                </option>
+              </select>
+            </UFormField>
+
+            <UFormField
+              label="Период с"
+              class="w-full"
+            >
+              <input
+                v-model="dynamicsDraft.dateFrom"
+                type="date"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Дата начала периода"
+              >
+            </UFormField>
+
+            <UFormField
+              label="Период по"
+              class="w-full"
+            >
+              <input
+                v-model="dynamicsDraft.dateTo"
+                type="date"
+                class="w-full rounded-lg border border-default bg-default px-3 py-2 text-sm"
+                aria-label="Дата окончания периода"
+              >
+            </UFormField>
+          </div>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex flex-wrap items-center justify-end gap-2">
+          <UButton
+            label="Сбросить"
+            icon="i-lucide-rotate-ccw"
+            color="neutral"
+            variant="ghost"
+            @click="resetDraftToDefaults"
+          />
+          <UButton
+            label="Отмена"
+            color="neutral"
+            variant="outline"
+            @click="closeFiltersDrawer"
+          />
+          <UButton
+            label="Применить"
+            color="primary"
+            @click="applyDraftFilters"
+          />
+        </div>
+      </template>
+    </UDrawer>
 
     <UAlert
-      v-if="errorMessage && activeTab === 'variant'"
+      v-if="errorMessage && isVariantOverviewTab(activeTab)"
       color="error"
       variant="subtle"
       icon="i-lucide-triangle-alert"
@@ -1152,7 +2147,7 @@ watch([studentGroupId, studentSubject], () => {
     />
 
     <UAlert
-      v-if="refreshErrorMessage && activeTab === 'variant'"
+      v-if="refreshErrorMessage && isVariantOverviewTab(activeTab)"
       color="warning"
       variant="subtle"
       icon="i-lucide-triangle-alert"
@@ -1163,16 +2158,18 @@ watch([studentGroupId, studentSubject], () => {
     />
 
     <div
-      v-if="activeTab === 'variant' && (catalogLoading || loading)"
-      class="flex items-center justify-center py-16"
+      v-if="isVariantOverviewTab(activeTab) && (catalogLoading || loading)"
+      class="flex items-center justify-center gap-2 py-16"
+      role="status"
     >
       <UIcon
         name="i-lucide-loader-circle"
         class="size-7 animate-spin text-muted"
       />
+      <span class="text-sm text-muted">Загрузка аналитики</span>
     </div>
 
-    <template v-else-if="!errorMessage && activeTab === 'variant' && !assignments.length">
+    <template v-else-if="!errorMessage && isVariantOverviewTab(activeTab) && !assignments.length">
       <div class="rounded-xl border border-dashed border-default p-10 text-center">
         <UIcon
           name="i-lucide-calendar-clock"
@@ -1194,9 +2191,10 @@ watch([studentGroupId, studentSubject], () => {
       </div>
     </template>
 
-    <template v-else-if="!errorMessage && activeTab === 'variant' && analytics">
+    <template v-else-if="!errorMessage && isVariantOverviewTab(activeTab) && analytics">
       <VariantOverview
         :overview="analytics"
+        :view="activeTab === 'tasks' ? 'tasks' : 'overview'"
         :show-criteria-action="hasCriteriaData"
         @open-attempt="openAttemptReview"
         @open-review="openReviewQueue"
@@ -1205,7 +2203,7 @@ watch([studentGroupId, studentSubject], () => {
         @update:page="onOverviewPageChange"
       />
 
-      <UCard v-if="criteriaScopeKey && (criteriaLoading || hasCriteriaData)">
+      <UCard v-if="activeTab === 'overview' && criteriaScopeKey && (criteriaLoading || hasCriteriaData)">
         <template #header>
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1356,11 +2354,16 @@ watch([studentGroupId, studentSubject], () => {
       </div>
       <AnalyticsDynamics
         v-else
+        ref="dynamicsComponentRef"
         :subjects="subjectCatalog"
         :groups="groups"
         :assignments="assignments"
         :students="studentCatalog"
+        :filters="dynamicsFilters"
+        :show-filters="false"
         :initial-assignment-id="dynamicsInitialAssignmentId"
+        :initial-assignment-applied="dynamicsInitialAssignmentApplied"
+        @initial-assignment-applied="dynamicsInitialAssignmentApplied = true"
         @open-attempt="openAttemptReview"
       />
     </template>
@@ -1381,7 +2384,6 @@ watch([studentGroupId, studentSubject], () => {
           </p>
           <p class="text-sm text-muted">
             Приступали
-            <span class="block text-xs text-muted">есть любая попытка, включая незавершённые</span>
           </p>
         </UCard>
         <UCard>
@@ -1390,7 +2392,6 @@ watch([studentGroupId, studentSubject], () => {
           </p>
           <p class="text-sm text-muted">
             Учитывается в статистике
-            <span class="block text-xs text-muted">завершённые попытки и черновики тренажёра</span>
           </p>
         </UCard>
         <UCard>
@@ -1453,18 +2454,23 @@ watch([studentGroupId, studentSubject], () => {
             <h2 class="text-lg font-semibold text-highlighted">
               Графики
             </h2>
-            <p class="text-xs text-muted">
-              Средние баллы и активность учеников по выбранному срезу.
-            </p>
           </div>
 
           <div class="grid gap-4 lg:grid-cols-2">
             <AnalyticsChartCard
               v-if="topStudents.length"
               title="Средний балл учеников"
-              subtitle="Топ-12 по среднему первичному баллу за учитываемые в статистике попытки (завершённые попытки и черновики тренажёра; незавершённые проверочные не учитываются)."
+              subtitle="Топ-12 по среднему первичному баллу."
               icon="i-lucide-chart-no-axes-column-increasing"
             >
+              <template #actions>
+                <AnalyticsSortControl
+                  :model-value="sortOptionValue(studentsChartSort)"
+                  :options="STUDENTS_CHART_SORT_OPTIONS"
+                  aria-label="Сортировка среднего балла учеников"
+                  @update:model-value="setStudentsChartSort"
+                />
+              </template>
               <AnalyticsBarChart
                 :data="topStudentsData"
                 :options="barChartOptions({ horizontal: true, showLegend: false, integerTicks: false })"
@@ -1475,7 +2481,7 @@ watch([studentGroupId, studentSubject], () => {
             <AnalyticsChartCard
               v-if="studentsData?.students.length"
               title="Кто уже приступил"
-              :subtitle="`Ученики с хотя бы одной попыткой: ${studentsActivity.active} из ${studentsActivity.total}. Знаменатель — все ученики выбранного среза.`"
+              subtitle="Доля учеников с хотя бы одной попыткой."
               icon="i-lucide-user-check"
             >
               <div class="space-y-3 py-2">
@@ -1536,16 +2542,21 @@ watch([studentGroupId, studentSubject], () => {
                 <h2 class="font-semibold text-highlighted">
                   Ученики
                 </h2>
-                <p class="text-sm text-muted">
-                  Нажмите «Открыть», чтобы посмотреть графики и разбор каждой попытки.
-                </p>
               </div>
-              <UBadge
-                :label="`Показано: ${filteredStudents.length}`"
-                color="neutral"
-                variant="subtle"
-                icon="i-lucide-users"
-              />
+              <div class="flex flex-wrap items-center gap-2">
+                <AnalyticsSortControl
+                  :model-value="sortOptionValue(studentsTableSort)"
+                  :options="STUDENTS_TABLE_SORT_OPTIONS"
+                  aria-label="Сортировка таблицы учеников"
+                  @update:model-value="setStudentsTableSort"
+                />
+                <UBadge
+                  :label="`Показано: ${filteredStudents.length}`"
+                  color="neutral"
+                  variant="subtle"
+                  icon="i-lucide-users"
+                />
+              </div>
             </div>
           </template>
 
@@ -1623,7 +2634,7 @@ watch([studentGroupId, studentSubject], () => {
               </thead>
               <tbody>
                 <tr
-                  v-for="row in filteredStudents"
+                  v-for="row in sortedFilteredStudents"
                   :key="row.student_id"
                   class="border-t border-default"
                 >
@@ -1693,6 +2704,28 @@ watch([studentGroupId, studentSubject], () => {
             </table>
           </div>
         </UCard>
+
+        <UCollapsible>
+          <UButton
+            label="Как рассчитаны показатели"
+            icon="i-lucide-info"
+            color="neutral"
+            variant="ghost"
+            trailing-icon="i-lucide-chevron-down"
+            aria-label="Как рассчитаны показатели вкладки учеников"
+          />
+          <template #content>
+            <div class="space-y-2 rounded-xl border border-default p-4 text-sm text-muted">
+              <p>
+                «Приступали» — ученики с любой попыткой, включая незавершённые. В статистику входят завершённые попытки,
+                а в режиме тренажёра также черновики; незавершённые проверочные не входят.
+              </p>
+              <p>
+                Средние баллы считаются по попыткам, учитываемым в статистике. Диаграмма показывает топ-12 по среднему первичному баллу.
+              </p>
+            </div>
+          </template>
+        </UCollapsible>
       </template>
     </template>
 

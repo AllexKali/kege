@@ -27,6 +27,7 @@ import {
   DYNAMICS_GRANULARITY_OPTIONS,
   DYNAMICS_SCOPE_OPTIONS,
   attemptDrilldown,
+  defaultDynamicsFilters,
   dynamicsAssignmentTargetApplies,
   dynamicsFiltersForAssignment,
   dynamicsGranularityLabel,
@@ -39,10 +40,19 @@ import {
   groupSeriesCaption,
   groupSeriesScopeCaption,
   seriesLabel,
-  sortAttemptsNewestFirst
+  sortAttemptsNewestFirst,
+  type DynamicsFilterState
 } from '~/utils/analyticsDynamics'
 import { CHART_COLORS, formatMinutes, formatPercent, lineChartOptions } from '~/utils/charts'
 import { formatDateTime, parseUtc } from '~/utils/datetime'
+import {
+  compareSortValues,
+  parseSortOption,
+  sortByPreference,
+  sortOptionValue,
+  stableSorted
+} from '~/utils/presentationSort'
+import { useSortPreference } from '~/composables/useSortPreference'
 
 /**
  * Вкладка «Динамика» аналитики (ТЗ №3, этап 2).
@@ -61,12 +71,24 @@ const props = withDefaults(defineProps<{
   students: Array<{ student_id: string, username: string }>
   /** Назначение из deep-link (?assignment=…): сразу открываем его динамику. */
   initialAssignmentId?: number | null
+  /** Deep-link уже применён страницей или ранее: повторно не применяем. */
+  initialAssignmentApplied?: boolean
+  /**
+   * Применённые фильтры страницы: страница держит состояние для drawer и
+   * chips; компонент только читает/применяет его через `applyFilters`.
+   */
+  filters?: DynamicsFilterState
+  /** Показывать собственные поля фильтров (standalone-режим компонента). */
+  showFilters?: boolean
 }>(), {
-  initialAssignmentId: null
+  initialAssignmentId: null,
+  initialAssignmentApplied: false,
+  showFilters: true
 })
 
 const emit = defineEmits<{
   (e: 'open-attempt', payload: { attemptId: string, username: string }): void
+  (e: 'initial-assignment-applied'): void
 }>()
 
 const {
@@ -78,8 +100,84 @@ const {
   hintMessage,
   load,
   retry,
-  resetFilters
-} = useAnalyticsDynamics({ api: useAnalyticsApi() })
+  resetFilters: resetDynamicsFilters
+} = useAnalyticsDynamics({ api: useAnalyticsApi(), filters: props.filters })
+
+/** Первый доступный предмет — applied default вкладки. */
+function firstSubjectCode(): string {
+  return props.subjects[0]?.code ?? ''
+}
+
+function markInitialAssignmentApplied(): void {
+  if (props.initialAssignmentId == null) {
+    return
+  }
+  let applied = appliedInitialAssignmentsByFilters.get(filters)
+  if (!applied) {
+    applied = new Set<number>()
+    appliedInitialAssignmentsByFilters.set(filters, applied)
+  }
+  applied.add(props.initialAssignmentId)
+}
+
+/**
+ * Нужен ли повторный разбор deep-link: нет, если страница уже применила его
+ * (`initialAssignmentApplied`), это же назначение уже применялось к этому
+ * объекту фильтров, фильтры совпадают с патчем назначения или пользователь
+ * уже менял применённые фильтры (remount не должен их перезаписывать).
+ * Авто-подстановка первого предмета сама по себе правкой не считается.
+ */
+function initialAssignmentAlreadySettled(assignment: AssignmentResponse): boolean {
+  if (props.initialAssignmentApplied) {
+    return true
+  }
+  const assignmentId = props.initialAssignmentId
+  if (assignmentId == null) {
+    return true
+  }
+  if (appliedInitialAssignmentsByFilters.get(filters)?.has(assignmentId)) {
+    return true
+  }
+  if (filters.assignmentId === String(assignmentId)) {
+    markInitialAssignmentApplied()
+    return true
+  }
+  const patch = dynamicsFiltersForAssignment(assignment, filters.subject)
+  const matchesPatch = filters.subject === patch.subject
+    && filters.mode === patch.mode
+    && filters.variantId === patch.variantId
+    && filters.scope === patch.scope
+    && filters.assignmentId === patch.assignmentId
+    && filters.groupId === patch.groupId
+    && filters.studentId === patch.studentId
+  if (matchesPatch) {
+    markInitialAssignmentApplied()
+    return true
+  }
+  const defaults = defaultDynamicsFilters()
+  const touched = Boolean(
+    filters.studentId
+    || (filters.groupId && filters.groupId !== defaults.groupId)
+    || filters.variantId
+    || filters.assignmentId
+    || filters.dateFrom
+    || filters.dateTo
+    || filters.mode !== defaults.mode
+    || filters.attemptRule !== defaults.attemptRule
+    || filters.periodGranularity !== defaults.periodGranularity
+    || (filters.subject && filters.subject !== firstSubjectCode())
+  )
+  if (touched) {
+    markInitialAssignmentApplied()
+    return true
+  }
+  return false
+}
+
+function resetFilters() {
+  markInitialAssignmentApplied()
+  resetDynamicsFilters({ subject: firstSubjectCode() })
+}
 
 // --- Справочники фильтров ---
 
@@ -210,26 +308,57 @@ watch(() => filters.studentId, () => {
   }
 }, { flush: 'sync' })
 
-let initialAssignmentApplied = false
+let initialAssignmentDecided = false
 
 watch([() => props.assignments, () => props.subjects], () => {
-  if (!initialAssignmentApplied && props.initialAssignmentId != null) {
+  if (!initialAssignmentDecided && props.initialAssignmentId != null) {
     const assignment = props.assignments.find(item => item.id === props.initialAssignmentId)
     if (assignment) {
-      initialAssignmentApplied = true
-      applyingInitialAssignment = true
-      try {
-        Object.assign(filters, dynamicsFiltersForAssignment(assignment, filters.subject))
-      } finally {
-        applyingInitialAssignment = false
+      initialAssignmentDecided = true
+      if (initialAssignmentAlreadySettled(assignment)) {
+        // Уже применено ранее или пользователь менял фильтры: не трогаем
+        // применённый срез и не запускаем вторую загрузку при remount.
+        emit('initial-assignment-applied')
+      } else {
+        markInitialAssignmentApplied()
+        applyingInitialAssignment = true
+        try {
+          Object.assign(filters, dynamicsFiltersForAssignment(assignment, filters.subject))
+        } finally {
+          applyingInitialAssignment = false
+        }
+        emit('initial-assignment-applied')
+        return
       }
-      return
     }
   }
   if (!filters.subject && props.subjects.length) {
     filters.subject = props.subjects[0]!.code
   }
 }, { immediate: true })
+
+/**
+ * Применяет черновик фильтров страницы одним пакетом: зависимые поля
+ * (вариант/назначение) не очищаются синхронными watcher-ами по ходу assign.
+ */
+function applyFilters(next: DynamicsFilterState) {
+  // Ручное применение черновика: deep-link после remount не применяется.
+  markInitialAssignmentApplied()
+  applyingInitialAssignment = true
+  try {
+    Object.assign(filters, {
+      ...next,
+      subject: next.subject || firstSubjectCode()
+    })
+  } finally {
+    applyingInitialAssignment = false
+  }
+}
+
+defineExpose({
+  applyFilters,
+  reload: () => load()
+})
 
 // --- Данные ответа (фактический контракт /analytics/dynamics) ---
 
@@ -292,7 +421,90 @@ const filterCaption = computed(() => {
   return parts.join(' · ')
 })
 
-const attemptsTable = computed(() => sortAttemptsNewestFirst(attempts.value))
+// Presentation-only сортировка таблиц/списков динамики (localStorage отдельно
+// на виджет; пустые значения в конце, равные — в естественном порядке).
+type AttemptsSortField = 'date'
+const attemptsSort = useSortPreference<AttemptsSortField>(
+  'analytics:v1:dynamics:attempts-table',
+  ['date'],
+  { field: 'date', direction: 'desc' }
+)
+const ATTEMPTS_SORT_OPTIONS = [
+  { label: 'Сначала новые', value: 'date:desc' },
+  { label: 'Сначала старые', value: 'date:asc' }
+]
+function setAttemptsSort(value: string) {
+  attemptsSort.value = parseSortOption<AttemptsSortField>(
+    value,
+    ['date'],
+    { field: 'date', direction: 'desc' }
+  )
+}
+const attemptsTable = computed(() =>
+  attemptsSort.value.direction === 'desc'
+    ? sortAttemptsNewestFirst(attempts.value)
+    : stableSorted(attempts.value, (a, b) =>
+        compareSortValues(dynamicsPointMoment(a), dynamicsPointMoment(b), 'asc')
+      )
+)
+
+type GroupVariantsSortField = 'natural' | 'title' | 'raw_score_percent' | 'avg_student_raw_score_percent'
+const groupVariantsSort = useSortPreference<GroupVariantsSortField>(
+  'analytics:v1:dynamics:group-variants',
+  ['natural', 'title', 'raw_score_percent', 'avg_student_raw_score_percent'],
+  { field: 'natural', direction: 'asc' }
+)
+const GROUP_VARIANTS_SORT_OPTIONS = [
+  { label: 'Как загружено', value: 'natural:asc' },
+  { label: 'По названию', value: 'title:asc' },
+  { label: 'По сырому % ↓', value: 'raw_score_percent:desc' },
+  { label: 'По среднему ↓', value: 'avg_student_raw_score_percent:desc' }
+]
+function setGroupVariantsSort(value: string) {
+  groupVariantsSort.value = parseSortOption<GroupVariantsSortField>(
+    value,
+    ['natural', 'title', 'raw_score_percent', 'avg_student_raw_score_percent'],
+    { field: 'natural', direction: 'asc' }
+  )
+}
+const sortedGroupSeriesRows = computed(() =>
+  groupVariantsSort.value.field === 'natural'
+    ? groupSeriesRows.value
+    : sortByPreference(groupSeriesRows.value, groupVariantsSort.value, {
+        natural: () => null,
+        title: row => row.variant_title ?? `Вариант #${row.test_template_id}`,
+        raw_score_percent: row => row.raw_score_percent,
+        avg_student_raw_score_percent: row => row.avg_student_raw_score_percent
+      })
+)
+
+type SeriesSortField = 'natural' | 'name' | 'points'
+const seriesSort = useSortPreference<SeriesSortField>(
+  'analytics:v1:dynamics:series',
+  ['natural', 'name', 'points'],
+  { field: 'natural', direction: 'asc' }
+)
+const SERIES_SORT_OPTIONS = [
+  { label: 'Как загружено', value: 'natural:asc' },
+  { label: 'По названию', value: 'name:asc' },
+  { label: 'По числу попыток ↓', value: 'points:desc' }
+]
+function setSeriesSort(value: string) {
+  seriesSort.value = parseSortOption<SeriesSortField>(
+    value,
+    ['natural', 'name', 'points'],
+    { field: 'natural', direction: 'asc' }
+  )
+}
+const sortedSeries = computed(() =>
+  seriesSort.value.field === 'natural'
+    ? series.value
+    : sortByPreference(series.value, seriesSort.value, {
+        natural: () => null,
+        name: group => seriesLabel(group, isGroupScope.value || series.value.length > 1),
+        points: group => group.points.length
+      })
+)
 
 const hasChartData = computed(() => series.value.length > 0)
 
@@ -473,12 +685,7 @@ const chartOptions = computed<ChartOptions<'line'>>(() => {
   }
 })
 
-const chartSubtitle = computed(() => {
-  const base = `Одна точка — одна учитываемая в статистике попытка: ${statEligibleLabel.value};`
-    + ' незавершённые проверочные не учитываются в статистике и в точки и баллы не входят; пересдачи одного варианта связаны в серию,'
-    + ' клик по точке открывает разбор реальной попытки.'
-  return `${base} Серий: ${series.value.length} · точек: ${attempts.value.length}. ${sampleCaption.value}`
-})
+const chartSubtitle = 'Одна точка — одна учитываемая в статистике попытка; клик по точке открывает разбор.'
 
 function durationOf(point: DynamicsAttemptPoint): string {
   return formatMinutes(dynamicsPointDurationMinutes(point))
@@ -497,19 +704,24 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
 }
 </script>
 
+<script lang="ts">
+/**
+ * Уже применённые deep-link назначения по объекту применённых фильтров.
+ * Ключ — сам reactive-объект фильтров страницы: он переживает remount
+ * вкладки, в отличие от локального флага внутри компонента.
+ */
+const appliedInitialAssignmentsByFilters = new WeakMap<object, Set<number>>()
+</script>
+
 <template>
   <div class="space-y-4">
-    <UCard>
+    <UCard v-if="showFilters">
       <template #header>
         <div class="flex flex-wrap items-start justify-between gap-2">
           <div class="min-w-0">
             <h2 class="font-semibold text-highlighted">
               Динамика по времени
             </h2>
-            <p class="mt-1 text-xs text-muted">
-              Результаты ученика или группы по учитываемым в статистике попыткам ({{ statEligibleLabel }});
-              незавершённые проверочные учитываются отдельно и не входят в баллы; пересдачи и номера заданий не смешиваются.
-            </p>
           </div>
           <div class="flex items-center gap-2">
             <UButton
@@ -679,7 +891,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               </option>
             </select>
             <p
-              v-if="attemptRuleModeHint"
+              v-if="showFilters && attemptRuleModeHint"
               class="mt-1 text-xs text-muted"
             >
               {{ attemptRuleModeHint }}
@@ -730,21 +942,58 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
             >
           </UFormField>
         </div>
-
-        <p
-          v-if="filterCaption"
-          class="text-xs text-muted"
-        >
-          {{ filterCaption }}
-        </p>
-        <p
-          v-if="sampleCaption"
-          class="text-xs text-muted"
-        >
-          {{ sampleCaption }}
-        </p>
       </div>
     </UCard>
+
+    <UCollapsible>
+      <UButton
+        label="Как рассчитаны показатели"
+        icon="i-lucide-info"
+        color="neutral"
+        variant="ghost"
+        trailing-icon="i-lucide-chevron-down"
+        aria-label="Как рассчитаны показатели динамики"
+      />
+      <template #content>
+        <div class="space-y-2 rounded-xl border border-default p-4 text-sm text-muted">
+          <p>
+            В статистику входят завершённые попытки, а в режиме тренажёра также черновики; незавершённые проверочные не входят.
+            «На проверке» — отдельный статус и в знаменатель не входит.
+          </p>
+          <p v-if="filterCaption">
+            {{ filterCaption }}
+          </p>
+          <p v-if="sampleCaption">
+            {{ sampleCaption }}
+          </p>
+          <p>
+            Одна точка — одна учитываемая в статистике попытка ({{ statEligibleLabel }});
+            незавершённые проверочные не учитываются в статистике и в точки и баллы не входят; пересдачи одного варианта связаны в серию.
+          </p>
+          <p>
+            Агрегат группы считается по показателям учеников: сырой процент — по сумме баллов выбранных попыток,
+            средний по ученикам — когда каждый ученик весит одинаково. Знаменатель среднего — только
+            ученики с оценёнными попытками; участники включают и учеников, у которых все выбранные
+            попытки ещё на проверке. Сырые ответы не усредняются.
+          </p>
+          <p
+            v-if="groupSeriesScope"
+            data-testid="dynamics-group-series-scope"
+          >
+            {{ groupSeriesScope }}
+          </p>
+          <p>
+            Серия = ученик + предмет + вариант: пересдачи из разных назначений в одной серии,
+            назначение сохранено у каждой точки.
+          </p>
+          <p>
+            Строки тепловой карты различаются по предмету, варианту и заданию,
+            поэтому одинаковые номера из разных вариантов не сливаются.
+            Агрегат считается за выбранный период.
+          </p>
+        </div>
+      </template>
+    </UCollapsible>
 
     <UAlert
       v-if="hintMessage"
@@ -788,6 +1037,44 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
     </div>
 
     <template v-else-if="!errorMessage && !hintMessage">
+      <div
+        v-if="denominator"
+        class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4"
+      >
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ denominator.attempts_count }}
+          </p>
+          <p class="text-sm text-muted">
+            Учитывается в статистике
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ denominator.series_count }}
+          </p>
+          <p class="text-sm text-muted">
+            Серий
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ denominator.variants_count }}
+          </p>
+          <p class="text-sm text-muted">
+            Вариантов
+          </p>
+        </UCard>
+        <UCard>
+          <p class="text-3xl font-semibold text-highlighted">
+            {{ denominator.pending_observations }}
+          </p>
+          <p class="text-sm text-muted">
+            На проверке
+          </p>
+        </UCard>
+      </div>
+
       <AnalyticsChartCard
         title="Линия результатов"
         :subtitle="chartSubtitle"
@@ -804,7 +1091,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
           class="rounded-lg border border-dashed border-default px-4 py-10 text-center text-sm text-muted"
           role="status"
         >
-          За выбранный период нет учитываемых в статистике попыток ({{ statEligibleLabel }}). Проверьте период, режим и правило попыток.
+          За выбранный период данных нет.
         </div>
       </AnalyticsChartCard>
 
@@ -820,23 +1107,18 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
         data-testid="dynamics-group-aggregate"
       >
         <template #header>
-          <div class="min-w-0">
-            <h2 class="font-semibold text-highlighted">
-              Агрегат группы по вариантам
-            </h2>
-            <p class="mt-1 text-xs text-muted">
-              Считается по показателям учеников: сырой процент — по сумме баллов выбранных попыток,
-              средний по ученикам — когда каждый ученик весит одинаково. Знаменатель среднего — только
-              ученики с оценёнными попытками; участники включают и учеников, у которых все выбранные
-              попытки ещё на проверке. Сырые ответы не усредняются.
-            </p>
-            <p
-              v-if="groupSeriesScope"
-              class="mt-1 text-xs text-muted"
-              data-testid="dynamics-group-series-scope"
-            >
-              {{ groupSeriesScope }}
-            </p>
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h2 class="font-semibold text-highlighted">
+                Агрегат группы по вариантам
+              </h2>
+            </div>
+            <AnalyticsSortControl
+              :model-value="sortOptionValue(groupVariantsSort)"
+              :options="GROUP_VARIANTS_SORT_OPTIONS"
+              aria-label="Сортировка агрегата группы по вариантам"
+              @update:model-value="setGroupVariantsSort"
+            />
           </div>
         </template>
         <div class="space-y-4">
@@ -901,7 +1183,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
               </thead>
               <tbody>
                 <tr
-                  v-for="row in groupSeriesRows"
+                  v-for="row in sortedGroupSeriesRows"
                   :key="row.test_template_id"
                   class="border-t border-default"
                 >
@@ -941,7 +1223,7 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
           </div>
 
           <div
-            v-for="row in groupSeriesRows"
+            v-for="row in sortedGroupSeriesRows"
             :key="`students-${row.test_template_id}`"
             class="rounded-lg border border-default px-3 py-2"
           >
@@ -964,19 +1246,23 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
 
       <UCard v-if="series.length">
         <template #header>
-          <div class="min-w-0">
-            <h2 class="font-semibold text-highlighted">
-              Серии попыток
-            </h2>
-            <p class="mt-1 text-xs text-muted">
-              Серия = ученик + предмет + вариант: пересдачи из разных назначений в одной серии,
-              назначение сохранено у каждой точки.
-            </p>
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h2 class="font-semibold text-highlighted">
+                Серии попыток
+              </h2>
+            </div>
+            <AnalyticsSortControl
+              :model-value="sortOptionValue(seriesSort)"
+              :options="SERIES_SORT_OPTIONS"
+              aria-label="Сортировка серий попыток"
+              @update:model-value="setSeriesSort"
+            />
           </div>
         </template>
         <ul class="space-y-2">
           <li
-            v-for="group in series"
+            v-for="group in sortedSeries"
             :key="group.series_key"
             class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-default px-3 py-2"
           >
@@ -1005,16 +1291,18 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
 
       <UCard>
         <template #header>
-          <div class="min-w-0">
-            <h2 class="font-semibold text-highlighted">
-              Попытки среза
-            </h2>
-            <p class="mt-1 text-xs text-muted">
-              Учитываемые в статистике попытки ({{ statEligibleLabel }}) учтены; незавершённые
-              проверочные сюда не входят. Длительность — только для завершённых.
-              Каждая строка помнит назначение и открывается в разборе.
-              {{ sampleCaption }}
-            </p>
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h2 class="font-semibold text-highlighted">
+                Попытки среза
+              </h2>
+            </div>
+            <AnalyticsSortControl
+              :model-value="sortOptionValue(attemptsSort)"
+              :options="ATTEMPTS_SORT_OPTIONS"
+              aria-label="Сортировка попыток среза по дате"
+              @update:model-value="setAttemptsSort"
+            />
           </div>
         </template>
 
@@ -1204,12 +1492,6 @@ function studentBadgeTitle(student: { username: string, score: number, graded_ma
             <h2 class="font-semibold text-highlighted">
               Номера заданий
             </h2>
-            <p class="mt-1 text-xs text-muted">
-              Строки различаются по предмету, варианту и заданию (ключ
-              <code>{{ heatmap?.key_format ?? 'subject:test_template_id:task_id:position' }}</code>),
-              поэтому одинаковые номера из разных вариантов не сливаются.
-              Агрегат считается за выбранный период.
-            </p>
           </div>
         </template>
 

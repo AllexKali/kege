@@ -6,7 +6,8 @@ import type {
   VariantOverviewMatrixStudent,
   VariantOverviewMatrixTask,
   VariantOverviewResponse,
-  VariantOverviewStudent
+  VariantOverviewStudent,
+  VariantOverviewTask
 } from '~/types/api'
 
 import {
@@ -43,17 +44,29 @@ import {
   reviewQueueLink,
   rowStatusColor,
   rowStatusLabel,
-  sortTasksByDifficulty,
   statEligibleIncludesTrainerDrafts,
   statEligibleModeLabel
 } from '~/utils/analyticsOverview'
+import {
+  parseSortOption,
+  sortByPreference,
+  sortOptionValue
+} from '~/utils/presentationSort'
+import { useSortPreference } from '~/composables/useSortPreference'
+
+export type VariantOverviewView = 'overview' | 'tasks'
 
 const props = withDefaults(defineProps<{
   overview: VariantOverviewResponse
   showCriteriaAction?: boolean
+  /** Представление компонента: «Обзор» (матрица+графики+ученики) или «Задания». */
+  view?: VariantOverviewView
 }>(), {
-  showCriteriaAction: false
+  showCriteriaAction: false,
+  view: 'overview'
 })
+
+const isTasksView = computed(() => props.view === 'tasks')
 
 const emit = defineEmits<{
   (e: 'open-attempt', payload: { attemptId: string, username: string }): void
@@ -74,11 +87,104 @@ const distributionEmptyDescription = computed(() =>
 const funnelSteps = computed(() =>
   displayFunnel(props.overview.funnel, props.overview.context.mode)
 )
-const tasksSorted = computed(() => sortTasksByDifficulty(props.overview.tasks))
+// Presentation-only сортировка: порядок номеров варианта по умолчанию,
+// «—» всегда в конце, равных порядок естественный. Предпочтения хранятся
+// отдельно для каждого представления/виджета.
+type DifficultySortField = 'number' | 'raw_score_percent'
+type PendingSortField = 'number' | 'pending_count'
+type TasksTableSortField = 'number' | 'raw_score_percent' | 'mastery_percent'
+
+const difficultyOverviewSort = useSortPreference<DifficultySortField>(
+  'analytics:v1:overview:difficulty-chart',
+  ['number', 'raw_score_percent'],
+  { field: 'number', direction: 'asc' }
+)
+const difficultyTasksSort = useSortPreference<DifficultySortField>(
+  'analytics:v1:tasks:difficulty-chart',
+  ['number', 'raw_score_percent'],
+  { field: 'number', direction: 'asc' }
+)
+const pendingSort = useSortPreference<PendingSortField>(
+  'analytics:v1:overview:pending-chart',
+  ['number', 'pending_count'],
+  { field: 'pending_count', direction: 'desc' }
+)
+const tasksTableSort = useSortPreference<TasksTableSortField>(
+  'analytics:v1:tasks:metrics-table',
+  ['number', 'raw_score_percent', 'mastery_percent'],
+  { field: 'number', direction: 'asc' }
+)
+
+const difficultySort = computed(() =>
+  isTasksView.value ? difficultyTasksSort.value : difficultyOverviewSort.value
+)
+
+const DIFFICULTY_SORT_OPTIONS = [
+  { label: 'По номеру', value: 'number:asc' },
+  { label: 'По значению ↑', value: 'raw_score_percent:asc' },
+  { label: 'По значению ↓', value: 'raw_score_percent:desc' }
+]
+const PENDING_SORT_OPTIONS = [
+  { label: 'По номеру', value: 'number:asc' },
+  { label: 'По значению ↑', value: 'pending_count:asc' },
+  { label: 'По значению ↓', value: 'pending_count:desc' }
+]
+const TASKS_TABLE_SORT_OPTIONS = [
+  { label: 'По номеру', value: 'number:asc' },
+  { label: 'По значению ↑', value: 'raw_score_percent:asc' },
+  { label: 'По значению ↓', value: 'raw_score_percent:desc' },
+  { label: 'По mastery ↑', value: 'mastery_percent:asc' },
+  { label: 'По mastery ↓', value: 'mastery_percent:desc' }
+]
+
+function setDifficultySort(value: string) {
+  const next = parseSortOption<DifficultySortField>(
+    value,
+    ['number', 'raw_score_percent'],
+    { field: 'number', direction: 'asc' }
+  )
+  if (isTasksView.value) {
+    difficultyTasksSort.value = next
+  } else {
+    difficultyOverviewSort.value = next
+  }
+}
+
+function setPendingSort(value: string) {
+  pendingSort.value = parseSortOption<PendingSortField>(
+    value,
+    ['number', 'pending_count'],
+    { field: 'pending_count', direction: 'desc' }
+  )
+}
+
+function setTasksTableSort(value: string) {
+  tasksTableSort.value = parseSortOption<TasksTableSortField>(
+    value,
+    ['number', 'raw_score_percent', 'mastery_percent'],
+    { field: 'number', direction: 'asc' }
+  )
+}
+
+const taskSortGetters = {
+  number: (task: VariantOverviewTask) => task.order,
+  raw_score_percent: (task: VariantOverviewTask) => task.raw_score_percent,
+  mastery_percent: (task: VariantOverviewTask) => task.mastery_percent,
+  pending_count: (task: VariantOverviewTask) => task.pending_count
+}
+
+const difficultyTasks = computed(() =>
+  sortByPreference(props.overview.tasks, difficultySort.value, taskSortGetters)
+)
+const tasksSorted = computed(() =>
+  sortByPreference(props.overview.tasks, tasksTableSort.value, taskSortGetters)
+)
 const pendingTasks = computed(() =>
-  [...props.overview.tasks]
-    .filter(task => task.pending_count > 0)
-    .sort((a, b) => b.pending_count - a.pending_count || a.order - b.order)
+  sortByPreference(
+    props.overview.tasks.filter(task => task.pending_count > 0),
+    pendingSort.value,
+    taskSortGetters
+  )
 )
 const pendingAnswersCount = computed(() =>
   pendingTasks.value.reduce((sum, task) => sum + task.pending_count, 0)
@@ -95,11 +201,11 @@ const distributionBuckets = computed(() =>
 )
 
 const difficultyData = computed<ChartData<'bar'>>(() => ({
-  labels: tasksSorted.value.map(task => String(task.order)),
+  labels: difficultyTasks.value.map(task => String(task.order)),
   datasets: [{
     label: 'Сырой % набранных баллов',
-    data: tasksSorted.value.map(task => task.raw_score_percent),
-    backgroundColor: tasksSorted.value.map((task) => {
+    data: difficultyTasks.value.map(task => task.raw_score_percent),
+    backgroundColor: difficultyTasks.value.map((task) => {
       const value = task.raw_score_percent
       if (value == null) return CHART_COLORS.mutedSoft
       if (value >= 70) return CHART_COLORS.successSoft
@@ -506,31 +612,15 @@ function emitPage(nextPage: number) {
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="text-lg font-semibold text-highlighted">
-              Воронка и выборка
+              Воронка
             </h2>
-            <p class="mt-1 text-xs text-muted">
-              {{ scopeCaption }} · {{ denominatorCaption }}
-            </p>
-            <p class="mt-1 text-xs text-muted">
-              Воронка считается по полному срезу до фильтра статуса; показатели заданий, mastery и распределение — по учитываемым в статистике строкам после фильтра
-              ({{ overview.denominator.metrics_rows_count ?? overview.denominator.rows_count }}):
-              попытки — {{ statEligibleLabel }}; незавершённые проверочные не учитываются в статистике и в метрики не входят.
-              «На проверке» остаётся отдельным статусом.
-            </p>
           </div>
-          <div class="flex flex-wrap items-center gap-2">
-            <UBadge
-              :label="modeCaption"
-              :color="overview.best_by_task ? 'warning' : 'neutral'"
-              variant="subtle"
-              :icon="overview.best_by_task ? 'i-lucide-layers' : 'i-lucide-list-filter'"
-            />
-            <UBadge
-              :label="`Строк: ${overview.pagination.total_rows}`"
-              color="neutral"
-              variant="subtle"
-            />
-          </div>
+          <UBadge
+            :label="modeCaption"
+            :color="overview.best_by_task ? 'warning' : 'neutral'"
+            variant="subtle"
+            :icon="overview.best_by_task ? 'i-lucide-layers' : 'i-lucide-list-filter'"
+          />
         </div>
       </template>
 
@@ -554,17 +644,13 @@ function emitPage(nextPage: number) {
       </div>
     </UCard>
 
-    <UCard>
+    <UCard v-if="!isTasksView">
       <template #header>
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="text-lg font-semibold text-highlighted">
-              Матрица «ученики × задания»
+              Ученики × задания
             </h2>
-            <p class="mt-1 text-xs text-muted">
-              Строк на странице: {{ overview.matrix.students.length }} из {{ overview.pagination.total_rows }}.
-              {{ sampleCaption }}
-            </p>
           </div>
           <div class="flex flex-wrap items-center gap-3 text-xs text-muted">
             <span class="inline-flex items-center gap-1.5">
@@ -732,22 +818,21 @@ function emitPage(nextPage: number) {
     </UCard>
 
     <section class="space-y-3">
-      <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 class="text-lg font-semibold text-highlighted">
-          Сложность заданий и результаты
-        </h2>
-        <p class="text-xs text-muted">
-          {{ sampleCaption }}
-        </p>
-      </div>
-
       <div class="grid gap-4 lg:grid-cols-2">
         <AnalyticsChartCard
           v-if="overview.tasks.length"
           title="Сложность заданий"
-          :subtitle="`Основная метрика — сырой % набранных баллов: набранные / максимум оценённых; «на проверке» не входит в знаменатель. Заданий: ${overview.tasks.length}. ${sampleCaption}`"
+          subtitle="Сырой процент набранных баллов; «на проверке» не входит в знаменатель."
           icon="i-lucide-chart-bar-big"
         >
+          <div class="mb-3 flex justify-end">
+            <AnalyticsSortControl
+              :model-value="sortOptionValue(difficultySort)"
+              :options="DIFFICULTY_SORT_OPTIONS"
+              aria-label="Сортировка сложности заданий"
+              @update:model-value="setDifficultySort"
+            />
+          </div>
           <AnalyticsBarChart
             :data="difficultyData"
             :options="barChartOptions({ maxY: 100, integerTicks: false, showLegend: false })"
@@ -764,11 +849,19 @@ function emitPage(nextPage: number) {
         />
 
         <AnalyticsChartCard
-          v-if="pendingTasks.length"
+          v-if="!isTasksView && pendingTasks.length"
           title="Ожидают проверки"
-          :subtitle="`На проверке: ${pendingAnswersCount} ответов по ${pendingTasks.length} заданиям. Показаны отдельно и не входят в сырой процент. ${sampleCaption}`"
+          :subtitle="`На проверке: ${pendingAnswersCount} ответов по ${pendingTasks.length} заданиям.`"
           icon="i-lucide-clipboard-clock"
         >
+          <div class="mb-3 flex justify-end">
+            <AnalyticsSortControl
+              :model-value="sortOptionValue(pendingSort)"
+              :options="PENDING_SORT_OPTIONS"
+              aria-label="Сортировка ожидающих проверки заданий"
+              @update:model-value="setPendingSort"
+            />
+          </div>
           <AnalyticsBarChart
             :data="pendingData"
             :options="barChartOptions({ integerTicks: true, showLegend: false })"
@@ -776,7 +869,7 @@ function emitPage(nextPage: number) {
           />
         </AnalyticsChartCard>
         <UAlert
-          v-else
+          v-else-if="!isTasksView"
           color="neutral"
           variant="subtle"
           icon="i-lucide-clipboard-check"
@@ -785,9 +878,9 @@ function emitPage(nextPage: number) {
         />
 
         <AnalyticsChartCard
-          v-if="distributionBuckets.length"
+          v-if="!isTasksView && distributionBuckets.length"
           title="Распределение результатов"
-          :subtitle="`Учитываемых в статистике результатов (${statEligibleLabel}): ${overview.distribution.total_finished}. Шкала: ${effectiveDistributionScale === 'test' ? 'тестовый балл' : 'первичный балл'}. ${sampleCaption}`"
+          :subtitle="`Учитываемых в статистике результатов (${statEligibleLabel}): ${overview.distribution.total_finished}. Шкала: ${effectiveDistributionScale === 'test' ? 'тестовый балл' : 'первичный балл'}.`"
           icon="i-lucide-chart-column"
         >
           <template #actions>
@@ -816,7 +909,7 @@ function emitPage(nextPage: number) {
           />
         </AnalyticsChartCard>
         <UAlert
-          v-else
+          v-else-if="!isTasksView"
           color="neutral"
           variant="subtle"
           icon="i-lucide-chart-column"
@@ -826,16 +919,20 @@ function emitPage(nextPage: number) {
       </div>
     </section>
 
-    <UCard>
+    <UCard v-if="isTasksView">
       <template #header>
-        <div class="min-w-0">
-          <h2 class="font-semibold text-highlighted">
-            Показатели по заданиям
-          </h2>
-          <p class="mt-1 text-xs text-muted">
-            Сырой процент и mastery показаны раздельно и не смешиваются.
-            {{ sampleCaption }}
-          </p>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="font-semibold text-highlighted">
+              Показатели по заданиям
+            </h2>
+          </div>
+          <AnalyticsSortControl
+            :model-value="sortOptionValue(tasksTableSort)"
+            :options="TASKS_TABLE_SORT_OPTIONS"
+            aria-label="Сортировка показателей по заданиям"
+            @update:model-value="setTasksTableSort"
+          />
         </div>
       </template>
 
@@ -924,19 +1021,13 @@ function emitPage(nextPage: number) {
       </div>
     </UCard>
 
-    <UCard>
+    <UCard v-if="!isTasksView">
       <template #header>
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0">
             <h2 class="font-semibold text-highlighted">
               Ученики
             </h2>
-            <p class="mt-1 text-xs text-muted">
-              Показано {{ overview.students.length }} из {{ overview.pagination.total_rows }}.
-              Длительность считается только для физически завершённых попыток (finished_at − started_at).
-              В статистику входят попытки: {{ statEligibleLabel }}; незавершённые проверочные не учитываются.
-              {{ sampleCaption }}
-            </p>
           </div>
           <UBadge
             :label="modeCaption"
@@ -1188,5 +1279,34 @@ function emitPage(nextPage: number) {
         </div>
       </div>
     </UCard>
+
+    <UCollapsible>
+      <UButton
+        label="Как рассчитаны показатели"
+        icon="i-lucide-info"
+        color="neutral"
+        variant="ghost"
+        trailing-icon="i-lucide-chevron-down"
+        aria-label="Как рассчитаны показатели"
+      />
+      <template #content>
+        <div class="space-y-2 rounded-xl border border-default p-4 text-sm text-muted">
+          <p>
+            Воронка считается по полному срезу до фильтра статуса; показатели заданий, mastery и распределение — по учитываемым в статистике строкам после фильтра
+            ({{ overview.denominator.metrics_rows_count ?? overview.denominator.rows_count }}):
+            попытки — {{ statEligibleLabel }}; незавершённые проверочные не учитываются в статистике и в метрики не входят.
+            «На проверке» остаётся отдельным статусом.
+          </p>
+          <p>{{ sampleCaption }}</p>
+          <p>
+            Сырой процент и mastery показаны раздельно и не смешиваются. «На проверке» показывается отдельно и не входит в сырой процент.
+          </p>
+          <p>
+            Длительность считается только для физически завершённых попыток (finished_at − started_at).
+            В статистику входят попытки: {{ statEligibleLabel }}; незавершённые проверочные не учитываются.
+          </p>
+        </div>
+      </template>
+    </UCollapsible>
   </div>
 </template>

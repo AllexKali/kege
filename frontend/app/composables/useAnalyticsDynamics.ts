@@ -22,8 +22,15 @@ export function useAnalyticsDynamics(options: {
   api: DynamicsApiLike
   /** Вкладка активна: запрос уходит только когда блок действительно показан. */
   enabled?: () => boolean
+  /**
+   * Внешнее применённое состояние фильтров (страница аналитики держит его
+   * для drawer/chips): composable работает с тем же reactive-объектом.
+   */
+  filters?: DynamicsFilterState
 }) {
-  const filters = reactive<DynamicsFilterState>(defaultDynamicsFilters())
+  const filters = options.filters
+    ? reactive(options.filters)
+    : reactive<DynamicsFilterState>(defaultDynamicsFilters())
   const data = ref<DynamicsResponse | null>(null)
   const loading = ref(false)
   const errorMessage = ref('')
@@ -108,14 +115,15 @@ export function useAnalyticsDynamics(options: {
     await load()
   }
 
-  function resetFilters() {
-    Object.assign(filters, defaultDynamicsFilters())
+  function resetFilters(overrides: Partial<DynamicsFilterState> = {}) {
+    Object.assign(filters, defaultDynamicsFilters(), overrides)
   }
 
   // Любая смена фильтров перечитывает срез; страницу/лимиты динамика не листает.
+  // immediate: при remount с уже заполненными фильтрами данные загружаются сразу.
   watch(filterKey, () => {
     void load()
-  })
+  }, { immediate: true })
 
   return {
     filters,

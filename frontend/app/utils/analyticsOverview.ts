@@ -18,19 +18,29 @@ export const DEFAULT_ATTEMPT_RULE: AttemptRule = 'last_finished'
 export const BEST_BY_TASK_LABEL = 'Сводный максимум по заданиям, не отдельная попытка'
 export const BEST_BY_TASK_HINT = 'Для каждого задания берётся максимум балла среди учитываемых в статистике попыток ученика (завершённые попытки и черновики тренажёра). Это вычисляемый показатель: он может быть выше результата любой отдельной попытки, поэтому переход в разбор попытки по строке или ячейке недоступен. Очередь проверки по ученику для работ «на проверке» остаётся доступной.'
 
-export type AnalyticsTab = 'variant' | 'students' | 'dynamics'
+export type AnalyticsTab = 'overview' | 'students' | 'tasks' | 'dynamics'
+
+/** Вкладки «Обзор» и «Задания» читают один вариантный срез аналитики. */
+export function isVariantOverviewTab(tab: AnalyticsTab): boolean {
+  return tab === 'overview' || tab === 'tasks'
+}
 
 /**
- * Вкладка из legacy-query `?tab=students|dynamics`; неизвестные значения → «По варианту».
+ * Вкладка из query `?tab=…`: `overview` (default), `students`, `tasks`,
+ * `dynamics`. Legacy `tab=variant` трактуется как `overview`; неизвестные
+ * или отсутствующие значения → `overview`.
  */
 export function resolveAnalyticsTab(query: Record<string, unknown> | undefined): AnalyticsTab {
   if (query?.tab === 'students') {
     return 'students'
   }
+  if (query?.tab === 'tasks') {
+    return 'tasks'
+  }
   if (query?.tab === 'dynamics') {
     return 'dynamics'
   }
-  return 'variant'
+  return 'overview'
 }
 
 /** Состояние фильтров разбора варианта (для сборки query и тестов). */

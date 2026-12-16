@@ -13,6 +13,7 @@ import {
   buildVariantOverviewParams,
   defaultOverviewFilters,
   isMatrixTooLargeError,
+  isVariantOverviewTab,
   nextPageSizeAfterMatrixError,
   type AnalyticsTab,
   type VariantOverviewFilterState
@@ -121,7 +122,7 @@ export function useVariantOverview(options: {
     } catch (err) {
       // Не перетираем актуальный срез ответом устаревшего запроса.
       if (requestId === analyticsRequest) {
-        if (isMatrixTooLargeError(err) && options.activeTab.value === 'variant') {
+        if (isMatrixTooLargeError(err) && isVariantOverviewTab(options.activeTab.value)) {
           const nextPageSize = nextPageSizeAfterMatrixError(pageSize.value)
           if (nextPageSize != null) {
             // Консервативный fallback: watch на overviewFilterKey перезапросит
@@ -204,7 +205,7 @@ export function useVariantOverview(options: {
   }))
 
   watch(overviewFilterKey, () => {
-    if (options.activeTab.value !== 'variant') {
+    if (!isVariantOverviewTab(options.activeTab.value)) {
       return
     }
     if (page.value !== 1) {
@@ -215,7 +216,7 @@ export function useVariantOverview(options: {
   })
 
   watch(page, () => {
-    if (options.activeTab.value !== 'variant') {
+    if (!isVariantOverviewTab(options.activeTab.value)) {
       return
     }
     if (skipNextPageLoad) {
@@ -225,10 +226,10 @@ export function useVariantOverview(options: {
     void loadAnalytics()
   })
 
-  // Возврат с вкладки «Ученики» всегда перечитывает срез варианта:
-  // изменения фильтров/fetch вкладки не должны оставлять пустой экран.
+  // Возврат на вкладки «Обзор»/«Задания» всегда перечитывает срез варианта:
+  // изменения фильтров/fetch других вкладок не должны оставлять пустой экран.
   watch(options.activeTab, (tab) => {
-    if (tab === 'variant' && variantId.value != null && variantId.value !== '') {
+    if (isVariantOverviewTab(tab) && variantId.value != null && variantId.value !== '') {
       void loadAnalytics()
     }
   })

@@ -24,6 +24,7 @@ import {
   statusShares,
   summarizeMastery
 } from '~/utils/mastery'
+import { readStringPreference, writeStringPreference } from '~/utils/presentationSort'
 
 definePageMeta({ title: 'Успешность по номерам заданий', roles: ['teacher', 'admin'] })
 
@@ -44,7 +45,12 @@ const dateFrom = ref('')
 const dateTo = ref('')
 const modes = ref<'both' | 'exam' | 'trainer' | 'simulation'>('both')
 const includeDrafts = ref(true)
-const sortBy = ref<'delta' | 'mastery' | 'number'>('delta')
+type MasterySortBy = 'delta' | 'mastery' | 'number'
+const MASTERY_SORT_STORAGE_KEY = 'analytics:v1:task-mastery:numbers'
+const sortBy = ref<MasterySortBy>(
+  readStringPreference(MASTERY_SORT_STORAGE_KEY, ['delta', 'mastery', 'number'], 'delta') as MasterySortBy
+)
+watch(sortBy, value => writeStringPreference(MASTERY_SORT_STORAGE_KEY, value))
 const hiddenNumbers = ref<number[]>([])
 const rangeFrom = ref<number | null>(null)
 const rangeTo = ref<number | null>(null)

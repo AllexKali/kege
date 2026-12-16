@@ -15,6 +15,11 @@ import {
   barChartOptions,
   lineChartOptions
 } from '~/utils/charts'
+import {
+  parseSortOption,
+  sortOptionValue
+} from '~/utils/presentationSort'
+import { useSortPreference } from '~/composables/useSortPreference'
 
 /**
  * Групповая time-series по периодам UTC (ТЗ №3, этап 2).
@@ -41,6 +46,29 @@ const rows = computed(() =>
     point,
     display: groupTimePointDisplay(point, props.granularity)
   }))
+)
+
+// Presentation-only сортировка таблицы периодов: хронологически вперёд/назад.
+// Графики выше остаются в хронологическом порядке (временная ось).
+type PeriodSortField = 'period'
+const periodSort = useSortPreference<PeriodSortField>(
+  'analytics:v1:dynamics:period-table',
+  ['period'],
+  { field: 'period', direction: 'asc' }
+)
+const PERIOD_SORT_OPTIONS = [
+  { label: 'Хронологично вперёд', value: 'period:asc' },
+  { label: 'Хронологично назад', value: 'period:desc' }
+]
+function setPeriodSort(value: string) {
+  periodSort.value = parseSortOption<PeriodSortField>(
+    value,
+    ['period'],
+    { field: 'period', direction: 'asc' }
+  )
+}
+const tableRows = computed(() =>
+  periodSort.value.direction === 'desc' ? [...rows.value].reverse() : rows.value
 )
 
 const labels = computed(() => rows.value.map(row => row.display.periodLabel))
@@ -137,7 +165,7 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
   >
     <AnalyticsChartCard
       title="Динамика группы по периодам"
-      :subtitle="caption"
+      subtitle="Периоды по выбранной гранулярности."
       icon="i-lucide-calendar-range"
     >
       <template v-if="points.length">
@@ -152,12 +180,12 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
           class="rounded-lg border border-dashed border-default px-4 py-8 text-center text-sm text-muted"
           role="status"
         >
-          За выбранный период нет оценённых попыток: средний балл и доля завершённых не определены.
+          За выбранный период данных нет.
         </div>
 
         <div class="mt-4">
           <p class="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">
-            Попытки по периодам: учитываемые в статистике, физическое завершение, черновики тренажёра и новые попытки, не в зачёте
+            Попытки по периодам
           </p>
           <AnalyticsBarChart
             :data="barData"
@@ -171,20 +199,44 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
         class="rounded-lg border border-dashed border-default px-4 py-8 text-center text-sm text-muted"
         role="status"
       >
-        За выбранный период данных по группе нет. Проверьте период, режим и правило попыток.
+        За выбранный период данных нет.
       </div>
     </AnalyticsChartCard>
 
-    <UCard v-if="points.length">
-      <template #header>
-        <div class="min-w-0">
-          <h2 class="font-semibold text-highlighted">
-            Периоды группы
-          </h2>
-          <p class="mt-1 text-xs text-muted">
-            Все периоды UTC подряд, включая пустые. Пустой период не считается нулевым баллом:
+    <UCollapsible>
+      <UButton
+        label="Как рассчитаны показатели"
+        icon="i-lucide-info"
+        color="neutral"
+        variant="ghost"
+        trailing-icon="i-lucide-chevron-down"
+        aria-label="Как рассчитаны показатели группы по периодам"
+      />
+      <template #content>
+        <div class="space-y-2 rounded-xl border border-default p-4 text-sm text-muted">
+          <p>{{ caption }}</p>
+          <p>
+            Все периоды показаны подряд, включая пустые. Пустой период не считается нулевым баллом:
             средний балл и доля завершённых показываются как «—».
           </p>
+        </div>
+      </template>
+    </UCollapsible>
+
+    <UCard v-if="points.length">
+      <template #header>
+        <div class="flex flex-wrap items-start justify-between gap-3">
+          <div class="min-w-0">
+            <h2 class="font-semibold text-highlighted">
+              Периоды группы
+            </h2>
+          </div>
+          <AnalyticsSortControl
+            :model-value="sortOptionValue(periodSort)"
+            :options="PERIOD_SORT_OPTIONS"
+            aria-label="Сортировка периодов группы"
+            @update:model-value="setPeriodSort"
+          />
         </div>
       </template>
 
@@ -270,7 +322,7 @@ const barOptions = computed<ChartOptions<'bar'>>(() =>
           </thead>
           <tbody>
             <tr
-              v-for="row in rows"
+              v-for="row in tableRows"
               :key="row.display.key"
               class="border-t border-default"
               :class="row.display.isEmpty ? 'text-muted' : ''"

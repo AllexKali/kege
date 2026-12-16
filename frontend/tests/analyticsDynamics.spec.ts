@@ -1,5 +1,5 @@
-import { flushPromises, mount } from '@vue/test-utils'
-import { nextTick } from 'vue'
+﻿import { flushPromises, mount } from '@vue/test-utils'
+import { nextTick, reactive } from 'vue'
 import { describe, expect, it, vi } from 'vitest'
 
 import Dynamics from '../app/components/analytics/Dynamics.vue'
@@ -893,6 +893,8 @@ describe('динамика группы по периодам', () => {
 })
 
 const groupTimeStubs = {
+  UCollapsible: { template: '<div class="u-collapsible"><slot /><slot name="content" /></div>' },
+  AnalyticsSortControl: { props: ['modelValue', 'options'], template: '<select class="sort-control" />' },
   UCard: {
     props: ['title'],
     template: '<div class="u-card"><slot name="header" /><div class="u-content"><slot /></div></div>'
@@ -962,7 +964,7 @@ describe('групповая time-series: рендер', () => {
       },
       global: { stubs: groupTimeStubs }
     })
-    expect(emptyWrapper.text()).toContain('За выбранный период данных по группе нет')
+    expect(emptyWrapper.text()).toContain('За выбранный период данных нет.')
 
     const emptyPeriodsWrapper = mount(GroupTimeSeries, {
       props: {
@@ -972,7 +974,7 @@ describe('групповая time-series: рендер', () => {
       global: { stubs: groupTimeStubs }
     })
     expect(emptyPeriodsWrapper.find('.line-chart-stub').exists()).toBe(false)
-    expect(emptyPeriodsWrapper.text()).toContain('нет оценённых попыток')
+    expect(emptyPeriodsWrapper.text()).toContain('За выбранный период данных нет.')
     expect(emptyPeriodsWrapper.text()).toContain('Неделя с 06.01.2026')
   })
 })
@@ -1011,6 +1013,8 @@ describe('тепловая карта: рендер', () => {
 
 const dynamicsStubs = {
   UCard: { template: '<div class="u-card"><slot name="header" /><slot /></div>' },
+  UCollapsible: { template: '<div class="u-collapsible"><slot /><slot name="content" /></div>' },
+  AnalyticsSortControl: { props: ['modelValue', 'options'], template: '<select class="sort-control" />' },
   UButton: { props: ['label'], template: '<button>{{ label }}</button>' },
   UFormField: { props: ['label'], template: '<div class="u-form-field">{{ label }}<slot /></div>' },
   USelectMenu: { props: ['modelValue', 'items'], template: '<div class="u-select" />' },
@@ -1168,8 +1172,9 @@ describe('динамика: deep-link по назначению', () => {
     expect(aggregate.exists()).toBe(true)
     expect(aggregate.text()).toContain('Ученики с оценкой (среднее)')
     expect(aggregate.text()).toContain('Участники')
-    expect(aggregate.text()).toContain('учеников с оценкой (знаменатель среднего балла): 1')
-    expect(aggregate.text()).toContain('участников: 2')
+    // Состав выборки вынесен в закрытый блок «Как рассчитаны показатели».
+    expect(wrapper.text()).toContain('учеников с оценкой (знаменатель среднего балла): 1')
+    expect(wrapper.text()).toContain('участников: 2')
     const cells = aggregate.findAll('tbody tr td').map(cell => cell.text())
     expect(cells[0]).toBe('1')
     expect(cells[1]).toBe('2')
@@ -1241,7 +1246,7 @@ describe('динамика: deep-link по назначению', () => {
     const text = wrapper.text()
     expect(text).toContain('Черновик тренажёра (учтён в статистике)')
     expect(text).toContain('черновиков тренажёра: 1')
-    expect(text).toContain('Результаты ученика или группы по учитываемым в статистике попыткам (завершённые попытки и черновики тренажёра)')
+    expect(text).toContain('Одна точка — одна учитываемая в статистике попытка (завершённые попытки и черновики тренажёра)')
     const draftCaption = wrapper.find('caption.sr-only')
     expect(draftCaption.text()).toContain('черновики тренажёра')
     expect(draftCaption.text()).toContain('с переходом в разбор')
@@ -1305,8 +1310,8 @@ describe('динамика: deep-link по назначению', () => {
     await flushPromises()
 
     const text = wrapper.text()
-    expect(text).toContain('Результаты ученика или группы по учитываемым в статистике попыткам (завершённые попытки)')
-    expect(text).not.toContain('Результаты ученика или группы по учитываемым в статистике попыткам (завершённые попытки и черновики тренажёра)')
+    expect(text).toContain('Одна точка — одна учитываемая в статистике попытка (завершённые попытки);')
+    expect(text).not.toContain('Одна точка — одна учитываемая в статистике попытка (завершённые попытки и черновики тренажёра)')
     const caption = wrapper.find('caption.sr-only')
     expect(caption.text()).toBe('Завершённые попытки среза динамики с переходом в разбор.')
     expect(caption.text()).not.toContain('черновики тренажёра')
@@ -1454,6 +1459,225 @@ describe('динамика: назначения фильтруются по ц�
     expect(nextStudentQuery).toMatchObject({ subject: 'informatics', student_id: 'student-2' })
     expect(nextStudentQuery).not.toHaveProperty('assignment_id')
     expect(assignmentOptionValues()).toEqual([DYNAMICS_ALL_OPTION, '13'])
+    vi.unstubAllGlobals()
+  })
+})
+
+describe('динамика: активация, фильтры по умолчанию и сброс', () => {
+  function makeDynamicsResponse() {
+    return {
+      context: {
+        subject: 'informatics',
+        test_template_id: 5,
+        variant_title: 'Вариант 5',
+        student_id: 'student-1',
+        group_id: null,
+        assignment_id: 12,
+        mode: 'control',
+        modes: ['exam', 'simulation'],
+        attempt_rule: 'all',
+        period_granularity: 'day',
+        date_from: null,
+        date_to: null,
+        series_key_format: 'student_id:subject:test_template_id'
+      },
+      period_granularity: 'day',
+      denominator: {
+        attempts_count: 1,
+        finished_attempts_count: 1,
+        trainer_draft_attempts_count: 0,
+        live_attempts_count: 0,
+        stat_eligible_attempts_count: 1,
+        selected_attempts_count: 1,
+        series_count: 1,
+        students_count: 1,
+        variants_count: 1,
+        graded_observations: 1,
+        pending_observations: 0,
+        periods_count: 1
+      },
+      attempts: [makeAttempt({ assignment_id: 12, student_id: 'student-1' })],
+      group_series: null,
+      group_time_series: [],
+      task_heatmap: null
+    }
+  }
+
+  const baseProps = {
+    subjects: [
+      { code: 'informatics', name: 'Информатика' } as never,
+      { code: 'history', name: 'История' } as never
+    ],
+    groups: [],
+    assignments: [makeAssignment({ id: 12, student_id: 'student-1', student_username: 'ivan' }) as never],
+    students: [{ student_id: 'student-1', username: 'ivan' }]
+  }
+
+  it('при remount с заполненными фильтрами загружает данные, а не показывает пустой hint', async () => {
+    const request = vi.fn(async () => makeDynamicsResponse())
+    vi.stubGlobal('useApi', () => ({ request }))
+    const filters = reactive<DynamicsFilterState>({
+      ...defaultDynamicsFilters(),
+      subject: 'informatics',
+      studentId: 'student-1'
+    })
+
+    const first = mount(Dynamics, {
+      props: { ...baseProps, filters },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(first.text()).not.toContain('Выберите предмет: динамика считается в рамках одного предмета')
+    first.unmount()
+
+    const second = mount(Dynamics, {
+      props: { ...baseProps, filters },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(second.text()).not.toContain('Выберите предмет: динамика считается в рамках одного предмета')
+    expect(second.text()).not.toContain('За выбранный период данных нет.')
+    vi.unstubAllGlobals()
+  })
+
+  it('авто-выбор первого предмета становится applied default и не дублирует запрос', async () => {
+    const request = vi.fn(async () => makeDynamicsResponse())
+    vi.stubGlobal('useApi', () => ({ request }))
+    const filters = reactive<DynamicsFilterState>({
+      ...defaultDynamicsFilters(),
+      studentId: 'student-1'
+    })
+
+    const wrapper = mount(Dynamics, {
+      props: { ...baseProps, filters },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+
+    expect(filters.subject).toBe('informatics')
+    expect(request).toHaveBeenCalledTimes(1)
+    expect((request.mock.calls[0]![1] as { query: Record<string, string | number> }).query)
+      .toMatchObject({ subject: 'informatics', student_id: 'student-1' })
+    expect(wrapper.text()).not.toContain('Выберите предмет: динамика считается в рамках одного предмета')
+    vi.unstubAllGlobals()
+  })
+
+  it('Reset возвращает первый предмет, а Apply с пустым предметом подставляет его', async () => {
+    const request = vi.fn(async () => makeDynamicsResponse())
+    vi.stubGlobal('useApi', () => ({ request }))
+    const filters = reactive<DynamicsFilterState>({
+      ...defaultDynamicsFilters(),
+      studentId: 'student-1'
+    })
+
+    const wrapper = mount(Dynamics, {
+      props: { ...baseProps, filters },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+    expect(filters.subject).toBe('informatics')
+
+    filters.subject = 'history'
+    await flushPromises()
+    expect((request.mock.calls[request.mock.calls.length - 1]![1] as { query: Record<string, string | number> }).query)
+      .toMatchObject({ subject: 'history' })
+
+    const resetButton = wrapper.findAll('button').find(button => button.text().includes('Сбросить фильтры'))
+    expect(resetButton).toBeTruthy()
+    await resetButton!.trigger('click')
+    await flushPromises()
+    expect(filters.subject).toBe('informatics')
+
+    const applyFilters = wrapper.vm.applyFilters as (next: DynamicsFilterState) => void
+    applyFilters({
+      ...defaultDynamicsFilters(),
+      subject: '',
+      studentId: 'student-1'
+    })
+    await flushPromises()
+
+    expect(filters.subject).toBe('informatics')
+    expect(wrapper.text()).not.toContain('Выберите предмет: динамика считается в рамках одного предмета')
+    vi.unstubAllGlobals()
+  })
+
+  it('при remount с применёнными пользователем фильтрами deep-link не перезаписывает их и не дублирует запрос', async () => {
+    const request = vi.fn(async () => makeDynamicsResponse())
+    vi.stubGlobal('useApi', () => ({ request }))
+    const filters = reactive<DynamicsFilterState>(defaultDynamicsFilters())
+
+    const first = mount(Dynamics, {
+      props: { ...baseProps, filters, initialAssignmentId: 12 },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect(filters.assignmentId).toBe('12')
+    expect(filters.subject).toBe('informatics')
+
+    // Пользователь применяет другой срез через тот же applyFilters, что и drawer страницы.
+    const applyFilters = first.vm.applyFilters as (next: DynamicsFilterState) => void
+    applyFilters({
+      ...defaultDynamicsFilters(),
+      subject: 'history',
+      studentId: 'student-1'
+    })
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(filters.subject).toBe('history')
+    expect(filters.assignmentId).toBe('')
+    first.unmount()
+
+    const second = mount(Dynamics, {
+      props: { ...baseProps, filters, initialAssignmentId: 12 },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+
+    // Remount: только immediate-загрузка уже применённых фильтров, без повторного deep-link.
+    expect(request).toHaveBeenCalledTimes(3)
+    expect(filters.subject).toBe('history')
+    expect(filters.studentId).toBe('student-1')
+    expect(filters.assignmentId).toBe('')
+    const lastQuery = (request.mock.calls[request.mock.calls.length - 1]![1] as {
+      query: Record<string, string | number>
+    }).query
+    expect(lastQuery).toMatchObject({ subject: 'history', student_id: 'student-1' })
+    expect(lastQuery).not.toHaveProperty('assignment_id')
+    expect(second.text()).not.toContain('Выберите предмет: динамика считается в рамках одного предмета')
+    vi.unstubAllGlobals()
+  })
+
+  it('deep-link с уже применёнными фильтрами назначения при remount загружается один раз за mount', async () => {
+    const request = vi.fn(async () => makeDynamicsResponse())
+    vi.stubGlobal('useApi', () => ({ request }))
+    const assignment = makeAssignment({ id: 12, student_id: 'student-1', student_username: 'ivan' })
+    const filters = reactive<DynamicsFilterState>({
+      ...defaultDynamicsFilters(),
+      ...dynamicsFiltersForAssignment(assignment, '')
+    })
+
+    const first = mount(Dynamics, {
+      props: { ...baseProps, filters, initialAssignmentId: 12 },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(1)
+    expect((request.mock.calls[0]![1] as { query: Record<string, string | number> }).query)
+      .toMatchObject({ subject: 'informatics', student_id: 'student-1', assignment_id: 12 })
+    first.unmount()
+
+    const second = mount(Dynamics, {
+      props: { ...baseProps, filters, initialAssignmentId: 12 },
+      global: { stubs: dynamicsStubs }
+    })
+    await flushPromises()
+    expect(request).toHaveBeenCalledTimes(2)
+    expect(filters.assignmentId).toBe('12')
+    expect(filters.subject).toBe('informatics')
+    expect(second.text()).not.toContain('Выберите предмет: динамика считается в рамках одного предмета')
     vi.unstubAllGlobals()
   })
 })
