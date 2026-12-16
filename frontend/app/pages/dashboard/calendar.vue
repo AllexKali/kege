@@ -80,6 +80,11 @@ const homeworkVariantId = ref<number | undefined>()
 const homeworkTitle = ref('')
 const homeworkComment = ref('')
 
+const commentModalOpen = ref(false)
+const commentModalTitle = ref('')
+const commentModalHtml = ref<string | null>(null)
+const commentModalText = ref('')
+
 const monthLabel = computed(() => month.value.toLocaleDateString('ru-RU', { month: 'long', year: 'numeric' }))
 const weekdays = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс']
 const groupOptions = computed(() => groups.value.map(group => ({ label: group.name, value: group.id })))
@@ -235,6 +240,18 @@ function recurrenceLabel(item: CalendarItem): string | null {
 
 function rangeValue(date: Date): string {
   return date.toISOString().slice(0, 19)
+}
+
+function openCommentModal(source: 'event' | 'homework', commentValue: string) {
+  commentModalTitle.value = source === 'event' ? 'Комментарий к событию' : 'Комментарий к домашнему заданию'
+  if (source === 'event' && looksLikeHtml(commentValue)) {
+    commentModalHtml.value = commentValue
+    commentModalText.value = ''
+  } else {
+    commentModalHtml.value = null
+    commentModalText.value = commentValue
+  }
+  commentModalOpen.value = true
 }
 
 async function loadCalendar() {
@@ -742,18 +759,29 @@ onMounted(async () => {
                 </div>
                 <div
                   v-if="item.comment && richTextToText(item.comment).trim()"
-                  class="task-content rich-text-content mt-2 text-sm leading-relaxed text-toned"
+                  class="mt-2 min-w-0"
                 >
-                  <TaskHtml
-                    v-if="looksLikeHtml(item.comment)"
-                    :html="item.comment"
-                  />
-                  <p
-                    v-else
-                    class="whitespace-pre-wrap"
+                  <div
+                    class="task-content rich-text-content overflow-hidden text-sm leading-relaxed text-toned [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2] break-words"
                   >
-                    {{ item.comment }}
-                  </p>
+                    <TaskHtml
+                      v-if="looksLikeHtml(item.comment)"
+                      :html="item.comment"
+                    />
+                    <p
+                      v-else
+                      class="whitespace-pre-wrap"
+                    >
+                      {{ item.comment }}
+                    </p>
+                  </div>
+                  <UButton
+                    label="Открыть комментарий"
+                    variant="link"
+                    size="xs"
+                    class="mt-1 h-auto p-0"
+                    @click="openCommentModal('event', item.comment)"
+                  />
                 </div>
                 <div
                   v-if="item.kind === 'lesson' && item.homework.length"
@@ -787,12 +815,21 @@ onMounted(async () => {
                         >
                           {{ calendarHomeworkTitle(homeworkItem) }}
                         </span>
-                        <p
+                        <div
                           v-if="homeworkItem.comment"
-                          class="mt-0.5 whitespace-pre-wrap text-xs text-muted"
+                          class="mt-0.5 min-w-0"
                         >
-                          {{ homeworkItem.comment }}
-                        </p>
+                          <p class="overflow-hidden whitespace-pre-wrap break-words text-xs text-muted [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]">
+                            {{ homeworkItem.comment }}
+                          </p>
+                          <UButton
+                            label="Открыть комментарий"
+                            variant="link"
+                            size="xs"
+                            class="mt-1 h-auto p-0 text-xs"
+                            @click="openCommentModal('homework', homeworkItem.comment)"
+                          />
+                        </div>
                       </div>
                       <div
                         v-if="isTeacher"
@@ -1168,6 +1205,40 @@ onMounted(async () => {
             :label="scopeAction === 'edit' ? 'Всю последовательность' : 'Удалить всю последовательность'"
             color="primary"
             @click="chooseEventScope('series')"
+          />
+        </div>
+      </template>
+    </UModal>
+
+    <UModal
+      v-model:open="commentModalOpen"
+      :title="commentModalTitle"
+      :description="commentModalTitle"
+      :ui="{ content: 'sm:max-w-2xl' }"
+    >
+      <template #body>
+        <div class="max-h-[60vh] overflow-y-auto break-words pr-1">
+          <div
+            v-if="commentModalHtml"
+            class="task-content rich-text-content text-sm leading-relaxed text-highlighted"
+          >
+            <TaskHtml :html="commentModalHtml" />
+          </div>
+          <p
+            v-else
+            class="whitespace-pre-wrap break-words text-sm leading-relaxed text-highlighted"
+          >
+            {{ commentModalText }}
+          </p>
+        </div>
+      </template>
+      <template #footer>
+        <div class="flex w-full justify-end">
+          <UButton
+            label="Закрыть"
+            color="neutral"
+            variant="outline"
+            @click="commentModalOpen = false"
           />
         </div>
       </template>

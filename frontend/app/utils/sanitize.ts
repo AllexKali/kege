@@ -71,6 +71,21 @@ export function sanitizeHtml(html: string | null | undefined): string {
     }
   })
 
+  root.querySelectorAll('a[href]').forEach((el) => {
+    const href = (el.getAttribute('href') || '').trim()
+    const lower = href.toLowerCase()
+    if (!href || lower.startsWith('javascript:')) {
+      return
+    }
+    const isSafeExternal = /^(https?:|mailto:|tel:)/i.test(href)
+    const isRelative = !/^[a-z][a-z\d+\-.]*:/i.test(href)
+    if (!isSafeExternal && !isRelative) {
+      return
+    }
+    el.setAttribute('target', '_blank')
+    el.setAttribute('rel', 'noopener noreferrer')
+  })
+
   return root.innerHTML
 }
 

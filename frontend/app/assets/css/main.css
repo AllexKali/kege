@@ -61,6 +61,11 @@
  * HTML из rich-редактора вне условий задач (комментарии к занятиям и т.п.).
  * Preflight обнуляет отступы, поэтому возвращаем читаемое оформление.
  */
+.rich-text-content {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .rich-text-content p {
   margin: 0.375rem 0;
 }
