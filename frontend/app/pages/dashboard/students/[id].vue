@@ -34,6 +34,7 @@ import {
 } from '~/utils/attemptStats'
 import { formatDateTime, parseUtc } from '~/utils/datetime'
 import { gradeColor } from '~/utils/gradeColor'
+import { plainTextToHtml } from '~/utils/richText'
 import { subjectName } from '~/utils/subjects'
 import { calendarEndExclusive, defaultStudentJournalPeriod, previousJournalPeriod } from '~/utils/studentJournal'
 import {
@@ -503,6 +504,69 @@ const averageDuration = computed(() =>
 function homeworkView(item: StudentJournal['homework'][number]) {
   return presentHomeworkStatus(item)
 }
+
+function attendanceLabel(value: string): string {
+  return {
+    present: 'Был',
+    absent: 'Отсутствовал',
+    late: 'Опоздал',
+    excused: 'Уважительная причина'
+  }[value] ?? value
+}
+
+function attendanceColor(value: string): 'success' | 'error' | 'warning' | 'info' | 'neutral' {
+  if (value === 'present') return 'success'
+  if (value === 'late') return 'warning'
+  if (value === 'absent') return 'error'
+  if (value === 'excused') return 'info'
+  return 'neutral'
+}
+
+function formatMetric(value: number | null, digits = 1): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const rounded = Math.round(value * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: digits })
+}
+
+function averageNumbers(values: Array<number | null | undefined>): number | null {
+  const nums = values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
+  if (!nums.length) return null
+  return nums.reduce((sum, value) => sum + value, 0) / nums.length
+}
+
+function averageLessonGrade(source: StudentJournal | null | undefined): number | null {
+  return averageNumbers((source?.lesson_work?.records ?? []).map(record => record.grade))
+}
+
+function averagePrimaryFromResults(source: Pick<StudentJournal, 'results'> | null | undefined): number | null {
+  return averageNumbers((source?.results ?? []).map(result => result.score))
+}
+
+function deltaLabel(current: number | null, previous: number | null): string {
+  if (current == null || previous == null) return 'нет данных'
+  const delta = Math.round((current - previous) * 10) / 10
+  if (Math.abs(delta) < 0.05) return '0'
+  const sign = delta > 0 ? '+' : ''
+  return `${sign}${formatMetric(delta)}`
+}
+
+function deltaColor(current: number | null, previous: number | null): 'success' | 'error' | 'neutral' {
+  if (current == null || previous == null) return 'neutral'
+  const delta = current - previous
+  if (Math.abs(delta) < 0.05) return 'neutral'
+  return delta > 0 ? 'success' : 'error'
+}
+
+const journalAvgGrade = computed(() => averageLessonGrade(journal.value))
+const previousJournalAvgGrade = computed(() => averageLessonGrade(previousJournal.value))
+const journalAvgPrimary = computed(() => averagePrimaryFromResults(journal.value))
+const previousJournalAvgPrimary = computed(() => averagePrimaryFromResults(previousJournal.value))
+
+/** Старые plain-text сообщения сохраняются как HTML-абзацы в редакторе. */
+const messageEditorModel = computed({
+  get: () => plainTextToHtml(messageDraft.value),
+  set: (value: string) => { messageDraft.value = value }
+})
 
 function attemptDuration(attempt: StudentAnalyticsAttempt): string {
   return formatMinutes(attemptDurationMinutes(attempt.execution_time_minutes, attempt.is_finished))
@@ -1023,6 +1087,65 @@ watch(studentId, async () => {
           color="error"
           :description="journalError"
         />
+        <div
+          v-if="journal"
+          class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+        >
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <p class="text-xs uppercase tracking-wide text-slate-500">
+              Средняя оценка за занятия
+            </p>
+            <p class="mt-1 text-2xl font-semibold text-slate-900">
+              {{ formatMetric(journalAvgGrade) }}
+            </p>
+            <div class="mt-2 flex items-center gap-2 text-xs">
+              <UBadge
+                :color="deltaColor(journalAvgGrade, previousJournalAvgGrade)"
+                variant="subtle"
+                :label="deltaLabel(journalAvgGrade, previousJournalAvgGrade)"
+              />
+              <span class="text-slate-500">к прошлому периоду ({{ formatMetric(previousJournalAvgGrade) }})</span>
+            </div>
+          </div>
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <p class="text-xs uppercase tracking-wide text-slate-500">
+              Средний первичный балл по вариантам
+            </p>
+            <p class="mt-1 text-2xl font-semibold text-slate-900">
+              {{ formatMetric(journalAvgPrimary) }}
+            </p>
+            <div class="mt-2 flex items-center gap-2 text-xs">
+              <UBadge
+                :color="deltaColor(journalAvgPrimary, previousJournalAvgPrimary)"
+                variant="subtle"
+                :label="deltaLabel(journalAvgPrimary, previousJournalAvgPrimary)"
+              />
+              <span class="text-slate-500">к прошлому периоду ({{ formatMetric(previousJournalAvgPrimary) }})</span>
+            </div>
+          </div>
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <p class="text-xs uppercase tracking-wide text-slate-500">
+              Домашние задания в срок
+            </p>
+            <p class="mt-1 text-2xl font-semibold text-slate-900">
+              {{ homeworkOnTimeCount(journal.homework ?? []) }} / {{ journal.homework.length || 0 }}
+            </p>
+            <p class="mt-2 text-xs text-slate-500">
+              за выбранный период
+            </p>
+          </div>
+          <div class="rounded-xl border border-slate-200 bg-slate-50 p-3">
+            <p class="text-xs uppercase tracking-wide text-slate-500">
+              Посещение
+            </p>
+            <p class="mt-1 text-2xl font-semibold text-slate-900">
+              {{ journal.attendance.filter(item => item.attendance === 'present' || item.attendance === 'late').length }} / {{ journal.attendance.length || 0 }}
+            </p>
+            <p class="mt-2 text-xs text-slate-500">
+              был/опоздал от отмеченных занятий
+            </p>
+          </div>
+        </div>
         <UAccordion
           v-if="journal"
           v-model="journalAccordionOpen"
@@ -1038,13 +1161,14 @@ watch(studentId, async () => {
               <div
                 v-for="result in journal.results"
                 :key="result.attempt_id"
-                class="flex justify-between gap-3 text-sm"
+                class="flex items-center justify-between gap-3 text-sm"
               >
                 <span class="truncate text-slate-700">{{ result.variant.title || `Вариант #${result.variant.id}` }}</span>
                 <UBadge
                   :label="presentJournalResult(result).label"
                   :color="presentJournalResult(result).color"
                   :title="presentJournalResult(result).title"
+                  variant="subtle"
                 />
               </div>
             </div>
@@ -1102,12 +1226,19 @@ watch(studentId, async () => {
             >
               Нет данных за период.
             </p>
-            <p class="mt-2 text-xs text-slate-600">
-              Средний первичный балл сейчас: {{ journal.dynamics.length ? (journal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / journal.dynamics.length).toFixed(1) : '—' }}; ранее: {{ previousJournal?.dynamics.length ? (previousJournal.dynamics.reduce((sum, item) => sum + (item.score ?? 0), 0) / previousJournal.dynamics.length).toFixed(1) : '—' }}.
-            </p>
+            <div class="mt-3 flex flex-wrap items-center gap-2 text-xs text-slate-600">
+              <span>Средний первичный балл по вариантам:</span>
+              <span class="font-medium text-slate-900">{{ formatMetric(journalAvgPrimary) }}</span>
+              <UBadge
+                :color="deltaColor(journalAvgPrimary, previousJournalAvgPrimary)"
+                variant="subtle"
+                :label="`Δ ${deltaLabel(journalAvgPrimary, previousJournalAvgPrimary)}`"
+              />
+              <span class="text-slate-500">ранее {{ formatMetric(previousJournalAvgPrimary) }}</span>
+            </div>
           </template>
 
-          <template #task-numbers-body>
+          <template #task_numbers-body>
             <StudentJournalTaskNumbers
               v-if="journal.task_numbers.length"
               :tasks="journal.task_numbers"
@@ -1120,7 +1251,7 @@ watch(studentId, async () => {
             </p>
           </template>
 
-          <template #task-activity-body>
+          <template #task_activity-body>
             <div class="max-h-64 overflow-y-auto text-sm">
               <table class="w-full border-collapse text-left">
                 <thead class="text-xs text-slate-500">
@@ -1161,7 +1292,13 @@ watch(studentId, async () => {
                       {{ row.solved }} / {{ row.total }}
                     </td>
                     <td class="py-1">
-                      {{ row.correct }}
+                      <UBadge
+                        :label="String(row.correct)"
+                        size="xs"
+                        variant="subtle"
+                        :color="row.solved <= 0 ? 'neutral' : row.correct === row.solved ? 'success' : row.correct === 0 ? 'error' : 'warning'"
+                        :title="`Верно ${row.correct} из ${row.solved} решённых`"
+                      />
                     </td>
                   </tr>
                 </tbody>
@@ -1203,7 +1340,7 @@ watch(studentId, async () => {
             </div>
           </template>
 
-          <template #lesson-work-body>
+          <template #lesson_work-body>
             <div class="mb-3 flex items-center justify-end gap-2">
               <span class="text-sm text-slate-500">Шкала {{ scaleMin }}–{{ scaleMax }}</span>
             </div>
@@ -1240,6 +1377,12 @@ watch(studentId, async () => {
                 class="flex flex-wrap items-center gap-2 border-t border-default pt-2"
               >
                 <span class="min-w-40 text-sm">{{ formatDateTime(lesson.occurrence_start) }} · {{ lesson.title }}</span>
+                <UBadge
+                  :label="attendanceLabel(lessonRecord(lesson)?.attendance ?? 'present')"
+                  :color="attendanceColor(lessonRecord(lesson)?.attendance ?? 'present')"
+                  variant="subtle"
+                  size="xs"
+                />
                 <USelect
                   :model-value="lessonRecord(lesson)?.attendance ?? 'present'"
                   :items="[{ value: 'present', label: 'Был' }, { value: 'absent', label: 'Отсутствовал' }, { value: 'late', label: 'Опоздал' }, { value: 'excused', label: 'Уважительная причина' }]"
@@ -1257,6 +1400,14 @@ watch(studentId, async () => {
                   :style="gradeInputStyle(lesson)"
                   @change="(event) => saveLesson(lesson, lessonRecord(lesson)?.attendance ?? 'present', parseGrade((event.target as HTMLInputElement).value))"
                 />
+                <UBadge
+                  v-if="lessonRecord(lesson)?.grade != null"
+                  :label="`Оценка ${lessonRecord(lesson)?.grade}`"
+                  color="neutral"
+                  variant="outline"
+                  size="xs"
+                  :style="{ borderColor: gradeColor(lessonRecord(lesson)?.grade, scaleMin, scaleMax), color: gradeColor(lessonRecord(lesson)?.grade, scaleMin, scaleMax) }"
+                />
               </div>
             </div>
             <p
@@ -1267,11 +1418,9 @@ watch(studentId, async () => {
             </p>
             <div class="mt-4">
               <UFormField label="Актуальное сообщение родителю">
-                <UTextarea
-                  v-model="messageDraft"
-                  :rows="3"
+                <RichTextEditor
+                  v-model="messageEditorModel"
                   placeholder="Сообщение будет заменять предыдущее"
-                  class="w-full"
                 />
               </UFormField>
               <UButton

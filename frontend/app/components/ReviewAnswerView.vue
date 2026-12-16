@@ -11,6 +11,7 @@ import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import type { ReviewAnnotation } from '~/types/api'
 import type { ReviewAnswerField } from '~/utils/review'
 import { annotationSpans, highlightSegments } from '~/utils/review'
+import { tokenizeCode, type CodeTokenKind } from '~/utils/highlightCode'
 import ReviewImageViewer from '~/components/ReviewImageViewer.vue'
 
 const props = withDefaults(defineProps<{
@@ -74,18 +75,8 @@ function codeSegments() {
   )
 }
 
-function codeTokens(value: string): Array<{ text: string, kind: 'plain' | 'string' | 'keyword' }> {
-  const token = /(["'`])(?:\\.|(?!\1)[^\\\n])*\1|\b(def|class|return|if|else|elif|for|while|in|import|from|as|try|except|finally|with|async|await|function|const|let|var|new|true|false|null|None|True|False)\b/g
-  const result: Array<{ text: string, kind: 'plain' | 'string' | 'keyword' }> = []
-  let last = 0
-  for (const match of value.matchAll(token)) {
-    const index = match.index ?? 0
-    if (index > last) result.push({ text: value.slice(last, index), kind: 'plain' })
-    result.push({ text: match[0], kind: match[1] ? 'string' : 'keyword' })
-    last = index + match[0].length
-  }
-  if (last < value.length) result.push({ text: value.slice(last), kind: 'plain' })
-  return result
+function codeTokens(value: string): Array<{ text: string, kind: CodeTokenKind }> {
+  return tokenizeCode(value, props.codeLanguage)
 }
 
 function hoverAnnotation(id: string | null) {
@@ -285,7 +276,13 @@ function onMouseUp(event: MouseEvent, field: ReviewAnswerField) {
       ><span
         :class="[segment.ids.length
           ? 'rounded bg-warning/25 decoration-warning/60 underline decoration-wavy underline-offset-2'
-          : '', token.kind === 'string' ? 'text-amber-400' : token.kind === 'keyword' ? 'text-sky-400' : '']"
+          : '', {
+          'text-amber-400': token.kind === 'string',
+          'text-sky-400': token.kind === 'keyword',
+          'text-pink-400': token.kind === 'number',
+          'text-slate-400 italic': token.kind === 'comment',
+          'text-violet-400': token.kind === 'function'
+        }]"
         :title="titleFor(segment.ids)"
         :data-annotation-id="segment.ids[0] ?? null"
         :tabindex="segment.ids.length ? 0 : undefined"

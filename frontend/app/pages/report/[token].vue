@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import type { StudentPublicReport } from '~/types/api'
-import { homeworkOnTimeCount, presentJournalResult } from '~/utils/attemptStats'
+import type { StudentJournalAttendance, StudentJournalHomework, StudentPublicReport } from '~/types/api'
+import { homeworkOnTimeCount, presentHomeworkStatus, presentJournalResult } from '~/utils/attemptStats'
 import { formatDateTime } from '~/utils/datetime'
 import { gradeColor } from '~/utils/gradeColor'
 import { httpStatus } from '~/utils/httpRetry'
+import { looksLikeHtml } from '~/utils/richText'
 
 definePageMeta({ layout: false, title: 'Отчёт об успеваемости', public: true })
 useHead({ meta: [{ name: 'robots', content: 'noindex, nofollow' }] })
@@ -15,13 +16,34 @@ const loading = ref(true)
 const notFound = ref(false)
 const rateLimited = ref(false)
 
-function averageScore(results?: StudentPublicReport['results']): string {
-  const scores = (results ?? [])
-    .map(item => item.score)
-    .filter((score): score is number => score != null)
-  return scores.length
-    ? (scores.reduce((sum, score) => sum + score, 0) / scores.length).toFixed(1)
-    : '—'
+function averageOf(values: Array<number | null | undefined>): number | null {
+  const nums = values.filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
+  if (!nums.length) return null
+  return nums.reduce((sum, value) => sum + value, 0) / nums.length
+}
+
+function formatMetric(value: number | null): string {
+  if (value == null || !Number.isFinite(value)) return '—'
+  const rounded = Math.round(value * 10) / 10
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toLocaleString('ru-RU', { minimumFractionDigits: 0, maximumFractionDigits: 1 })
+}
+
+function averageGrade(records?: StudentJournalAttendance[]): number | null {
+  return averageOf((records ?? []).map(record => record.grade))
+}
+
+function deltaLabel(current: number | null, previous: number | null): string {
+  if (current == null || previous == null) return 'нет данных'
+  const delta = Math.round((current - previous) * 10) / 10
+  if (Math.abs(delta) < 0.05) return '0'
+  return `${delta > 0 ? '+' : ''}${formatMetric(delta)}`
+}
+
+function deltaColor(current: number | null, previous: number | null): 'success' | 'error' | 'neutral' {
+  if (current == null || previous == null) return 'neutral'
+  const delta = current - previous
+  if (Math.abs(delta) < 0.05) return 'neutral'
+  return delta > 0 ? 'success' : 'error'
 }
 
 function formatReportDate(value?: string | null): string {
@@ -40,6 +62,62 @@ function attendanceLabel(value: string): string {
     excused: 'Уважительная причина'
   }[value] ?? value
 }
+
+function attendanceColor(value: string): 'success' | 'warning' | 'error' | 'info' | 'neutral' {
+  if (value === 'present') return 'success'
+  if (value === 'late') return 'warning'
+  if (value === 'absent') return 'error'
+  if (value === 'excused') return 'info'
+  return 'neutral'
+}
+
+interface LessonRow {
+  key: string
+  occurrenceStart: string
+  attendance: string | null
+  homework: StudentJournalHomework | null
+  grade: number | null
+}
+
+/** Объединяет записи посещения, ДЗ и оценок по одному занятию периода. */
+const lessonRows = computed<LessonRow[]>(() => {
+  if (!report.value) return []
+  const rows = new Map<string, LessonRow>()
+  function rowFor(occurrenceStart: string): LessonRow {
+    const key = occurrenceStart || 'unknown'
+    const existing = rows.get(key)
+    if (existing) return existing
+    const created: LessonRow = { key, occurrenceStart, attendance: null, homework: null, grade: null }
+    rows.set(key, created)
+    return created
+  }
+  for (const item of report.value.attendance ?? []) {
+    const row = rowFor(item.occurrence_start)
+    row.attendance = item.attendance
+    row.grade = item.grade
+  }
+  for (const item of report.value.lesson_work?.records ?? []) {
+    const row = rowFor(item.occurrence_start)
+    if (!row.attendance) row.attendance = item.attendance
+    if (row.grade == null) row.grade = item.grade
+  }
+  for (const item of report.value.homework ?? []) {
+    rowFor(item.occurrence_start).homework = item
+  }
+  return [...rows.values()].sort((a, b) => a.occurrenceStart.localeCompare(b.occurrenceStart))
+})
+
+const combinedWorkVisible = computed(() => {
+  const visibility = report.value?.visibility
+  return Boolean(visibility && (
+    visibility.attendance || visibility.homework || visibility.lesson_work
+  ))
+})
+
+const currentGrade = computed(() => averageGrade(report.value?.lesson_work?.records))
+const previousGrade = computed(() => averageGrade(report.value?.comparison?.lesson_work?.records))
+const currentPrimary = computed(() => averageOf((report.value?.results ?? []).map(item => item.score)))
+const previousPrimary = computed(() => averageOf((report.value?.comparison?.results ?? []).map(item => item.score)))
 
 const dailyDynamics = computed(() => report.value?.daily_dynamics ?? [])
 const dailyDynamicsMax = computed(() =>
@@ -128,19 +206,28 @@ onMounted(async () => {
                 Результаты вариантов
               </h2>
             </template>
-            <p class="mb-3 text-sm text-muted">
-              Средний первичный балл за вариант: {{ averageScore(report.results) }} · ранее: {{ averageScore(report.comparison?.results) }}
-            </p>
+            <div class="mb-3 flex flex-wrap items-center gap-2 text-sm">
+              <span class="text-muted">Средний первичный балл за вариант: {{ formatMetric(currentPrimary) }}</span>
+              <UBadge
+                :color="deltaColor(currentPrimary, previousPrimary)"
+                variant="subtle"
+                :label="`Δ ${deltaLabel(currentPrimary, previousPrimary)}`"
+              />
+              <span class="text-xs text-muted">ранее {{ formatMetric(previousPrimary) }}</span>
+            </div>
             <div class="space-y-2 text-sm">
               <div
                 v-for="result in report.results"
                 :key="result.attempt_id"
-                class="flex justify-between gap-3"
+                class="flex items-center justify-between gap-3"
               >
                 <span>{{ result.variant.title || 'Вариант' }}</span>
-                <span :title="presentJournalResult(result).title">
-                  {{ presentJournalResult(result).label }}
-                </span>
+                <UBadge
+                  :label="presentJournalResult(result).label"
+                  :color="presentJournalResult(result).color"
+                  variant="subtle"
+                  :title="presentJournalResult(result).title"
+                />
               </div>
             </div>
           </UCard>
@@ -228,67 +315,128 @@ onMounted(async () => {
             </p>
             <StudentJournalTaskNumbers :tasks="report.task_numbers" />
           </UCard>
-          <UCard v-if="report.visibility.homework && report.homework">
+          <UCard v-if="combinedWorkVisible">
             <template #header>
               <h2 class="font-semibold">
-                Домашние задания и сроки
+                Посещение, ДЗ и работа на занятиях
               </h2>
             </template>
-            <p class="text-sm">
-              Сдано в срок: {{ homeworkOnTimeCount(report.homework) }} / {{ report.homework.length }}
-              (включая черновики тренажёра)
-            </p>
-            <p class="mt-1 text-xs text-muted">
-              Срок — дата занятия в календаре; выполнено — по числу решённых заданий.
-              Черновик тренажёра учитывается как прогресс/выполнение и помечается как незавершённый;
-              незавершённая проверочная не засчитывается как сданное ДЗ.
-            </p>
-          </UCard>
-          <UCard v-if="report.visibility.attendance && report.attendance">
-            <template #header>
-              <h2 class="font-semibold">
-                Посещение
-              </h2>
-            </template>
-            <div class="space-y-1 text-sm">
-              <div
-                v-for="item in report.attendance"
-                :key="`${item.calendar_event_id}-${item.occurrence_start}`"
-              >
-                {{ formatDateTime(item.occurrence_start) }} · {{ attendanceLabel(item.attendance) }}
-              </div>
+            <div class="mb-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+              <span v-if="report.visibility.attendance">
+                Посещено: <b>{{ (report.attendance ?? []).filter(item => item.attendance === 'present' || item.attendance === 'late').length }}/{{ (report.attendance ?? []).length }}</b>
+              </span>
+              <span v-if="report.visibility.homework">
+                ДЗ в срок: <b>{{ homeworkOnTimeCount(report.homework ?? []) }}/{{ (report.homework ?? []).length }}</b>
+              </span>
+              <span v-if="report.visibility.lesson_work">
+                Средняя оценка: <b>{{ formatMetric(currentGrade) }}</b>
+                <UBadge
+                  :color="deltaColor(currentGrade, previousGrade)"
+                  variant="subtle"
+                  :label="`Δ ${deltaLabel(currentGrade, previousGrade)}`"
+                />
+              </span>
             </div>
-          </UCard>
-          <UCard v-if="report.visibility.lesson_work && report.lesson_work">
-            <template #header>
-              <h2 class="font-semibold">
-                Работа на занятиях
-              </h2>
-            </template>
-            <p class="text-sm">
-              Шкала: {{ report.lesson_work.scale.min }}–{{ report.lesson_work.scale.max }}
-            </p>
-            <p class="mt-1 text-sm">
-              Оценок: {{ report.lesson_work.records.filter(item => item.grade != null).length }}
+            <p class="mb-3 text-xs text-muted">
+              Шкала оценок: {{ report.lesson_work?.scale?.min ?? '—' }}–{{ report.lesson_work?.scale?.max ?? '—' }}.
+              Срок ДЗ — дата занятия; черновик тренажёра учитывается как прогресс.
             </p>
             <div
-              v-if="report.lesson_work.records.some(item => item.grade != null)"
-              class="mt-3 space-y-1 text-sm"
+              v-if="lessonRows.length"
+              class="overflow-x-auto"
             >
-              <div
-                v-for="item in report.lesson_work.records.filter(item => item.grade != null)"
-                :key="`grade-${item.calendar_event_id}-${item.occurrence_start}`"
-                class="flex items-center justify-between gap-3"
-              >
-                <span class="text-muted">{{ formatDateTime(item.occurrence_start) }}</span>
-                <span
-                  class="inline-flex min-w-8 items-center justify-center rounded-md px-2 py-0.5 font-medium text-slate-900"
-                  :style="{ backgroundColor: gradeColor(item.grade, report.lesson_work.scale.min, report.lesson_work.scale.max) ?? 'transparent' }"
-                >
-                  {{ item.grade }}
-                </span>
-              </div>
+              <table class="w-full min-w-[32rem] border-collapse text-left text-sm">
+                <thead class="text-xs text-muted">
+                  <tr>
+                    <th class="border-b border-default py-1 pr-3">
+                      Дата / занятие
+                    </th>
+                    <th
+                      v-if="report.visibility.attendance || report.visibility.lesson_work"
+                      class="border-b border-default py-1 pr-3"
+                    >
+                      Посещение
+                    </th>
+                    <th
+                      v-if="report.visibility.homework"
+                      class="border-b border-default py-1 pr-3"
+                    >
+                      ДЗ
+                    </th>
+                    <th
+                      v-if="report.visibility.lesson_work"
+                      class="border-b border-default py-1"
+                    >
+                      Оценка
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="row in lessonRows"
+                    :key="row.key"
+                    class="border-b border-muted/50"
+                  >
+                    <td class="py-2 pr-3 whitespace-nowrap">
+                      {{ formatDateTime(row.occurrenceStart) }}
+                    </td>
+                    <td
+                      v-if="report.visibility.attendance || report.visibility.lesson_work"
+                      class="py-2 pr-3"
+                    >
+                      <UBadge
+                        v-if="row.attendance"
+                        :label="attendanceLabel(row.attendance)"
+                        :color="attendanceColor(row.attendance)"
+                        variant="subtle"
+                        size="xs"
+                      />
+                      <span
+                        v-else
+                        class="text-muted"
+                      >—</span>
+                    </td>
+                    <td
+                      v-if="report.visibility.homework"
+                      class="py-2 pr-3"
+                    >
+                      <UBadge
+                        v-if="row.homework"
+                        :label="presentHomeworkStatus(row.homework).label"
+                        :color="presentHomeworkStatus(row.homework).color"
+                        variant="subtle"
+                        size="xs"
+                        :title="presentHomeworkStatus(row.homework).title"
+                      />
+                      <span
+                        v-else
+                        class="text-muted"
+                      >—</span>
+                    </td>
+                    <td
+                      v-if="report.visibility.lesson_work"
+                      class="py-2"
+                    >
+                      <span
+                        v-if="row.grade != null"
+                        class="inline-flex min-w-8 items-center justify-center rounded-md px-2 py-0.5 font-medium text-slate-900"
+                        :style="{ backgroundColor: gradeColor(row.grade, report.lesson_work?.scale?.min ?? 1, report.lesson_work?.scale?.max ?? 5) ?? 'transparent' }"
+                      >{{ row.grade }}</span>
+                      <span
+                        v-else
+                        class="text-muted"
+                      >—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
             </div>
+            <p
+              v-else
+              class="text-sm text-muted"
+            >
+              Нет данных по занятиям за период.
+            </p>
           </UCard>
           <UCard v-if="report.visibility.parent_message && report.parent_message">
             <template #header>
@@ -296,7 +444,15 @@ onMounted(async () => {
                 Сообщение учителя
               </h2>
             </template>
-            <p class="whitespace-pre-wrap text-sm">
+            <TaskHtml
+              v-if="looksLikeHtml(report.parent_message)"
+              :html="report.parent_message"
+              class="text-sm"
+            />
+            <p
+              v-else
+              class="whitespace-pre-wrap text-sm"
+            >
               {{ report.parent_message }}
             </p>
           </UCard>

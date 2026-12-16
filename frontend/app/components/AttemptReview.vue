@@ -304,7 +304,10 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
               <p class="mb-1 text-xs uppercase tracking-wide text-muted">
                 Код решения<span v-if="activeTask.code_language"> · {{ activeTask.code_language }}</span>
               </p>
-              <pre class="overflow-auto rounded-lg border border-default bg-elevated p-3 text-xs text-toned"><code>{{ activeTask.code }}</code></pre>
+              <CodeBlock
+                :code="activeTask.code"
+                :language="activeTask.code_language"
+              />
             </div>
 
             <div
