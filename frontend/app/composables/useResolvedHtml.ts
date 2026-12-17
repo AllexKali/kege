@@ -1,5 +1,6 @@
 import type { MaybeRefOrGetter } from 'vue'
 import { onScopeDispose, ref, toValue, watch } from 'vue'
+import { highlightCode } from '~/utils/highlightCode'
 
 /**
  * Разрешение ссылок на медиа собственного хранилища (`/api/v1/media/{id}`).
@@ -107,6 +108,31 @@ export function restoreMediaSrc(html: string): string {
   return doc.body.innerHTML
 }
 
+/**
+ * Подсвечивает блоки `<pre>` / `<pre><code>` внутри HTML (highlight.js).
+ * Уже подсвеченные блоки (с классом `hljs`) пропускаются.
+ */
+export function highlightCodeBlocks(root: ParentNode): void {
+  if (typeof document === 'undefined') {
+    return
+  }
+  for (const pre of Array.from(root.querySelectorAll('pre'))) {
+    if (pre.classList.contains('hljs') || pre.querySelector('.hljs')) {
+      continue
+    }
+    const code = pre.querySelector('code')
+    const target = code ?? pre
+    const text = target.textContent ?? ''
+    if (!text.trim()) {
+      continue
+    }
+    const className = code ? code.className : pre.className
+    const language = className.match(/\b(?:language|lang)-([a-z0-9+#_-]+)\b/i)?.[1] ?? null
+    target.innerHTML = highlightCode(text, language)
+    pre.classList.add('hljs')
+  }
+}
+
 export function useResolvedHtml(source: MaybeRefOrGetter<string | null | undefined>) {
   const resolved = ref(toValue(source) ?? '')
   let requestId = 0
@@ -114,13 +140,15 @@ export function useResolvedHtml(source: MaybeRefOrGetter<string | null | undefin
   async function run() {
     const currentId = ++requestId
     const html = toValue(source) ?? ''
-    if (!import.meta.client || !html.includes('/api/v1/media/')) {
+    const hasCodeBlock = /<pre[\s>]/i.test(html)
+    if (!import.meta.client || (!html.includes('/api/v1/media/') && !hasCodeBlock)) {
       resolved.value = html
       return
     }
 
     const holder = document.createElement('div')
     holder.innerHTML = html
+    highlightCodeBlocks(holder)
     await resolveMediaInElement(holder)
     // Служебный якорь `data-kege-media-src` нужен только для возврата ссылок
     // при сохранении — в показываемый HTML он не попадает.

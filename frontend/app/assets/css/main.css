@@ -114,11 +114,14 @@
   border-radius: 0.5rem;
 }
 
+.task-content table,
 .rich-text-content table {
   width: 100%;
   border-collapse: collapse;
 }
 
+.task-content th,
+.task-content td,
 .rich-text-content th,
 .rich-text-content td {
   border: 1px solid var(--ui-border);
@@ -126,9 +129,49 @@
   vertical-align: top;
 }
 
+.task-content th,
 .rich-text-content th {
   background: var(--ui-bg-elevated);
   font-weight: 600;
+}
+
+/* Глобальная подсветка синтаксиса (highlight.js) в rich/task HTML. */
+.hljs .hljs-keyword,
+.hljs .hljs-selector-tag,
+.hljs .hljs-literal,
+.hljs .hljs-built_in {
+  color: #38bdf8;
+}
+
+.hljs .hljs-string,
+.hljs .hljs-attr,
+.hljs .hljs-template-tag,
+.hljs .hljs-addition {
+  color: #fbbf24;
+}
+
+.hljs .hljs-number,
+.hljs .hljs-symbol,
+.hljs .hljs-bullet {
+  color: #f472b6;
+}
+
+.hljs .hljs-comment,
+.hljs .hljs-quote {
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.hljs .hljs-title,
+.hljs .hljs-function,
+.hljs .hljs-section {
+  color: #a78bfa;
+}
+
+.hljs .hljs-type,
+.hljs .hljs-class .hljs-title,
+.hljs .hljs-params {
+  color: #34d399;
 }
 
 :root, .light {

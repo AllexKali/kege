@@ -447,7 +447,7 @@ onMounted(async () => {
             <TaskHtml
               v-if="looksLikeHtml(report.parent_message)"
               :html="report.parent_message"
-              class="text-sm"
+              class="rich-text-content text-sm"
             />
             <p
               v-else
