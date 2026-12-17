@@ -700,7 +700,7 @@ onMounted(async () => {
               <span :class="['mt-1.5 size-2.5 shrink-0 rounded-full', colorClass(item.color)]" />
               <div class="min-w-0 flex-1">
                 <div class="flex flex-wrap items-center gap-2">
-                  <h3 class="font-medium text-highlighted">
+                  <h3 class="min-w-0 break-words font-medium text-highlighted">
                     {{ item.title }}
                   </h3>
                   <UBadge
@@ -717,7 +717,7 @@ onMounted(async () => {
                     size="xs"
                   />
                 </div>
-                <p class="mt-1 text-xs text-muted">
+                <p class="mt-1 break-words text-xs text-muted">
                   {{ formatTime(item.start_time) }}<template v-if="item.end_time">
                     –{{ formatTime(item.end_time) }}
                   </template>
@@ -794,7 +794,7 @@ onMounted(async () => {
                     <li
                       v-for="homeworkItem in item.homework"
                       :key="homeworkItem.id"
-                      class="flex items-start gap-2"
+                      class="flex flex-wrap items-start gap-2"
                     >
                       <UIcon
                         name="i-lucide-book-open-check"
@@ -806,12 +806,12 @@ onMounted(async () => {
                           :to="calendarHomeworkHref(homeworkItem, isTeacher) || undefined"
                           variant="link"
                           size="sm"
-                          class="h-auto p-0 text-left"
+                          class="h-auto max-w-full whitespace-normal break-words p-0 text-left"
                           :label="calendarHomeworkTitle(homeworkItem)"
                         />
                         <span
                           v-else
-                          class="text-sm font-medium text-highlighted"
+                          class="block whitespace-normal break-words text-sm font-medium text-highlighted"
                         >
                           {{ calendarHomeworkTitle(homeworkItem) }}
                         </span>
@@ -826,14 +826,14 @@ onMounted(async () => {
                             label="Открыть комментарий"
                             variant="link"
                             size="xs"
-                            class="mt-1 h-auto p-0 text-xs"
+                            class="mt-1 h-auto max-w-full whitespace-normal break-words p-0 text-xs"
                             @click="openCommentModal('homework', homeworkItem.comment)"
                           />
                         </div>
                       </div>
                       <div
                         v-if="isTeacher"
-                        class="flex shrink-0 gap-0.5"
+                        class="ml-auto flex shrink-0 gap-0.5"
                       >
                         <UButton
                           icon="i-lucide-pencil"

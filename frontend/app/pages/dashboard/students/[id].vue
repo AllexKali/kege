@@ -228,6 +228,15 @@ async function createReport() {
   }
 }
 
+function isReportExpired(report: StudentReportListItem): boolean {
+  const expiresAt = parseUtc(report.expires_at)
+  return !!expiresAt && expiresAt.getTime() <= Date.now()
+}
+
+function isReportActive(report: StudentReportListItem): boolean {
+  return !report.revoked_at && !isReportExpired(report)
+}
+
 async function revokeReport(report: StudentReportListItem) {
   try {
     await journalApi.revokeReport(studentId.value, report.id)
@@ -236,6 +245,45 @@ async function revokeReport(report: StudentReportListItem) {
   } catch (err) {
     toast.add({
       title: 'Не удалось отозвать ссылку',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  }
+}
+
+async function hideReport(report: StudentReportListItem) {
+  if (!confirm('Удалить ссылку из списка? Сама ссылка перестанет отображаться в журнале.')) {
+    return
+  }
+  try {
+    await journalApi.hideReport(studentId.value, report.id)
+    reports.value = await journalApi.reports(studentId.value)
+    toast.add({ title: 'Ссылка удалена из списка', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось удалить ссылку',
+      description: apiErrorMessage(err),
+      color: 'error'
+    })
+  }
+}
+
+async function copyNewReportLink(report: StudentReportListItem) {
+  try {
+    const body: StudentReportCreate = {
+      period_from: report.period_from,
+      period_to: report.period_to,
+      expires_at: report.expires_at,
+      sections_visibility: report.sections_visibility ?? reportSections.value
+    }
+    const created = await journalApi.createReport(studentId.value, body)
+    reportToken.value = created.token
+    reports.value = await journalApi.reports(studentId.value)
+    await navigator.clipboard.writeText(`${window.location.origin}/report/${created.token}`)
+    toast.add({ title: 'Новая ссылка создана и скопирована', color: 'success' })
+  } catch (err) {
+    toast.add({
+      title: 'Не удалось создать новую ссылку',
       description: apiErrorMessage(err),
       color: 'error'
     })
@@ -336,8 +384,7 @@ async function copyReportLink() {
 
 function reportStatus(report: StudentReportListItem) {
   if (report.revoked_at) return 'Отозван'
-  const expiresAt = parseUtc(report.expires_at)
-  if (expiresAt && expiresAt.getTime() <= Date.now()) return 'Истёк'
+  if (isReportExpired(report)) return 'Истёк'
   return 'Активен'
 }
 
@@ -1485,14 +1532,29 @@ watch(studentId, async () => {
                     {{ reportStatus(report) }} · создан {{ report.created_at ? formatDateTime(report.created_at) : '—' }} · до {{ report.expires_at ? formatDateTime(report.expires_at) : 'бессрочно' }}
                   </p>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="flex flex-wrap items-center gap-1">
+                  <UButton
+                    v-if="isReportActive(report)"
+                    label="Скопировать новую ссылку"
+                    color="primary"
+                    variant="ghost"
+                    size="xs"
+                    @click="copyNewReportLink(report)"
+                  />
                   <UButton
                     v-if="!report.revoked_at"
                     label="Отозвать"
-                    color="error"
+                    color="warning"
                     variant="ghost"
                     size="xs"
                     @click="requestRevokeReport(report)"
+                  />
+                  <UButton
+                    label="Удалить"
+                    color="error"
+                    variant="ghost"
+                    size="xs"
+                    @click="hideReport(report)"
                   />
                 </div>
               </div>

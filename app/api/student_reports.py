@@ -195,7 +195,14 @@ async def set_message(student_id: UUID, data: MessageIn, session=Depends(get_db)
 async def reports(student_id: UUID, session=Depends(get_db),
                   user: User = Depends(require_role("teacher"))):
     await _allowed(session, user, student_id)
-    query = select(StudentReport).where(StudentReport.student_id == student_id).order_by(StudentReport.created_at.desc())
+    query = (
+        select(StudentReport)
+        .where(
+            StudentReport.student_id == student_id,
+            StudentReport.hidden_at.is_(None),
+        )
+        .order_by(StudentReport.created_at.desc())
+    )
     if not is_admin(user):
         query = query.where(StudentReport.created_by_id == user.id)
     rows = (await session.execute(query)).scalars().all()
@@ -205,6 +212,8 @@ async def reports(student_id: UUID, session=Depends(get_db),
         "period_to": r.period_to,
         "expires_at": r.expires_at,
         "revoked_at": r.revoked_at,
+        "hidden_at": r.hidden_at,
+        "sections_visibility": r.sections_visibility or {},
         "created_at": r.created_at,
     } for r in rows]
 
@@ -244,9 +253,21 @@ async def revoke_report(student_id: UUID, report_id: UUID, session=Depends(get_d
                         user: User = Depends(require_role("teacher"))):
     await _allowed(session, user, student_id)
     report = await _owned_report(session, user, student_id, report_id)
-    report.revoked_at = datetime.utcnow()
+    if report.revoked_at is None:
+        report.revoked_at = datetime.utcnow()
     await session.commit()
     return {"revoked_at": report.revoked_at}
+
+
+@router.post("/students/{student_id}/reports/{report_id}/hide")
+async def hide_report(student_id: UUID, report_id: UUID, session=Depends(get_db),
+                      user: User = Depends(require_role("teacher"))):
+    await _allowed(session, user, student_id)
+    report = await _owned_report(session, user, student_id, report_id)
+    if report.hidden_at is None:
+        report.hidden_at = datetime.utcnow()
+    await session.commit()
+    return {"hidden_at": report.hidden_at}
 
 
 @public_router.get("/{token}")

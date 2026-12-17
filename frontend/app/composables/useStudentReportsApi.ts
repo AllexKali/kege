@@ -42,6 +42,10 @@ export function useStudentReportsApi() {
     revokeReport: (studentId: string, reportId: string) =>
       request<{ revoked_at: string }>(`/api/v1/students/${studentId}/reports/${reportId}/revoke`, {
         method: 'POST', retryPolicy: false
+      }),
+    hideReport: (studentId: string, reportId: string) =>
+      request<{ hidden_at: string }>(`/api/v1/students/${studentId}/reports/${reportId}/hide`, {
+        method: 'POST', retryPolicy: false
       })
   }
 }

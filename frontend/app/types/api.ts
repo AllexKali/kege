@@ -1807,6 +1807,8 @@ export interface StudentReportListItem {
   period_to: string
   expires_at: string | null
   revoked_at: string | null
+  hidden_at?: string | null
+  sections_visibility?: Partial<Record<JournalSection, boolean>>
   created_at?: string | null
 }
 export interface StudentReportCreate {
