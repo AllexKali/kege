@@ -25,35 +25,45 @@
 /*
  * Tailwind Preflight сбрасывает маркеры и отступы у списков. HTML заданий
  * приходит из rich-редактора и внешних источников, поэтому возвращаем
- * отображение ul/ol внутри `.task-content` (предпросмотр, просмотр попыток).
+ * отображение ul/ol внутри `.task-content` (предпросмотр, просмотр попыток)
+ * и `.rich-text-content` (в том числе сообщения отчёта родителя).
  */
 .task-content ul,
-.task-content ol {
+.task-content ol,
+.rich-text-content ul,
+.rich-text-content ol {
   padding-left: 1.5rem;
 }
 
-.task-content ul {
+.task-content ul,
+.rich-text-content ul {
   list-style-type: disc;
 }
 
-.task-content ol {
+.task-content ol,
+.rich-text-content ol {
   list-style-type: decimal;
 }
 
-.task-content ul ul {
+.task-content ul ul,
+.rich-text-content ul ul {
   list-style-type: circle;
 }
 
-.task-content ul ul ul {
+.task-content ul ul ul,
+.rich-text-content ul ul ul {
   list-style-type: square;
 }
 
-.task-content li {
+.task-content li,
+.rich-text-content li {
   display: list-item;
 }
 
 .task-content li > ul,
-.task-content li > ol {
+.task-content li > ol,
+.rich-text-content li > ul,
+.rich-text-content li > ol {
   margin-top: 0.25rem;
 }
 
