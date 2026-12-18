@@ -15,11 +15,13 @@ const props = withDefaults(defineProps<{
   blankNumber?: string
   showAnswers?: boolean
   loading?: boolean
+  fullSimulation?: boolean
 }>(), {
   kimNumber: '',
   blankNumber: '',
   showAnswers: true,
-  loading: false
+  loading: false,
+  fullSimulation: false
 })
 
 const emit = defineEmits<{ exit: [] }>()
@@ -120,6 +122,12 @@ function exit(): void {
           class="checksum-line"
         >
           Контрольная сумма: <strong>{{ result.checksum }}</strong>
+        </p>
+        <p
+          v-if="fullSimulation && result?.checksum"
+          class="checksum-hint"
+        >
+          Перенесите контрольную сумму на бумажный бланк.
         </p>
 
         <div class="summary">
@@ -392,6 +400,13 @@ function exit(): void {
   color: #fff;
   cursor: pointer;
   font-size: 16px;
+}
+
+.checksum-hint {
+  margin: 6px 0 0;
+  color: #5b6b85;
+  font-size: 13px;
+  text-align: center;
 }
 
 .exit-btn:hover {

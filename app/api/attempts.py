@@ -1,4 +1,5 @@
 import hashlib
+import re
 from datetime import datetime
 from typing import Dict, List, Optional
 import uuid
@@ -50,6 +51,7 @@ router = APIRouter(prefix="/api/v1/attempts", tags=["Attempts & Solving"])
 # --- Pydantic схемы ---
 class StartAttemptRequest(BaseModel):
     assignment_id: int = Field(..., description="ID назначения (Assignment)")
+    registration_blank_number: Optional[str] = Field(None, description="Номер бланка регистрации (13 цифр) для полной имитации")
 
 
 class SubmitAnswerItem(BaseModel):
@@ -876,6 +878,18 @@ async def start_test_attempt(
 
     # Отпускаем advisory lock до чтения ответов/сборки ответа. Для новой
     # попытки commit ниже сделает это сам.
+    if (
+        not resumed
+        and getattr(assignment, "mode", None) == "simulation"
+        and getattr(assignment, "full_simulation", False)
+    ):
+        num = getattr(data, "registration_blank_number", None)
+        if not (isinstance(num, str) and re.fullmatch(r"[0-9]{13}", num)):
+            raise HTTPException(
+                status_code=400,
+                detail="Номер бланка регистрации должен состоять из 13 цифр",
+            )
+
     if resumed:
         await session.commit()
 
@@ -899,12 +913,16 @@ async def start_test_attempt(
             )
 
         # 9. Создаем попытку (TestAttempt)
+        blank_number = None
+        if getattr(assignment, "mode", None) == "simulation" and getattr(assignment, "full_simulation", False):
+            blank_number = getattr(data, "registration_blank_number", None)
         attempt = TestAttempt(
             assignment_id=assignment.id,
             test_template_id=assignment.test_template_id,
             student_id=current_user.id,
             attempt_number=attempts_made + 1,
-            started_at=datetime.utcnow()
+            started_at=datetime.utcnow(),
+            registration_blank_number=blank_number,
         )
         session.add(attempt)
         await session.commit()
@@ -1020,6 +1038,7 @@ async def start_test_attempt(
         "attempt_number": attempt.attempt_number,
         "started_at": attempt.started_at,
         "resumed": resumed,
+        "registration_blank_number": getattr(attempt, "registration_blank_number", None),
         "tasks": tasks_for_student
     }
 
@@ -1769,5 +1788,7 @@ async def get_attempt_details(
         "review_status": _review_status_for(attempt, pending_attempts, part2_attempts),
         "started_at": attempt.started_at,
         "finished_at": attempt.finished_at,
+        "checksum": attempt.checksum,
+        "registration_blank_number": getattr(attempt, "registration_blank_number", None) if is_staff else None,
         "tasks": tasks,
     }

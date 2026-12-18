@@ -24,12 +24,19 @@ export function useAttemptsApi() {
     list: () => request<AttemptSummary[]>('/api/v1/attempts/'),
 
     /** Начать попытку по назначению. Возвращает задания без правильных ответов. */
-    start: (assignmentId: number) =>
-      request<StartedAttempt>('/api/v1/attempts/start', {
+    start: (assignmentId: number, registrationBlankNumber?: string | null) => {
+      const body: { assignment_id: number, registration_blank_number?: string } = {
+        assignment_id: assignmentId
+      }
+      if (registrationBlankNumber) {
+        body.registration_blank_number = registrationBlankNumber
+      }
+      return request<StartedAttempt>('/api/v1/attempts/start', {
         method: 'POST',
-        body: { assignment_id: assignmentId },
+        body,
         retryPolicy: true
-      }),
+      })
+    },
 
     /** Сдать ответы и получить результат автоматической проверки. */
     submit: (attemptId: string, answers: AttemptSubmitItem[]) =>

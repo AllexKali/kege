@@ -734,6 +734,8 @@ export interface AssignmentResponse {
   /** Разрешить менять ответы Части 2 после сдачи (ТЗ, 11). */
   allow_resubmit_part2: boolean
   mode: AssignmentMode
+  /** Полная имитация бланка регистрации (только для simulation). */
+  full_simulation?: boolean
   /** Показывать ли вводный слайд с соглашениями. */
   show_intro: boolean
   /** Предмет варианта — для цветовой индикации в аналитике. */
@@ -763,6 +765,7 @@ export interface AssignmentCreate {
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
+  full_simulation?: boolean
   show_intro?: boolean
 }
 
@@ -783,6 +786,7 @@ export interface AssignmentBulkCreate {
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
+  full_simulation?: boolean
   show_intro?: boolean
 }
 
@@ -804,6 +808,7 @@ export interface AssignmentUpdate {
   show_review?: boolean
   allow_resubmit_part2?: boolean
   mode?: AssignmentMode
+  full_simulation?: boolean
   show_intro?: boolean
 }
 
@@ -850,6 +855,8 @@ export interface StartedAttempt {
   started_at: string
   /** true, если попытка была возобновлена, а не создана заново. */
   resumed?: boolean
+  /** Номер бланка регистрации (полная имитация станции КЕГЭ). */
+  registration_blank_number?: string | null
   tasks: AttemptTask[]
 }
 
@@ -1024,6 +1031,10 @@ export interface AttemptDetail {
   solution_from_attempt?: number
   started_at: string
   finished_at: string | null
+  /** Контрольная сумма (КЕГЭ), формат xx-xx-xx-xx-xx. */
+  checksum?: string | null
+  /** Номер бланка регистрации (полная имитация станции КЕГЭ). */
+  registration_blank_number?: string | null
   tasks: AttemptTaskDetail[]
 }
 

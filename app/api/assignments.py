@@ -71,6 +71,11 @@ class AssignmentCreate(BaseModel):
         description="Показывать ли ученику вводный слайд с соглашениями об обозначениях",
     )
 
+    full_simulation: bool = Field(
+        False,
+        description="Полная имитация бланка регистрации (только simulation)",
+    )
+
     @model_validator(mode="after")
     def _exactly_one_target(self):
         if (self.group_id is None) == (self.student_id is None):
@@ -81,6 +86,10 @@ class AssignmentCreate(BaseModel):
             raise ValueError("Мягкий срок должен быть позже начала доступа")
         if self.soft_deadline and self.deadline and self.soft_deadline >= self.deadline:
             raise ValueError("Мягкий срок должен быть раньше крайнего срока")
+        if self.full_simulation and self.mode != "simulation":
+            raise ValueError("full_simulation допустим только для режима simulation")
+        if self.mode != "simulation":
+            self.full_simulation = False
         return self
 
 
@@ -108,6 +117,7 @@ class AssignmentUpdate(BaseModel):
         None, description="Режим прохождения"
     )
     show_intro: Optional[bool] = Field(None, description="Показывать ли вводный слайд")
+    full_simulation: Optional[bool] = Field(None, description="Полная имитация бланка регистрации (только simulation)")
 
 
 class AssignmentBulkCreate(BaseModel):
@@ -143,6 +153,11 @@ class AssignmentBulkCreate(BaseModel):
     )
     show_intro: bool = Field(True, description="Показывать ли вводный слайд")
 
+    full_simulation: bool = Field(
+        False,
+        description="Полная имитация бланка регистрации (только simulation)",
+    )
+
     @model_validator(mode="after")
     def _validate_targets(self):
         # Убираем дубли, сохраняя порядок; пустые цели запрещены.
@@ -156,6 +171,10 @@ class AssignmentBulkCreate(BaseModel):
             raise ValueError("Мягкий срок должен быть позже начала доступа")
         if self.soft_deadline and self.deadline and self.soft_deadline >= self.deadline:
             raise ValueError("Мягкий срок должен быть раньше крайнего срока")
+        if self.full_simulation and self.mode != "simulation":
+            raise ValueError("full_simulation допустим только для режима simulation")
+        if self.mode != "simulation":
+            self.full_simulation = False
         return self
 
 
@@ -183,6 +202,7 @@ class AssignmentResponse(BaseModel):
     allow_resubmit_part2: bool = False
     mode: str
     show_intro: bool = True
+    full_simulation: bool = False
     created_at: Optional[datetime] = None
     # Предмет варианта — для цветовой индикации на экране аналитики.
     subject: Optional[str] = None
@@ -264,6 +284,7 @@ async def _serialize_assignments(
             allow_resubmit_part2=a.allow_resubmit_part2,
             mode=a.mode,
             show_intro=a.show_intro,
+            full_simulation=a.full_simulation,
             subject=subject_map.get(a.test_template_id),
         )
         for a in assignments
@@ -363,6 +384,7 @@ async def create_assignment(
         allow_resubmit_part2=assignment_in.allow_resubmit_part2,
         mode=assignment_in.mode,
         show_intro=assignment_in.show_intro,
+        full_simulation=assignment_in.full_simulation,
     )
 
     session.add(new_assignment)
@@ -535,6 +557,7 @@ async def create_assignments_bulk(
                 allow_resubmit_part2=assignment_in.allow_resubmit_part2,
                 mode=assignment_in.mode,
                 show_intro=assignment_in.show_intro,
+                full_simulation=assignment_in.full_simulation,
             )
         )
     for student_id in assignment_in.student_ids:
@@ -556,6 +579,7 @@ async def create_assignments_bulk(
                 allow_resubmit_part2=assignment_in.allow_resubmit_part2,
                 mode=assignment_in.mode,
                 show_intro=assignment_in.show_intro,
+                full_simulation=assignment_in.full_simulation,
             )
         )
 
@@ -690,8 +714,15 @@ async def update_assignment(
         assignment.show_review = data.show_review
     if "allow_resubmit_part2" in data.model_fields_set and data.allow_resubmit_part2 is not None:
         assignment.allow_resubmit_part2 = data.allow_resubmit_part2
+    if "full_simulation" in fields and data.full_simulation is not None:
+        target_mode = data.mode if data.mode is not None else assignment.mode
+        if data.full_simulation and target_mode != "simulation":
+            raise HTTPException(status_code=422, detail="full_simulation допустим только для режима simulation")
+        assignment.full_simulation = data.full_simulation
     if "mode" in fields and data.mode is not None:
         assignment.mode = data.mode
+        if data.mode != "simulation":
+            assignment.full_simulation = False
     if "show_intro" in fields and data.show_intro is not None:
         assignment.show_intro = data.show_intro
 

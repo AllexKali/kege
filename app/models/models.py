@@ -707,6 +707,10 @@ class Assignment(Base):
     show_intro: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
+    # Полная имитация бланка регистрации (только для режима simulation).
+    full_simulation: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default="false", nullable=False
+    )
 
 
 class CalendarEvent(Base):
@@ -930,6 +934,8 @@ class TestAttempt(Base):
     # Контрольная сумма, сформированная на основе сохранённых ответов
     # (КЕГЭ). Формат xx-xx-xx-xx-xx; используется для сверки с бланком.
     checksum: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    # Номер бланка регистрации (13 цифр) для полной имитации (simulation).
+    registration_blank_number: Mapped[Optional[str]] = mapped_column(String(13), nullable=True)
 
     answers: Mapped[List["StudentAnswer"]] = relationship("StudentAnswer", back_populates="attempt", cascade="all, delete-orphan")
 

@@ -45,6 +45,8 @@ const blankNumber = ref('')
 const starting = ref(false)
 const startError = ref('')
 
+const isFullSimulation = computed(() => assignment.value?.mode === 'simulation' && assignment.value?.full_simulation === true)
+
 const attempt = ref<StartedAttempt | null>(null)
 const result = ref<AttemptResult | null>(null)
 const resultViewed = ref(false)
@@ -645,11 +647,15 @@ async function beginExam(payload: { blankNumber: string }): Promise<void> {
   if (!assignment.value || starting.value) {
     return
   }
-  blankNumber.value = payload.blankNumber
+  const normalizedBlank = payload.blankNumber.trim()
   starting.value = true
   startError.value = ''
   try {
-    const started = await attemptsApi.start(assignment.value.id)
+    const started = await attemptsApi.start(
+      assignment.value.id,
+      isFullSimulation.value ? normalizedBlank : undefined
+    )
+    blankNumber.value = started.registration_blank_number ?? normalizedBlank
     applyStarted(started)
   } catch (err) {
     startError.value = apiErrorMessage(err, 'Не удалось начать экзамен')
@@ -720,7 +726,25 @@ async function load(): Promise<void> {
   loading.value = true
   loadError.value = ''
   try {
-    assignment.value = await assignmentsApi.get(assignmentId.value)
+    const loaded = await assignmentsApi.get(assignmentId.value)
+    assignment.value = loaded
+
+    // Для полной имитации: если попытка уже начата, backend вернёт resumed
+    // попытку и сохранённый номер бланка — повторный ввод не нужен.
+    // Пробуем start без номера: для новой попытки backend потребует номер (ошибка),
+    // для resumed — вернёт сохранённый номер.
+    // Только для ученика: этот probe мутирует состояние на backend.
+    if (loaded.mode === 'simulation' && loaded.full_simulation === true && canUseStation.value) {
+      try {
+        const resumed = await attemptsApi.start(loaded.id)
+        if (resumed.resumed) {
+          blankNumber.value = resumed.registration_blank_number ?? ''
+          applyStarted(resumed)
+        }
+      } catch {
+        // Новая попытка (номер обязателен) или временная ошибка — покажем регистрацию.
+      }
+    }
   } catch (err) {
     loadError.value = apiErrorMessage(err, 'Не удалось загрузить экзамен')
   } finally {
@@ -1254,6 +1278,7 @@ onBeforeUnmount(() => {
       :kim-number="kimDisplay"
       :blank-number="blankNumber"
       :show-answers="assignment?.show_answers ?? true"
+      :full-simulation="isFullSimulation"
       @exit="exit"
     />
 

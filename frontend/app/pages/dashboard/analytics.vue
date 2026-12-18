@@ -2747,6 +2747,7 @@ watch([studentGroupId, studentSubject], () => {
         <AttemptReview
           v-else-if="review"
           :detail="review"
+          show-full-simulation
         />
       </template>
     </UModal>

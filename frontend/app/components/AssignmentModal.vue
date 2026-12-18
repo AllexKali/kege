@@ -59,6 +59,7 @@ const showReview = ref(true)
 const allowResubmitPart2 = ref(false)
 const showIntro = ref(true)
 const mode = ref<AssignmentMode>('exam')
+const fullSimulation = ref(false)
 
 const loading = ref(false)
 const errorMessage = ref('')
@@ -150,6 +151,7 @@ watch(open, (value) => {
     allowResubmitPart2.value = a.allow_resubmit_part2
     showIntro.value = a.show_intro !== false
     mode.value = a.mode
+    fullSimulation.value = a.mode === 'simulation' && a.full_simulation === true
   } else {
     variantId.value = props.initialVariantId ?? undefined
     targetType.value = 'group'
@@ -168,7 +170,14 @@ watch(open, (value) => {
     allowResubmitPart2.value = false
     showIntro.value = true
     mode.value = 'exam'
+    fullSimulation.value = false
     loadMeta()
+  }
+})
+
+watch(mode, (value) => {
+  if (value !== 'simulation') {
+    fullSimulation.value = false
   }
 })
 
@@ -234,6 +243,7 @@ async function save() {
         show_review: showReview.value,
         allow_resubmit_part2: allowResubmitPart2.value,
         mode: mode.value,
+        full_simulation: mode.value === 'simulation' ? fullSimulation.value : false,
         show_intro: showIntro.value
       }
       result = await assignmentsApi.update(a.id, body)
@@ -251,6 +261,7 @@ async function save() {
         show_review: showReview.value,
         allow_resubmit_part2: allowResubmitPart2.value,
         mode: mode.value,
+        full_simulation: mode.value === 'simulation' ? fullSimulation.value : false,
         show_intro: showIntro.value
       }
       if (targetType.value === 'group') {
@@ -278,6 +289,7 @@ async function save() {
           show_review: showReview.value,
           allow_resubmit_part2: allowResubmitPart2.value,
           mode: mode.value,
+          full_simulation: mode.value === 'simulation' ? fullSimulation.value : false,
           show_intro: showIntro.value
         }
         const bulkResult = await assignmentsApi.createBulk(bulk)
@@ -479,6 +491,13 @@ async function save() {
                 : 'Ученик вводит все ответы и узнаёт баллы после кнопки «Отправить ответы».' }}
           </p>
         </UFormField>
+
+        <USwitch
+          v-if="mode === 'simulation'"
+          v-model="fullSimulation"
+          label="Полная имитация (бланк регистрации)"
+          description="Ученик введёт номер бланка; контрольную сумму перенесёт с экрана результата"
+        />
 
         <div class="grid gap-4 sm:grid-cols-3">
           <UFormField label="Доступен с">

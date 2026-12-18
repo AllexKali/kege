@@ -5,7 +5,12 @@ import { isImageFile, fileDownloadUrl } from '~/utils/files'
 import { formatAnswerLines } from '~/utils/answers'
 import { reviewAnswerFields } from '~/utils/review'
 
-const props = defineProps<{ detail: AttemptDetail }>()
+const props = withDefaults(defineProps<{
+  detail: AttemptDetail
+  showFullSimulation?: boolean
+}>(), {
+  showFullSimulation: false
+})
 
 const activeIndex = ref(0)
 const activeHoverId = ref<string | null>(null)
@@ -35,6 +40,14 @@ watch(activeHoverId, (id) => {
 
 const activeReview = computed<ReviewResult | null>(() => activeTask.value?.review ?? null)
 const activeExamNumber = computed(() => activeTask.value?.exam_number ?? activeTask.value?.number ?? null)
+
+const showFullSimulationBlock = computed(() => {
+  return props.showFullSimulation && props.detail.registration_blank_number != null
+})
+
+function displayValue(value: string | null | undefined): string {
+  return value?.trim() ? value : '—'
+}
 function toggleAnnotation(annotationId: string) {
   pinnedAnnotationId.value = pinnedAnnotationId.value === annotationId ? null : annotationId
   activeHoverId.value = pinnedAnnotationId.value
@@ -148,6 +161,35 @@ function paletteColor(status: AnswerStatus | null | undefined, answered: boolean
         @click="activeIndex = item.index"
       />
     </div>
+
+    <UCard
+      v-if="showFullSimulationBlock"
+      :ui="{ body: 'p-4 sm:p-4' }"
+    >
+      <div class="space-y-3">
+        <p class="text-sm font-semibold text-highlighted">
+          Полная имитация
+        </p>
+        <div class="grid gap-3 text-sm sm:grid-cols-2">
+          <div>
+            <p class="text-xs uppercase tracking-wide text-muted">
+              Номер бланка (введён учеником)
+            </p>
+            <p class="mt-1 font-mono text-highlighted">
+              {{ displayValue(detail.registration_blank_number) }}
+            </p>
+          </div>
+          <div>
+            <p class="text-xs uppercase tracking-wide text-muted">
+              Контрольная сумма
+            </p>
+            <p class="mt-1 font-mono text-highlighted">
+              {{ displayValue(detail.checksum) }}
+            </p>
+          </div>
+        </div>
+      </div>
+    </UCard>
 
     <UCard v-if="activeTask">
       <template #header>

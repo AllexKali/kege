@@ -1731,6 +1731,7 @@ watch(studentId, async () => {
         <AttemptReview
           v-else-if="review"
           :detail="review"
+          show-full-simulation
         />
         <p
           v-else
