@@ -17,6 +17,7 @@ export function useDashboardNav() {
         { label: 'Календарь', icon: 'i-lucide-calendar-days', to: '/dashboard/calendar' },
         { label: 'Журнал', icon: 'i-lucide-book-user', to: '/dashboard/journal' },
         { label: 'Группы', icon: 'i-lucide-users-round', to: '/dashboard/groups' },
+        { label: 'Кабинет репетитора', icon: 'i-lucide-briefcase-business', to: '/dashboard/tutor' },
         { label: 'База знаний', icon: 'i-lucide-book-open', to: '/dashboard/knowledge' },
         { label: 'Варианты (КИМ)', icon: 'i-lucide-file-stack', to: '/dashboard/variants' },
         { label: 'Назначения', icon: 'i-lucide-calendar-clock', to: '/dashboard/assignments' },

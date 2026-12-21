@@ -13,17 +13,26 @@ from app.models.models import (
 )
 from app.schemas.tutor import DEFAULT_DEDUCTING_STATUSES
 
+from tests.conftest import create_group
+
 PAST = "2020-01-01T00:00:00"
 
 
-async def _student(make_user, get_user_id, name: str) -> str:
-    username, _ = await make_user(name, "pass12345", "student")
-    return await get_user_id(username)
+async def _student(client, teacher_headers, name: str) -> str:
+    resp = await client.post(
+        "/api/v1/users/",
+        json={"username": name, "password": "pass12345", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
 
 
 async def _join(group_id: int, student_id: str) -> None:
     async with AsyncSessionLocal() as session:
-        session.add(group_students(group_id=group_id, student_id=uuid.UUID(student_id)))
+        await session.execute(
+            group_students.insert().values(group_id=group_id, student_id=uuid.UUID(student_id))
+        )
         await session.commit()
 
 
@@ -84,9 +93,9 @@ async def test_settings_defaults_and_update(client, teacher_headers):
 
 @pytest.mark.asyncio
 async def test_package_crud_snapshot_and_inactive_restriction(
-    client, teacher_headers, make_user, get_user_id
+    client, teacher_headers, make_user
 ):
-    student_id = await _student(make_user, get_user_id, "package_student")
+    student_id = await _student(client, teacher_headers, "package_student")
     package = await _package(client, teacher_headers, name="Пакет А")
 
     patched = await client.patch(
@@ -152,11 +161,11 @@ async def test_package_crud_snapshot_and_inactive_restriction(
 
 @pytest.mark.asyncio
 async def test_group_lesson_attendance_history_and_target_change(
-    client, teacher_headers, make_user, get_user_id, create_group
+    client, teacher_headers, make_user
 ):
-    first = await _student(make_user, get_user_id, "att_first")
-    second = await _student(make_user, get_user_id, "att_second")
-    newcomer = await _student(make_user, get_user_id, "att_newcomer")
+    first = await _student(client, teacher_headers, "att_first")
+    second = await _student(client, teacher_headers, "att_second")
+    newcomer = await _student(client, teacher_headers, "att_newcomer")
     group_id = await create_group(client, teacher_headers, "История посещаемости")
     await _join(group_id, first)
     await _join(group_id, second)
@@ -216,8 +225,8 @@ async def test_group_lesson_attendance_history_and_target_change(
 
 
 @pytest.mark.asyncio
-async def test_homework_crud_and_status(client, teacher_headers, make_user, get_user_id):
-    student_id = await _student(make_user, get_user_id, "hw_student")
+async def test_homework_crud_and_status(client, teacher_headers):
+    student_id = await _student(client, teacher_headers, "hw_student")
     created = await client.post(
         "/api/v1/tutor/homework",
         json={
@@ -281,9 +290,9 @@ async def test_homework_crud_and_status(client, teacher_headers, make_user, get_
 @pytest.mark.asyncio
 async def test_teacher_isolation_admin_access_and_student_denied(
     client, teacher_headers, teacher2_headers, admin_headers, student_headers,
-    make_user, get_user_id, create_group,
+    make_user,
 ):
-    student_id = await _student(make_user, get_user_id, "iso_student")
+    student_id = await _student(client, teacher_headers, "iso_student")
     group_id = await create_group(client, teacher_headers, "Кабинет teacher")
     await _join(group_id, student_id)
     package = await _package(client, teacher_headers, name="Частный пакет")
@@ -335,9 +344,9 @@ async def test_teacher_isolation_admin_access_and_student_denied(
 
 @pytest.mark.asyncio
 async def test_overviews_contain_balances_and_limited_lists(
-    client, teacher_headers, make_user, get_user_id, create_group
+    client, teacher_headers, make_user
 ):
-    student_id = await _student(make_user, get_user_id, "overview_student")
+    student_id = await _student(client, teacher_headers, "overview_student")
     group_id = await create_group(client, teacher_headers, "Группа overview")
     await _join(group_id, student_id)
     await _payment(client, teacher_headers, student_id=student_id, lessons_count=3, paid_at=PAST)
@@ -367,9 +376,9 @@ async def test_overviews_contain_balances_and_limited_lists(
 
 @pytest.mark.asyncio
 async def test_tutor_cabinet_does_not_touch_assignments_attempts_or_analytics(
-    client, teacher_headers, make_user, get_user_id, create_group
+    client, teacher_headers, make_user
 ):
-    student_id = await _student(make_user, get_user_id, "no_side_effects")
+    student_id = await _student(client, teacher_headers, "no_side_effects")
     group_id = await create_group(client, teacher_headers, "Группа без сайд-эффектов")
     await _join(group_id, student_id)
 
@@ -377,7 +386,9 @@ async def test_tutor_cabinet_does_not_touch_assignments_attempts_or_analytics(
         assignments_before = len((await session.execute(select(Assignment.id))).all())
         attempts_before = len((await session.execute(select(TestAttempt.id))).all())
 
-    package = await _package(client, teacher_headers, name="Изолированный пакет")
+    package = await _package(
+        client, teacher_headers, name="Изолированный пакет", balance_type="group"
+    )
     payment = await _payment(
         client, teacher_headers, group_id=group_id, package_id=package["id"], paid_at=PAST
     )

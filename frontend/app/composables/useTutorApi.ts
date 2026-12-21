@@ -84,6 +84,11 @@ export function useTutorApi() {
       request<TutorHomework>(`/api/v1/tutor/homework/${id}`, { method: 'PATCH', body }),
     deleteHomework: (id: string) =>
       request<null>(`/api/v1/tutor/homework/${id}`, { method: 'DELETE' }),
+    assignments: (filters: { student_id?: string, group_id?: number }) =>
+      request<Array<{ id: number, variant_title?: string | null, title?: string | null, group_id?: number | null, student_id?: string | null }>>(
+        '/api/v1/tutor/assignments',
+        { query: { student_id: filters.student_id, group_id: filters.group_id } }
+      ),
     uploadHomeworkAttachment: (homeworkId: string, file: File) => {
       const form = new FormData()
       form.append('file', file)

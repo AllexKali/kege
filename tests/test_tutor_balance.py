@@ -11,20 +11,26 @@ import pytest
 from app.core.database import AsyncSessionLocal
 from app.models.models import group_students
 from app.services.tutor_balance import get_student_balance
+from tests.conftest import create_group, get_user_id
 
 PAST = "2020-01-01T00:00:00"
 FUTURE = "2035-01-01T00:00:00"
 
 
-async def _student(make_user, get_user_id, name: str) -> str:
-    username, _ = await make_user(name, "pass12345", "student")
-    return await get_user_id(username)
+async def _student(client, teacher_headers, name: str) -> str:
+    resp = await client.post(
+        "/api/v1/users/",
+        json={"username": name, "password": "pass12345", "role": "student"},
+        headers=teacher_headers,
+    )
+    assert resp.status_code == 201, resp.text
+    return resp.json()["id"]
 
 
 async def _join_group(group_id: int, student_id: str) -> None:
     async with AsyncSessionLocal() as session:
-        session.add(
-            group_students(group_id=group_id, student_id=uuid.UUID(student_id))
+        await session.execute(
+            group_students.insert().values(group_id=group_id, student_id=uuid.UUID(student_id))
         )
         await session.commit()
 
@@ -55,10 +61,10 @@ async def _group_balance(client, headers, group_id: int) -> dict:
 
 @pytest.mark.asyncio
 async def test_multiple_payments_sum_and_balances_are_independent(
-    client, teacher_headers, make_user, get_user_id, create_group
+    client, teacher_headers, make_user
 ):
-    student_id = await _student(make_user, get_user_id, "balance_student")
-    other_id = await _student(make_user, get_user_id, "balance_other")
+    student_id = await _student(client, teacher_headers, "balance_student")
+    other_id = await _student(client, teacher_headers, "balance_other")
     group_id = await create_group(client, teacher_headers, "Группа для баланса")
     await _join_group(group_id, other_id)
 
@@ -91,9 +97,9 @@ async def test_multiple_payments_sum_and_balances_are_independent(
 
 @pytest.mark.asyncio
 async def test_negative_balance_allowed_and_non_tutoring_never_deducts(
-    client, teacher_headers, make_user, get_user_id
+    client, teacher_headers, make_user
 ):
-    student_id = await _student(make_user, get_user_id, "debt_student")
+    student_id = await _student(client, teacher_headers, "debt_student")
     await _payment(client, teacher_headers, student_id=student_id, lessons_count=1, paid_at=PAST)
 
     for status in ("проведено", "неявка_поздняя_отмена"):
@@ -115,10 +121,10 @@ async def test_negative_balance_allowed_and_non_tutoring_never_deducts(
 
 @pytest.mark.asyncio
 async def test_backdated_lesson_status_date_and_target_recalculate(
-    client, teacher_headers, make_user, get_user_id
+    client, teacher_headers, make_user
 ):
-    first = await _student(make_user, get_user_id, "backdate_first")
-    second = await _student(make_user, get_user_id, "backdate_second")
+    first = await _student(client, teacher_headers, "backdate_first")
+    second = await _student(client, teacher_headers, "backdate_second")
     await _payment(client, teacher_headers, student_id=first, lessons_count=2, paid_at=PAST)
 
     lesson = await _lesson(
@@ -148,8 +154,8 @@ async def test_backdated_lesson_status_date_and_target_recalculate(
 
 
 @pytest.mark.asyncio
-async def test_custom_deducting_statuses(client, teacher_headers, make_user, get_user_id):
-    student_id = await _student(make_user, get_user_id, "statuses_student")
+async def test_custom_deducting_statuses(client, teacher_headers):
+    student_id = await _student(client, teacher_headers, "statuses_student")
     await _payment(client, teacher_headers, student_id=student_id, lessons_count=3, paid_at=PAST)
     await _lesson(client, teacher_headers, student_id=student_id, starts_at=PAST, status="проведено")
     await _lesson(
@@ -173,8 +179,8 @@ async def test_custom_deducting_statuses(client, teacher_headers, make_user, get
 
 
 @pytest.mark.asyncio
-async def test_expired_payment_policies(client, teacher_headers, make_user, get_user_id):
-    student_id = await _student(make_user, get_user_id, "expiry_student")
+async def test_expired_payment_policies(client, teacher_headers):
+    student_id = await _student(client, teacher_headers, "expiry_student")
     await _payment(
         client, teacher_headers,
         student_id=student_id, lessons_count=2, paid_at=PAST, valid_until=FUTURE,
@@ -215,8 +221,8 @@ async def test_expired_payment_policies(client, teacher_headers, make_user, get_
 
 
 @pytest.mark.asyncio
-async def test_unlimited_payment_ignores_expiry_policy(client, teacher_headers, make_user, get_user_id):
-    student_id = await _student(make_user, get_user_id, "unlimited_student")
+async def test_unlimited_payment_ignores_expiry_policy(client, teacher_headers):
+    student_id = await _student(client, teacher_headers, "unlimited_student")
     await _payment(client, teacher_headers, student_id=student_id, lessons_count=6, paid_at=PAST)
     resp = await client.patch(
         "/api/v1/tutor/settings",
@@ -232,10 +238,10 @@ async def test_unlimited_payment_ignores_expiry_policy(client, teacher_headers, 
 
 @pytest.mark.asyncio
 async def test_group_lesson_deducts_once_and_attendance_does_not_change_it(
-    client, teacher_headers, make_user, get_user_id, create_group
+    client, teacher_headers, make_user
 ):
     members = [
-        await _student(make_user, get_user_id, f"attendance_{index}")
+        await _student(client, teacher_headers, f"attendance_{index}")
         for index in range(3)
     ]
     group_id = await create_group(client, teacher_headers, "Группа посещаемости")
@@ -281,8 +287,8 @@ async def test_group_lesson_deducts_once_and_attendance_does_not_change_it(
 
 
 @pytest.mark.asyncio
-async def test_payment_edits_and_deletion_recalculate(client, teacher_headers, make_user, get_user_id):
-    student_id = await _student(make_user, get_user_id, "payment_edit_student")
+async def test_payment_edits_and_deletion_recalculate(client, teacher_headers):
+    student_id = await _student(client, teacher_headers, "payment_edit_student")
     payment = await _payment(
         client, teacher_headers, student_id=student_id, lessons_count=2, paid_at=PAST
     )
@@ -305,9 +311,9 @@ async def test_payment_edits_and_deletion_recalculate(client, teacher_headers, m
 
 @pytest.mark.asyncio
 async def test_balance_service_as_of_uses_historical_state(
-    client, teacher_headers, make_user, get_user_id
+    client, teacher_headers, make_user
 ):
-    student_id = await _student(make_user, get_user_id, "as_of_student")
+    student_id = await _student(client, teacher_headers, "as_of_student")
     await _payment(
         client, teacher_headers,
         student_id=student_id, lessons_count=3, paid_at="2026-03-01T00:00:00",

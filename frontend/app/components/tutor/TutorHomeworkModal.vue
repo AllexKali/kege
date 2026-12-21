@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import type {
-  AssignmentResponse,
   GroupResponse,
   TutorHomework,
   TutorHomeworkAttachment,
@@ -29,8 +28,6 @@ const emit = defineEmits<{ saved: [] }>()
 
 const api = useTutorApi()
 const { downloadFile } = useApi()
-const assignmentsApi = useAssignmentsApi()
-const groupsApi = useGroupsApi()
 const toast = useToast()
 
 type TargetKind = 'student' | 'group'
@@ -49,12 +46,13 @@ const form = reactive({
   comment: ''
 })
 
-const assignments = ref<AssignmentResponse[]>([])
-const groupMemberIds = ref<Record<number, string[]>>({})
+type TutorAssignmentOption = { id: number, variant_title?: string | null, title?: string | null }
+
+const assignments = ref<TutorAssignmentOption[]>([])
 const optionsLoading = ref(false)
-const optionsLoaded = ref(false)
 const saving = ref(false)
 const formError = ref('')
+let suppressTargetWatch = false
 
 const attachments = ref<TutorHomeworkAttachment[]>([])
 const pendingFiles = ref<File[]>([])
@@ -86,35 +84,17 @@ const lessonOptions = computed(() => {
   }))
 })
 
-const assignmentOptions = computed(() => {
-  if (form.targetKind === 'group') {
-    if (form.groupId == null) return []
-    return assignments.value
-      .filter(item => Number(item.group_id ?? 0) === Number(form.groupId))
-      .map(item => ({
-        label: item.variant_title || `Назначение №${item.id}`,
-        value: item.id
-      }))
-  }
-  if (!form.studentId) return []
-  const studentId = String(form.studentId)
-  const studentGroupIds = new Set(
-    Object.entries(groupMemberIds.value)
-      .filter(([, ids]) => ids.includes(studentId))
-      .map(([gid]) => Number(gid))
-  )
-  return assignments.value
-    .filter(item => String(item.student_id ?? '') === studentId
-      || (item.group_id != null && studentGroupIds.has(Number(item.group_id))))
-    .map(item => ({
-      label: item.variant_title || `Назначение №${item.id}`,
-      value: item.id
-    }))
-})
-
 const canPickAssignment = computed(() => {
   if (form.targetKind === 'student') return Boolean(form.studentId)
   return form.groupId != null
+})
+
+const assignmentOptions = computed(() => {
+  if (!canPickAssignment.value) return []
+  return assignments.value.map(item => ({
+    label: item.variant_title || item.title || `Назначение №${item.id}`,
+    value: item.id
+  }))
 })
 
 const commentEditorModel = computed({
@@ -122,26 +102,30 @@ const commentEditorModel = computed({
   set: (value: string) => { form.comment = value }
 })
 
-async function loadPlatformOptions() {
-  if (optionsLoaded.value || optionsLoading.value) return
+async function loadAssignmentsForCurrentTarget() {
+  if (!canPickAssignment.value) {
+    assignments.value = []
+    return
+  }
+  const targetKind = form.targetKind
+  const studentId = form.studentId
+  const groupId = form.groupId
   optionsLoading.value = true
   try {
-    const [assignmentList, ...details] = await Promise.all([
-      assignmentsApi.list(),
-      ...props.groups.map(group => groupsApi.get(group.id).catch(() => null))
-    ])
-    assignments.value = assignmentList
-    const map: Record<number, string[]> = {}
-    details.forEach((detail, index) => {
-      const groupId = props.groups[index]?.id
-      if (groupId != null && detail) {
-        map[groupId] = (detail.students ?? []).map(student => student.id)
-      }
-    })
-    groupMemberIds.value = map
-    optionsLoaded.value = true
+    const list = await api.assignments(
+      targetKind === 'student'
+        ? { student_id: studentId }
+        : { group_id: groupId }
+    )
+    // Игнорируем устаревший ответ, если цель успела измениться.
+    const sameTarget = targetKind === 'student'
+      ? form.targetKind === 'student' && form.studentId === studentId
+      : form.targetKind === 'group' && form.groupId === groupId
+    if (!sameTarget) return
+    assignments.value = list as TutorAssignmentOption[]
   } catch {
     // Назначения необязательны: форму можно сохранить без привязки.
+    assignments.value = []
   } finally {
     optionsLoading.value = false
   }
@@ -166,18 +150,20 @@ function resetForm() {
   uploadError.value = ''
 }
 
-watch(open, (value) => {
+watch(open, async (value) => {
   if (!value) return
+  suppressTargetWatch = true
   resetForm()
-  void loadPlatformOptions()
+  await nextTick()
+  suppressTargetWatch = false
+  await loadAssignmentsForCurrentTarget()
 })
 
 watch([() => form.targetKind, () => form.studentId, () => form.groupId], () => {
-  // Назначение привязано к цели: при смене цели сбрасываем выбор.
-  if (form.assignmentId != null) {
-    const exists = assignmentOptions.value.some(option => option.value === form.assignmentId)
-    if (!exists) form.assignmentId = undefined
-  }
+  if (!open.value || suppressTargetWatch) return
+  // Назначение привязано к цели: при смене цели сбрасываем список и выбор.
+  form.assignmentId = undefined
+  assignments.value = []
   // Занятие должно относиться к той же цели, иначе бекенд отклонит/перепутает.
   if (form.lessonId) {
     const lesson = props.lessons.find(item => item.id === form.lessonId)
@@ -188,6 +174,7 @@ watch([() => form.targetKind, () => form.studentId, () => form.groupId], () => {
         : form.groupId != null && Number(lesson.group_id) === Number(form.groupId) && lesson.student_id == null
     if (!matchesTarget) form.lessonId = undefined
   }
+  void loadAssignmentsForCurrentTarget()
 })
 
 function validateFiles(files: File[]): string | null {

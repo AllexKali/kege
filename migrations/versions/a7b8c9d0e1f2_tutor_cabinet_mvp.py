@@ -28,7 +28,7 @@ def upgrade() -> None:
         sa.Column(
             "teacher_id",
             uid,
-            sa.ForeignKeyConstraint(["teacher_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
@@ -61,7 +61,7 @@ def upgrade() -> None:
         sa.Column(
             "teacher_id",
             uid,
-            sa.ForeignKeyConstraint(["teacher_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column("name", sa.String(length=150), nullable=False),
@@ -109,27 +109,25 @@ def upgrade() -> None:
         sa.Column(
             "teacher_id",
             uid,
-            sa.ForeignKeyConstraint(["teacher_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
             "student_id",
             uid,
-            sa.ForeignKeyConstraint(["student_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=True,
         ),
         sa.Column(
             "group_id",
             sa.Integer(),
-            sa.ForeignKeyConstraint(["group_id"], ["groups.id"], ondelete="CASCADE"),
+            sa.ForeignKey("groups.id", ondelete="CASCADE"),
             nullable=True,
         ),
         sa.Column(
             "package_id",
             uid,
-            sa.ForeignKeyConstraint(
-                ["package_id"], ["tutor_packages.id"], ondelete="SET NULL"
-            ),
+            sa.ForeignKey("tutor_packages.id", ondelete="SET NULL"),
             nullable=True,
         ),
         sa.Column("package_name", sa.String(length=150), nullable=True),
@@ -169,19 +167,19 @@ def upgrade() -> None:
         sa.Column(
             "teacher_id",
             uid,
-            sa.ForeignKeyConstraint(["teacher_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
             "student_id",
             uid,
-            sa.ForeignKeyConstraint(["student_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=True,
         ),
         sa.Column(
             "group_id",
             sa.Integer(),
-            sa.ForeignKeyConstraint(["group_id"], ["groups.id"], ondelete="CASCADE"),
+            sa.ForeignKey("groups.id", ondelete="CASCADE"),
             nullable=True,
         ),
         sa.Column("starts_at", sa.DateTime(), nullable=False),
@@ -232,21 +230,19 @@ def upgrade() -> None:
         sa.Column(
             "teacher_id",
             uid,
-            sa.ForeignKeyConstraint(["teacher_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
             "lesson_id",
             uid,
-            sa.ForeignKeyConstraint(
-                ["lesson_id"], ["tutor_lessons.id"], ondelete="CASCADE"
-            ),
+            sa.ForeignKey("tutor_lessons.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
             "student_id",
             uid,
-            sa.ForeignKeyConstraint(["student_id"], ["users.id"], ondelete="SET NULL"),
+            sa.ForeignKey("users.id", ondelete="SET NULL"),
             nullable=True,
         ),
         sa.Column(
@@ -281,35 +277,31 @@ def upgrade() -> None:
         sa.Column(
             "teacher_id",
             uid,
-            sa.ForeignKeyConstraint(["teacher_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=False,
         ),
         sa.Column(
             "student_id",
             uid,
-            sa.ForeignKeyConstraint(["student_id"], ["users.id"], ondelete="CASCADE"),
+            sa.ForeignKey("users.id", ondelete="CASCADE"),
             nullable=True,
         ),
         sa.Column(
             "group_id",
             sa.Integer(),
-            sa.ForeignKeyConstraint(["group_id"], ["groups.id"], ondelete="CASCADE"),
+            sa.ForeignKey("groups.id", ondelete="CASCADE"),
             nullable=True,
         ),
         sa.Column(
             "lesson_id",
             uid,
-            sa.ForeignKeyConstraint(
-                ["lesson_id"], ["tutor_lessons.id"], ondelete="SET NULL"
-            ),
+            sa.ForeignKey("tutor_lessons.id", ondelete="SET NULL"),
             nullable=True,
         ),
         sa.Column(
             "assignment_id",
             sa.Integer(),
-            sa.ForeignKeyConstraint(
-                ["assignment_id"], ["assignments.id"], ondelete="SET NULL"
-            ),
+            sa.ForeignKey("assignments.id", ondelete="SET NULL"),
             nullable=True,
         ),
         sa.Column("text", sa.Text(), nullable=False),
