@@ -1,7 +1,7 @@
 # Модель данных KEGE Platform
 
-Статус документа: **актуально для основной ветки `main` (тег `v0.20.0`, head миграций `a1b2c3d4e5f7`)**.  
-Кабинет репетитора описан в разделе «Следующий этап» — он реализован в коде в отдельной ветке `tutor-cabinet-phase-1`, но в документации основной ветки представлен как запланированное направление развития.
+Статус документа: **актуально для основной ветки `main` (базовый выпуск `v0.20.0`, head миграций `a7b8c9d0e1f2`)**.  
+Кабинет репетитора включён в MVP: шесть новых таблиц, API под `/api/v1/tutor` и динамический расчёт баланса описаны в разделе 4.
 
 Документ предназначен для бизнес- и системных аналитиков, разработчиков, тестировщиков и девопсов. Он описывает:
 
@@ -60,6 +60,7 @@
 | **Шкала перевода** | `score_scales`, `score_scale_settings` | Перевод первичного балла в тестовый (0–100) по предмету и году. |
 | **Стимул** | `stimuli` | Вспомогательный материал (текст, изображение) к задаче. |
 | **Журнал и отчёт родителю** | `teacher_grade_scales`, `calendar_lesson_records`, `parent_messages`, `student_reports`, `student_report_snapshots` | Индивидуальный журнал ученика и неизменяемая публичная публикация. |
+| **Кабинет репетитора** | `tutor_settings`, `tutor_packages`, `tutor_payments`, `tutor_lessons`, `tutor_attendance`, `tutor_homework` | Личный учёт преподавателя: пакеты, оплаты, занятия, посещаемость, ДЗ и динамический остаток занятий. |
 
 ### 3.14. Индивидуальный журнал и отчёт
 
@@ -654,179 +655,140 @@
 
 ---
 
-## 4. Следующий этап: кабинет репетитора (запланировано)
+## 4. Кабинет репетитора (MVP)
 
-> **Важно:** этот раздел описывает функционал, который выносится в отдельную ветку `tutor-cabinet-phase-1` и будет интегрирован в основную ветку в следующем выпуске. В документации текущего выпуска (`v0.20.0`, ветка `main`) кабинет репетитора представлен как **следующий этап проекта**.
+Кабинет репетитора — личный учёт преподавателя: пакеты, оплаты, занятия, посещаемость и домашние задания. Добавляются шесть таблиц; все они содержат `teacher_id` владельца. Учитель работает только со своим кабинетом, администратор — по обычным admin-правилам системы (в интерфейсе тоже используется личный кабинет).
 
-Кабинет репетитора расширяет существующий профиль ученика и добавляет 7 новых таблиц. Все таблицы связаны с `users.id` (ученик) через `ON DELETE CASCADE`.
+Баланс не хранится в БД и не обновляется триггерами: сервис `app/services/tutor_balance.py` каждый раз считает `effective_paid − deducted_lessons`. Это позволяет править оплаты и занятия задним числом без синхронизации счётчиков. Таблицы кабинета не меняют `assignments`, `test_attempts`, проверку и аналитику платформы.
 
-### 4.1. Расширение `student_profiles`
-
-Добавляются следующие nullable-поля:
-
-| Поле | Тип | Назначение |
-|------|-----|------------|
-| `display_name` | `String(150)` | Имя для кабинета и публичного отчёта |
-| `subject_code` | `String(50)`, `FK subjects.code SET NULL` | Основной предмет ученика |
-| `status` | `String(16)`, `DEFAULT "active"` | `active` / `paused` / `finished` |
-| `start_level` | `String(100)` | Начальный уровень (например, «B1, IELTS 5.0») |
-| `lesson_format` | `String(200)` | Формат занятий (например, «онлайн, пн/ср/пт 15:00») |
-| `parent_name` | `String(150)` | Имя родителя |
-| `parent_phone` | `String(50)` | Телефон родителя |
-| `parent_summary` | `Text` | Краткий текст для родителя |
-| `meeting_url` | `String(1000)` | Постоянная ссылка на урок |
-| `board_url` | `String(1000)` | Онлайн-доска |
-| `resources` | `JSONB`, `DEFAULT []` | Список материалов `[{title, url, kind}]` |
-| `teacher_note` | `Text` | Внутренняя заметка (ученику не отдаётся) |
-| `started_at` | `Date` | Дата начала занятий |
-
-**FK:** `student_profiles.subject_code → subjects.code (ON DELETE SET NULL)`.  
-**Индекс:** `ix_student_profiles_subject_code`.
-
-### 4.2. Новые таблицы кабинета репетитора
-
-#### `student_goals` — цели ученика
+### 4.1. `tutor_settings` — правила преподавателя
 
 | Поле | Тип | Ограничение | Назначение |
 |------|-----|-------------|------------|
-| `id` | `Integer` | PK, autoincrement | Идентификатор цели |
-| `student_id` | `UUID` | `FK users.id CASCADE`, `NOT NULL`, индекс | Ученик |
-| `title` | `String(255)` | `NOT NULL` | Название цели |
-| `current_value` | `String(100)` | `NULL` | Текущее значение |
-| `target_value` | `String(100)` | `NULL` | Целевое значение |
-| `unit` | `String(32)` | `NULL` | Единица измерения |
-| `deadline` | `Date` | `NULL` | Дедлайн цели |
-| `status` | `String(16)` | `DEFAULT "active"`, `NOT NULL` | `active` / `done` / `cancelled` |
-| `order` | `Integer` | `DEFAULT 0`, `NOT NULL` | Порядок отображения |
-| `created_at` | `DateTime` | `DEFAULT now()`, `NOT NULL` | |
-| `updated_at` | `DateTime` | `DEFAULT now()`, `ON UPDATE now()`, `NOT NULL` | |
+| `id` | `UUID` | PK | Идентификатор |
+| `teacher_id` | `UUID` | `FK users.id CASCADE`, `UNIQUE` | Владелец правил (один набор на преподавателя) |
+| `expired_payment_policy` | `String(24)` | `warning_only` / `block_deduction` / `ignore_in_balance`, `DEFAULT warning_only` | Поведение после истечения срока оплаты |
+| `deducting_statuses` | `JSONB` | `DEFAULT ["проведено", "неявка_поздняя_отмена"]` | Статусы занятий, списывающие 1 занятие |
+| `created_at`, `updated_at` | `DateTime` | `DEFAULT now()` | Время создания/изменения |
 
-**Индексы:** `ix_student_goals_student_id`, `ix_student_goals_student_status_order (student_id, status, order)`.
+**Бизнес-примечания:** если строки настроек нет, API использует те же значения по умолчанию. `нерепетиторское` занятие исключено из списания всегда, независимо от списка статусов.
 
-#### `student_progress_entries` — замеры прогресса
+### 4.2. `tutor_packages` — шаблоны абонементов
 
 | Поле | Тип | Ограничение | Назначение |
 |------|-----|-------------|------------|
-| `id` | `Integer` | PK, autoincrement | Идентификатор замера |
-| `student_id` | `UUID` | `FK users.id CASCADE`, `NOT NULL`, индекс | Ученик |
-| `metric_key` | `String(64)` | `NOT NULL` | Код метрики (например, `dictation_errors`) |
-| `label` | `String(150)` | `NOT NULL` | Человеческое название |
-| `unit` | `String(32)` | `NULL` | Единица измерения |
-| `direction` | `String(8)` | `DEFAULT "up"`, `NOT NULL` | `up` / `down` (направление улучшения) |
-| `target_value` | `Float` | `NULL` | Целевое значение |
-| `value` | `Float` | `NOT NULL` | Измеренное значение |
-| `measured_at` | `Date` | `NOT NULL` | Дата замера |
-| `note` | `Text` | `NULL` | Комментарий |
-| `created_at` | `DateTime` | `DEFAULT now()`, `NOT NULL` | |
+| `id` | `UUID` | PK | Идентификатор |
+| `teacher_id` | `UUID` | `FK users.id CASCADE`, индекс | Владелец шаблона |
+| `name` | `String(150)` | `NOT NULL` | Название |
+| `balance_type` | `String(16)` | `individual` / `group` | Тип баланса, для которого подходит пакет |
+| `lessons_count` | `Integer` | `> 0` | Число занятий в пакете |
+| `package_price` | `Numeric(12,2)` | `NULL` | Цена пакета, ₽ |
+| `participant_price` | `Numeric(12,2)` | `NULL` | Цена за участника группы, ₽ (справочно) |
+| `duration_minutes` | `Integer` | `NULL` | Длительность занятия, мин (справочно) |
+| `validity_type` | `String(16)` | `unlimited` / `days` / `months` | Тип срока действия |
+| `validity_value` | `Integer` | `NULL` для `unlimited`, иначе `> 0` | Число дней/месяцев |
+| `is_active` | `Boolean` | `DEFAULT true` | Доступен ли пакет для новых оплат |
+| `created_at`, `updated_at` | `DateTime` | `DEFAULT now()` | Время создания/изменения |
 
-**Ограничения:** `UNIQUE(student_id, metric_key, measured_at)` — один замер метрики в день.  
-**Индексы:** `ix_student_progress_entries_student_id`, `ix_student_progress_student_measured (student_id, measured_at)`.
+**Индексы:** `ix_tutor_packages_teacher_id`, `ix_tutor_packages_balance_type`, `ix_tutor_packages_teacher_active (teacher_id, is_active)`.
 
-#### `student_plan_items` — маршрут по месяцам
+**Бизнес-примечания:** деактивация или удаление пакета не меняет уже созданные оплаты — значения пакета копируются в оплату.
 
-| Поле | Тип | Ограничение | Назначение |
-|------|-----|-------------|------------|
-| `id` | `Integer` | PK, autoincrement | Идентификатор пункта |
-| `student_id` | `UUID` | `FK users.id CASCADE`, `NOT NULL`, индекс | Ученик |
-| `month` | `Date` | `NOT NULL` | Первое число месяца |
-| `title` | `String(255)` | `NOT NULL` | Название пункта |
-| `description` | `Text` | `NULL` | Описание |
-| `goal_id` | `Integer` | `FK student_goals.id SET NULL`, `NULL`, индекс | Связанная цель |
-| `status` | `String(16)` | `DEFAULT "planned"`, `NOT NULL` | `planned` / `in_progress` / `done` / `cancelled` |
-| `order` | `Integer` | `DEFAULT 0`, `NOT NULL` | Порядок |
-| `created_at`, `updated_at` | `DateTime` | `DEFAULT now()`, `ON UPDATE now()` | |
-
-**Индексы:** `ix_student_plan_items_student_id`, `ix_student_plan_items_goal_id`, `ix_student_plan_student_month_order (student_id, month, order)`.
-
-#### `student_packages` — пакеты уроков
+### 4.3. `tutor_payments` — оплаты/абонементы
 
 | Поле | Тип | Ограничение | Назначение |
 |------|-----|-------------|------------|
-| `id` | `Integer` | PK, autoincrement | Идентификатор пакета |
-| `student_id` | `UUID` | `FK users.id CASCADE`, `NOT NULL`, индекс | Ученик |
-| `title` | `String(150)` | `NOT NULL` | Название пакета |
-| `lessons_total` | `Integer` | `NOT NULL`, `> 0` | Всего уроков в пакете |
-| `amount` | `Numeric(10,2)` | `NULL` | Стоимость |
-| `paid_at` | `DateTime` | `NULL` | Дата оплаты |
-| `starts_on` | `Date` | `NULL` | Дата начала |
-| `ends_on` | `Date` | `NULL` | Дата окончания |
-| `status` | `String(16)` | `DEFAULT "active"`, `NOT NULL` | `active` / `finished` / `cancelled` |
-| `note` | `Text` | `NULL` | Комментарий |
-| `created_at`, `updated_at` | `DateTime` | | |
+| `id` | `UUID` | PK | Идентификатор |
+| `teacher_id` | `UUID` | `FK users.id CASCADE`, индекс | Владелец записи |
+| `student_id` | `UUID` | `FK users.id CASCADE`, `NULL`, индекс | Цель — ученик |
+| `group_id` | `Integer` | `FK groups.id CASCADE`, `NULL`, индекс | Цель — группа |
+| `package_id` | `UUID` | `FK tutor_packages.id SET NULL`, `NULL`, индекс | Пакет, если оплата по шаблону |
+| `package_name` | `String(150)` | `NULL` | Снимок названия пакета |
+| `paid_at` | `DateTime` | `NOT NULL` | Дата оплаты |
+| `lessons_count` | `Integer` | `> 0` | Оплачено занятий |
+| `amount` | `Numeric(12,2)` | `NULL` | Сумма, ₽ |
+| `valid_until` | `DateTime` | `NULL`, индекс | Срок действия; `NULL` — бессрочно |
+| `comment` | `Text` | `NULL` | Комментарий |
+| `created_at`, `updated_at` | `DateTime` | `DEFAULT now()` | Время создания/изменения |
 
-**Индексы:** `ix_student_packages_student_id`, `ix_student_packages_student_status (student_id, status)`.
+**Ограничения:** ровно одна цель — `(student_id IS NULL) <> (group_id IS NULL)`.  
+**Индексы:** по `teacher_id`, `student_id`, `group_id`, `package_id`, `valid_until` и составные `(teacher_id, paid_at)`, `(student_id, paid_at)`, `(group_id, paid_at)`.
 
-**Бизнес-примечания:** `lessons_used` не хранится как отдельное поле — считается как количество уроков с `paid_status = included` и `package_id = id`. Это исключает расхождение счётчика и факта.
+**Бизнес-примечания:** несколько оплат на одну цель суммируются; FIFO и привязка списания к конкретной оплате отсутствуют. Отдельной операции возврата нет — корректировка делается правкой или удалением оплаты.
 
-#### `lesson_records` — записи уроков (надстройка над `calendar_events`)
-
-| Поле | Тип | Ограничение | Назначение |
-|------|-----|-------------|------------|
-| `id` | `Integer` | PK, autoincrement | Идентификатор записи |
-| `event_id` | `Integer` | `FK calendar_events.id CASCADE`, `NOT NULL`, индекс | Событие календаря |
-| `occurrence_start` | `DateTime` | `NOT NULL` | Время конкретного вхождения |
-| `topic` | `String(255)` | `NULL` | Тема занятия |
-| `status` | `String(16)` | `DEFAULT "planned"`, `NOT NULL` | `planned` / `done` / `no_show` / `cancelled` |
-| `paid_status` | `String(16)` | `DEFAULT "unpaid"`, `NOT NULL` | `unpaid` / `paid` / `included` |
-| `package_id` | `Integer` | `FK student_packages.id SET NULL`, `NULL`, индекс | Пакет, из которого оплачено |
-| `price` | `Numeric(10,2)` | `NULL` | Цена занятия |
-| `paid_at` | `DateTime` | `NULL` | Время оплаты |
-| `homework_text` | `Text` | `NULL` | Домашнее задание |
-| `mastery` | `Integer` | `NULL`, 1–5 | Усвоение материала |
-| `teacher_note` | `Text` | `NULL` | Внутренняя заметка учителя |
-| `created_at`, `updated_at` | `DateTime` | | |
-
-**Ограничения:** `UNIQUE(event_id, occurrence_start)`.  
-**Индексы:** `ix_lesson_records_event_id`, `ix_lesson_records_package_id`, `ix_lesson_records_paid_occurrence (paid_status, occurrence_start)`.
-
-**Бизнес-примечания:** `student_id` не хранится — берётся из `calendar_events.student_id` (одна точка правды). Запись создаётся при первом изменении урока, а не заранее. `paid_status = included` требует `package_id`.
-
-#### `student_tasks` — задания ученику (недельные/разовые)
+### 4.4. `tutor_lessons` — занятия
 
 | Поле | Тип | Ограничение | Назначение |
 |------|-----|-------------|------------|
-| `id` | `Integer` | PK, autoincrement | Идентификатор задания |
-| `student_id` | `UUID` | `FK users.id CASCADE`, `NOT NULL`, индекс | Ученик |
-| `lesson_id` | `Integer` | `FK lesson_records.id SET NULL`, `NULL`, индекс | Связанный урок |
-| `kind` | `String(16)` | `DEFAULT "weekly"`, `NOT NULL` | `weekly` / `lesson` / `other` |
-| `title` | `String(255)` | `NOT NULL` | Название |
-| `description` | `Text` | `NULL` | Описание |
-| `steps` | `JSONB` | `DEFAULT []`, `NOT NULL` | Шаги выполнения |
+| `id` | `UUID` | PK | Идентификатор |
+| `teacher_id` | `UUID` | `FK users.id CASCADE`, индекс | Владелец записи |
+| `student_id` | `UUID` | `FK users.id CASCADE`, `NULL`, индекс | Цель — ученик |
+| `group_id` | `Integer` | `FK groups.id CASCADE`, `NULL`, индекс | Цель — группа |
+| `starts_at` | `DateTime` | `NOT NULL` | Дата и время начала |
+| `duration_minutes` | `Integer` | `> 0` | Длительность, мин |
+| `lesson_type` | `String(24)` | `репетиторское` / `нерепетиторское` | Влияет ли занятие на баланс |
+| `status` | `String(32)` | `запланировано` / `проведено` / `отменено` / `неявка_поздняя_отмена` | Статус, участвует в списании по настройкам |
+| `topic` | `String(255)` | `NULL` | Тема |
+| `comment` | `Text` | `NULL` | Комментарий |
+| `created_at`, `updated_at` | `DateTime` | `DEFAULT now()` | Время создания/изменения |
+
+**Ограничения:** ровно одна цель.  
+**Индексы:** по `teacher_id`, `student_id`, `group_id`, `lesson_type`, `status` и составные по паре «цель + дата», а также `(teacher_id, status)`.
+
+**Бизнес-примечания:** баланс в таблице не хранится. Индивидуальное репетиторское занятие списывает 1 с баланса ученика, групповое — ровно 1 с баланса группы (не по участникам). `нерепетиторское` не списывает никогда.
+
+### 4.5. `tutor_attendance` — посещаемость участников группы
+
+| Поле | Тип | Ограничение | Назначение |
+|------|-----|-------------|------------|
+| `id` | `UUID` | PK | Идентификатор |
+| `teacher_id` | `UUID` | `FK users.id CASCADE`, индекс | Владелец записи |
+| `lesson_id` | `UUID` | `FK tutor_lessons.id CASCADE`, индекс | Занятие |
+| `student_id` | `UUID` | `FK users.id SET NULL`, `NULL` | Участник (при удалении ученика остаётся история) |
+| `attendance` | `String(40)` | `не отмечен` / `был` / `не был` / `предупредил_уважительная_причина` / `болеет` | Отметка |
+| `comment` | `Text` | `NULL` | Комментарий (болезнь, предупреждение и т.п.) |
+| `created_at`, `updated_at` | `DateTime` | `DEFAULT now()` | Время создания/изменения |
+
+**Ограничения:** `UNIQUE(lesson_id, student_id)`.  
+**Индексы:** `ix_tutor_attendance_teacher_id`, `ix_tutor_attendance_lesson_id`, `ix_tutor_attendance_teacher_student (teacher_id, student_id)`.
+
+**Бизнес-примечания:** при создании группового занятия создаются отметки для текущего состава группы (`не отмечен`). Изменение состава группы не переписывает старые отметки. Отметки не влияют на групповое списание.
+
+### 4.6. `tutor_homework` — домашние задания
+
+| Поле | Тип | Ограничение | Назначение |
+|------|-----|-------------|------------|
+| `id` | `UUID` | PK | Идентификатор |
+| `teacher_id` | `UUID` | `FK users.id CASCADE`, индекс | Владелец записи |
+| `student_id` | `UUID` | `FK users.id CASCADE`, `NULL`, индекс | Цель — ученик |
+| `group_id` | `Integer` | `FK groups.id CASCADE`, `NULL`, индекс | Цель — группа |
+| `lesson_id` | `UUID` | `FK tutor_lessons.id SET NULL`, `NULL`, индекс | Связанное занятие |
+| `text` | `Text` | `NOT NULL` | Текст задания |
+| `url` | `String(1000)` | `NULL` | Ссылка |
+| `assignment_id` | `Integer` | `FK assignments.id SET NULL`, `NULL`, индекс | Привязка к назначению платформы |
+| `variant_id` | `Integer` | `FK test_templates.id SET NULL`, `NULL`, индекс | Привязка к варианту платформы |
 | `due_at` | `DateTime` | `NULL` | Дедлайн |
-| `status` | `String(16)` | `DEFAULT "assigned"`, `NOT NULL` | `assigned` / `submitted` / `reviewed` / `cancelled` |
-| `submission_text` | `Text` | `NULL` | Текст сдачи ученика |
-| `feedback` | `Text` | `NULL` | Комментарий учителя |
-| `created_at`, `updated_at` | `DateTime` | | |
-| `submitted_at` | `DateTime` | `NULL` | Время сдачи |
-| `reviewed_at` | `DateTime` | `NULL` | Время проверки |
+| `status` | `String(16)` | `задано` / `сдано` / `проверено`, `DEFAULT задано` | Статус, ведётся вручную |
+| `comment` | `Text` | `NULL` | Комментарий |
+| `created_at`, `updated_at` | `DateTime` | `DEFAULT now()` | Время создания/изменения |
 
-**Индексы:** `ix_student_tasks_student_id`, `ix_student_tasks_lesson_id`, `ix_student_tasks_student_status_due (student_id, status, due_at)`.
+**Ограничения:** цель обязательна напрямую (`student_id` или `group_id`) либо через `lesson_id`; `assignment_id` и `variant_id` взаимоисключающие.  
+**Индексы:** по `teacher_id`, `student_id`, `group_id`, `lesson_id`, `assignment_id`, `variant_id` и составные `(teacher_id, due_at)`, `(student_id, status)`, `(group_id, status)`.
 
-#### `report_share_links` — публичные ссылки отчёта для родителя
+**Бизнес-примечания:** сдача и автопроверка учеником в MVP отсутствуют.
 
-| Поле | Тип | Ограничение | Назначение |
-|------|-----|-------------|------------|
-| `id` | `Integer` | PK, autoincrement | Идентификатор ссылки |
-| `student_id` | `UUID` | `FK users.id CASCADE`, `NOT NULL`, индекс | Ученик |
-| `created_by_id` | `UUID` | `FK users.id SET NULL`, `NULL`, индекс | Кто создал ссылку |
-| `token_hash` | `String(64)` | `UNIQUE`, `NOT NULL`, индекс | SHA-256 от токена |
-| `label` | `String(150)` | `NULL` | Метка (например, «Для мамы») |
-| `sections` | `JSONB` | `DEFAULT ["progress","goals","lessons","homework"]`, `NOT NULL` | Белый список разделов отчёта |
-| `expires_at` | `DateTime` | `NULL` | Срок истечения (по умолчанию 30 дней, максимум 180) |
-| `revoked_at` | `DateTime` | `NULL` | Время отзыва |
-| `last_accessed_at` | `DateTime` | `NULL` | Последний просмотр |
-| `access_count` | `Integer` | `DEFAULT 0`, `NOT NULL` | Счётчик просмотров |
-| `pin_hash` | `String(255)` | `NULL` | Зарезервировано под PIN (фаза 2) |
-| `created_at`, `updated_at` | `DateTime` | | |
+### 4.7. Расчёт остатка
 
-**Индексы:** `ix_report_share_links_student_id`, `ix_report_share_links_created_by_id`, `ix_report_share_links_token_hash (unique)`, `ix_report_share_links_student_revoked (student_id, revoked_at)`.
+`app/services/tutor_balance.py` предоставляет `get_student_balance()` и `get_group_balance()`. Независимо от того, сколько оплат записано на цель, считается:
 
-**Безопасность:**
-- Токен генерируется как `secrets.token_urlsafe(32)` (256 бит энтропии).
-- В БД хранится **только SHA-256** от токена, сам токен показывается учителю один раз при создании.
-- Невалидный, истёкший или отозванный токен → `404` (без подробностей).
-- Успешное чтение увеличивает `access_count` и обновляет `last_accessed_at`.
-- Ответ содержит только разделы из белого списка `sections`.
+```text
+effective_paid = сумма lessons_count по оплатам цели
+deducted_lessons = число репетиторских занятий с подходящим статусом
+remaining = effective_paid - deducted_lessons
+debt = max(0, -remaining)
+```
+
+Поведение истёкших оплат (`valid_until < now`) зависит от `expired_payment_policy`: `warning_only` учитывает их в остатке и показывает предупреждение; `block_deduction` исключает их из доступных занятий, но сохраняет в поле «Оплачено»; `ignore_in_balance` полностью исключает их из баланса. Бессрочные оплаты (`valid_until IS NULL`) учитываются всегда. Отрицательный остаток допустим и возвращается как `debt`, блокировок нет.
 
 ---
 
@@ -841,13 +803,20 @@ users 1:N created users (created_by_id, ON DELETE SET NULL)
 users 1:N groups (teacher_id, ON DELETE CASCADE)
 users 1:N calendar_events (created_by, ON DELETE CASCADE)
 users 1:N calendar_events (student_id, ON DELETE CASCADE)
-users 1:N student_goals (ON DELETE CASCADE)
-users 1:N student_progress_entries (ON DELETE CASCADE)
-users 1:N student_plan_items (ON DELETE CASCADE)
-users 1:N student_packages (ON DELETE CASCADE)
-users 1:N student_tasks (ON DELETE CASCADE)
-users 1:N report_share_links (student_id, ON DELETE CASCADE)
-users 1:N report_share_links (created_by_id, ON DELETE SET NULL)
+users 1:N tutor_settings (teacher_id, ON DELETE CASCADE)
+users 1:N tutor_packages (teacher_id, ON DELETE CASCADE)
+users 1:N tutor_payments (teacher_id, ON DELETE CASCADE)
+users 1:N tutor_lessons (teacher_id, ON DELETE CASCADE)
+users 1:N tutor_attendance (teacher_id, ON DELETE CASCADE; student_id ON DELETE SET NULL)
+users 1:N tutor_homework (teacher_id, ON DELETE CASCADE)
+groups 1:N tutor_payments (group_id, ON DELETE CASCADE)
+groups 1:N tutor_lessons (group_id, ON DELETE CASCADE)
+groups 1:N tutor_homework (group_id, ON DELETE CASCADE)
+tutor_packages 1:N tutor_payments (package_id, ON DELETE SET NULL)
+tutor_lessons 1:N tutor_attendance (lesson_id, ON DELETE CASCADE)
+tutor_lessons 1:N tutor_homework (lesson_id, ON DELETE SET NULL)
+assignments 1:N tutor_homework (assignment_id, ON DELETE SET NULL)
+test_templates 1:N tutor_homework (variant_id, ON DELETE SET NULL)
 
 subjects 1:1 subject_profiles (code PK, ON DELETE CASCADE)
 subjects 1:N subject_task_settings (subject, ON DELETE CASCADE)
@@ -874,20 +843,16 @@ calendar_events 1:N calendar_homework (event_id, ON DELETE CASCADE)
 assignments 1:N calendar_homework (assignment_id, ON DELETE SET NULL)
 test_templates 1:N calendar_homework (variant_id, ON DELETE SET NULL)
 lesson_records 1:N student_tasks (lesson_id, ON DELETE SET NULL)
-
-student_goals 1:N student_plan_items (goal_id, ON DELETE SET NULL)
-student_packages 1:N lesson_records (package_id, ON DELETE SET NULL)
 ```
 
-> Связи с `student_goals`, `student_progress_entries`, `student_plan_items`,
-> `student_packages`, `lesson_records`, `student_tasks`, `report_share_links`
-> относятся к кабинету репетитора (ветка `tutor-cabinet-phase-1`, в `main`
-> отсутствуют до слияния).
+> Связи с `tutor_*` относятся к кабинету репетитора MVP. Все записи кабинета
+> принадлежат преподавателю через `teacher_id`; баланс выводится из оплат и
+> занятий, отдельной таблицы остатка нет.
 
 ### Правила доступа (кратко)
 
-> Строки про кабинет репетитора и родительскую ссылку относятся к следующему этапу
-> (ветка `tutor-cabinet-phase-1`).
+> Кабинет репетитора доступен teacher/admin; teacher видит только свой кабинет,
+> admin — по обычным правилам admin. Ученик раздела не видит.
 
 | Актор | Что видит |
 |-------|-----------|
@@ -918,8 +883,10 @@ student_packages 1:N lesson_records (package_id, ON DELETE SET NULL)
 | `c1d2e3f4a5b6` | Импорт ФИПИ: `tasks.external_guid/is_published`, `stimuli.external_guid`, `test_templates.is_published` | Применена |
 | `c9d0e1f2a3b4` | `assignments.duration_minutes` — длительность экзамена | Применена |
 | `d0e1f2a3b4c5` | Аннотации к изображениям ответа (`review_annotations`) | Применена |
-| `a1b2c3d4e5f7` | `test_attempts.checksum` — контрольная сумма ответов | Применена (**head**) |
-| `d1a2b3c4e5f6` | **(ветка `tutor-cabinet-phase-1`)** Расширение `student_profiles` + 7 таблиц кабинета репетитора | **В разработке, не в `main`** |
+| `a1b2c3d4e5f7` | `test_attempts.checksum` — контрольная сумма ответов | Применена |
+| `...` | Промежуточные миграции (история проверок, отчёты, режим имитации и др.) | Применены |
+| `9bac2094b9c7` | `assignments.full_simulation`, `test_attempts.registration_blank_number` | Применена |
+| `a7b8c9d0e1f2` | Кабинет репетитора MVP: 6 таблиц, индексы и ограничения | Применена (**head**) |
 
 ### Команды для работы с миграциями
 
@@ -944,11 +911,11 @@ python -m alembic upgrade head --sql
 
 ---
 
-## 7. Что каждый 역할 ищет в этом документе
+## 7. Что каждый роль ищет в этом документе
 
 | Роль | Разделы, на которые опираться |
 |------|------------------------------|
-| **Бизнес-аналитик** | Раздел 2 (словарь сущностей), Раздел 4 (кабинет репетитора как следующий этап), Раздел 5 (правила доступа) |
+| **Бизнес-аналитик** | Раздел 2 (словарь сущностей), Раздел 4 (кабинет репетитора MVP), Раздел 5 (правила доступа) |
 | **Системный аналитик** | Раздел 3 (поля, типы, ограничения, FK), Раздел 5 (связи и ERD), Раздел 6 (миграции) |
 | **Разработчик** | Раздел 3 (ORM-связи, каскады), Раздел 4 (новые модели и API), Раздел 6 (как добавить миграцию) |
 | **Тестировщик** | Раздел 3 (граничные значения, `UNIQUE`, `NULL`), Раздел 5 (правила доступа, IDOR), [`testing.md`](testing.md) (что покрыто тестами) |
@@ -988,4 +955,4 @@ WHERE student_id = :student_id
 
 ---
 
-*Документ актуален для `v0.20.0` (ветка `main`, head миграций `a1b2c3d4e5f7`). Кабинет репетитора развивается в ветке `tutor-cabinet-phase-1` и будет описан в отдельном выпуске документации.*
+*Документ актуален для `main` (релиз `v0.20.0`, head миграций `b1c2d3e4f5a6`). Черновик схемы кабинета репетитора — в ветке `tutor-cabinet-phase-1` (миграция `d1a2b3c4e5f6`, документ `docs/tutor-cabinet.md`) и не входит в текущий `main`.*

@@ -132,6 +132,23 @@ async def can_access_student(
     return in_group is not None
 
 
+async def can_access_group(
+    session: AsyncSession, current_user: User, group_id: int
+) -> bool:
+    """Может ли пользователь работать с группой ``group_id``.
+
+    Администратор имеет доступ к любой группе; учитель — только к своим
+    (``Group.teacher_id == current_user.id``). Используется кабинетом
+    репетитора, чтобы не дать IDOR по чужому ``group_id``.
+    """
+    if is_admin(current_user):
+        return True
+    found = await session.scalar(
+        select(Group.id).where(Group.id == group_id, Group.teacher_id == current_user.id)
+    )
+    return found is not None
+
+
 def can_manage_stimulus(user: User, stimulus) -> bool:
     """Может ли ``user`` менять состав/содержимое общего условия ``stimulus``.
 

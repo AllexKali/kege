@@ -45,6 +45,7 @@ import {
   stableSorted
 } from '~/utils/presentationSort'
 import { useSortPreference } from '~/composables/useSortPreference'
+import TutorStudentBlock from '~/components/tutor/TutorStudentBlock.vue'
 
 definePageMeta({ title: 'Ученик', roles: ['teacher', 'admin'] })
 
@@ -1690,6 +1691,11 @@ watch(studentId, async () => {
           </template>
         </UAccordion>
       </section>
+
+      <TutorStudentBlock
+        :student-id="studentId"
+        :student-name="student?.username ?? null"
+      />
     </template>
 
     <UModal

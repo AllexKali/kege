@@ -4,7 +4,7 @@ from typing import List, Optional
 from enum import Enum as PyEnum
 
 from sqlalchemy import (
-    String, Text, Integer, BigInteger, Boolean, Date, DateTime, ForeignKey, Enum, Float,
+    String, Text, Integer, BigInteger, Boolean, Date, DateTime, ForeignKey, Enum, Float, Numeric,
     Table, Column, CheckConstraint, ForeignKeyConstraint, UniqueConstraint, Index, func, text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
@@ -447,6 +447,11 @@ class MediaAsset(Base):
     # увидел бы любой ученик с попыткой по тому же варианту).
     answer_id: Mapped[Optional[uuid.UUID]] = mapped_column(
         UUID(as_uuid=True), ForeignKey("student_answers.id", ondelete="SET NULL"),
+        nullable=True, index=True,
+    )
+    # Ссылка на домашнее задание кабинета репетитора (опционально).
+    tutor_homework_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("tutor_homework.id", ondelete="SET NULL"),
         nullable=True, index=True,
     )
     # content — файл условия/варианта, answer — вложение сдачи.
@@ -1262,3 +1267,334 @@ class ScoreScaleSetting(Base):
     )
     year: Mapped[int] = mapped_column(Integer, nullable=False, index=True)
     max_primary_score: Mapped[int] = mapped_column(Integer, nullable=False)
+
+
+# ----------------------------------------------------------------------
+# КАБИНЕТ РЕПЕТИТОРА (MVP)
+#
+# Все записи кабинета принадлежат преподавателю (``teacher_id``). Балансы не
+# хранятся: они вычисляются сервисом app.services.tutor_balance по оплатам и
+# занятиям. Таблицы ниже не затрагивают assignments, test_attempts, grading и
+# аналитику платформы.
+# ----------------------------------------------------------------------
+
+class TutorSettings(Base):
+    """Личные правила преподавателя: срок оплат и статусы, списывающие занятие."""
+
+    __tablename__ = "tutor_settings"
+    __table_args__ = (
+        UniqueConstraint("teacher_id", name="uq_tutor_settings_teacher"),
+        CheckConstraint(
+            "expired_payment_policy IN ('warning_only', 'block_deduction', 'ignore_in_balance')",
+            name="ck_tutor_settings_expired_policy",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        unique=True,
+        index=True,
+    )
+    expired_payment_policy: Mapped[str] = mapped_column(
+        String(24),
+        default="warning_only",
+        server_default="warning_only",
+        nullable=False,
+    )
+    # JSONB-массив статусов занятий, которые списывают 1 занятие с баланса.
+    deducting_statuses: Mapped[list] = mapped_column(
+        JSONB,
+        default=lambda: ["проведено", "неявка_поздняя_отмена"],
+        server_default=text("""'["проведено", "неявка_поздняя_отмена"]'::jsonb"""),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
+        server_default=text("now()"), nullable=False,
+    )
+
+
+class TutorPackage(Base):
+    """Шаблон абонемента преподавателя.
+
+    Значения пакета копируются в оплату при создании/выборе пакета; последующее
+    изменение или деактивация пакета не меняет уже записанные оплаты.
+    """
+
+    __tablename__ = "tutor_packages"
+    __table_args__ = (
+        CheckConstraint(
+            "balance_type IN ('individual', 'group')",
+            name="ck_tutor_packages_balance_type",
+        ),
+        CheckConstraint(
+            "validity_type IN ('unlimited', 'days', 'months')",
+            name="ck_tutor_packages_validity_type",
+        ),
+        CheckConstraint(
+            "lessons_count > 0",
+            name="ck_tutor_packages_lessons_count",
+        ),
+        CheckConstraint(
+            "(validity_type = 'unlimited' AND validity_value IS NULL) OR "
+            "(validity_type IN ('days', 'months') AND validity_value > 0)",
+            name="ck_tutor_packages_validity_value",
+        ),
+        Index("ix_tutor_packages_teacher_active", "teacher_id", "is_active"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    name: Mapped[str] = mapped_column(String(150), nullable=False)
+    balance_type: Mapped[str] = mapped_column(String(16), nullable=False, index=True)
+    lessons_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    package_price: Mapped[Optional[float]] = mapped_column(Numeric(12, 2), nullable=True)
+    participant_price: Mapped[Optional[float]] = mapped_column(Numeric(12, 2), nullable=True)
+    duration_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    validity_type: Mapped[str] = mapped_column(
+        String(16), default="unlimited", server_default="unlimited", nullable=False
+    )
+    validity_value: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default="true", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
+        server_default=text("now()"), nullable=False,
+    )
+
+
+class TutorPayment(Base):
+    """Оплата/абонемент на индивидуальный или групповой баланс.
+
+    Оплаты не привязываются к списанию по FIFO: несколько оплат просто
+    суммируются. ``package_id`` может обнулиться при удалении пакета, но
+    скопированные в оплату значения при этом сохраняются.
+    """
+
+    __tablename__ = "tutor_payments"
+    __table_args__ = (
+        CheckConstraint(
+            "(student_id IS NULL) <> (group_id IS NULL)",
+            name="ck_tutor_payments_single_target",
+        ),
+        CheckConstraint("lessons_count > 0", name="ck_tutor_payments_lessons_count"),
+        Index("ix_tutor_payments_teacher_paid_at", "teacher_id", "paid_at"),
+        Index("ix_tutor_payments_student_paid_at", "student_id", "paid_at"),
+        Index("ix_tutor_payments_group_paid_at", "group_id", "paid_at"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    group_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    package_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tutor_packages.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    # Снимок названия пакета: после удаления пакета оплата остаётся читаемой.
+    package_name: Mapped[Optional[str]] = mapped_column(String(150), nullable=True)
+    paid_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, nullable=False
+    )
+    lessons_count: Mapped[int] = mapped_column(Integer, nullable=False)
+    amount: Mapped[Optional[float]] = mapped_column(Numeric(12, 2), nullable=True)
+    valid_until: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True, index=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
+        server_default=text("now()"), nullable=False,
+    )
+
+
+class TutorLesson(Base):
+    """Занятие кабинета репетитора.
+
+    Списание баланса не хранится: оно выводится из статуса, типа и цели занятия
+    при каждом запросе баланса (см. ``app.services.tutor_balance``).
+    """
+
+    __tablename__ = "tutor_lessons"
+    __table_args__ = (
+        CheckConstraint(
+            "(student_id IS NULL) <> (group_id IS NULL)",
+            name="ck_tutor_lessons_single_target",
+        ),
+        CheckConstraint(
+            "lesson_type IN ('репетиторское', 'нерепетиторское')",
+            name="ck_tutor_lessons_type",
+        ),
+        CheckConstraint(
+            "status IN ('запланировано', 'проведено', 'отменено', 'неявка_поздняя_отмена')",
+            name="ck_tutor_lessons_status",
+        ),
+        CheckConstraint("duration_minutes > 0", name="ck_tutor_lessons_duration"),
+        Index("ix_tutor_lessons_teacher_starts_at", "teacher_id", "starts_at"),
+        Index("ix_tutor_lessons_student_starts_at", "student_id", "starts_at"),
+        Index("ix_tutor_lessons_group_starts_at", "group_id", "starts_at"),
+        Index("ix_tutor_lessons_teacher_status", "teacher_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    group_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    starts_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
+    lesson_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
+    topic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
+        server_default=text("now()"), nullable=False,
+    )
+
+    attendance: Mapped[List["TutorAttendance"]] = relationship(
+        "TutorAttendance", back_populates="lesson", cascade="all, delete-orphan"
+    )
+
+
+class TutorAttendance(Base):
+    """Отметка посещаемости участника группового занятия.
+
+    ``student_id`` обнуляется при удалении ученика, поэтому историческая
+    запись сохраняется. Списание с группового баланса от отметок не зависит.
+    """
+
+    __tablename__ = "tutor_attendance"
+    __table_args__ = (
+        UniqueConstraint("lesson_id", "student_id", name="uq_tutor_attendance_lesson_student"),
+        CheckConstraint(
+            "attendance IN ('не отмечен', 'был', 'не был', "
+            "'предупредил_уважительная_причина', 'болеет')",
+            name="ck_tutor_attendance_status",
+        ),
+        Index("ix_tutor_attendance_teacher_student", "teacher_id", "student_id"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    lesson_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tutor_lessons.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    attendance: Mapped[str] = mapped_column(
+        String(40), default="не отмечен", server_default="не отмечен", nullable=False
+    )
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
+        server_default=text("now()"), nullable=False,
+    )
+
+    lesson: Mapped["TutorLesson"] = relationship("TutorLesson", back_populates="attendance")
+
+
+class TutorHomework(Base):
+    """Домашнее задание кабинета, статус ведёт преподаватель вручную."""
+
+    __tablename__ = "tutor_homework"
+    __table_args__ = (
+        CheckConstraint(
+            "student_id IS NOT NULL OR group_id IS NOT NULL OR lesson_id IS NOT NULL",
+            name="ck_tutor_homework_target",
+        ),
+        CheckConstraint(
+            "status IN ('задано', 'сдано', 'проверено')",
+            name="ck_tutor_homework_status",
+        ),
+        Index("ix_tutor_homework_teacher_due_at", "teacher_id", "due_at"),
+        Index("ix_tutor_homework_student_status", "student_id", "status"),
+        Index("ix_tutor_homework_group_status", "group_id", "status"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    group_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    lesson_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("tutor_lessons.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    assignment_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("assignments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="задано", server_default="задано", nullable=False
+    )
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
+        server_default=func.now(), nullable=False,
+    )
+

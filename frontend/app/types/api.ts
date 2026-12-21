@@ -721,7 +721,7 @@ export interface AssignmentResponse {
   start_time: string | null
   deadline: string | null
   soft_deadline?: string | null
-  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
+  /** Длительность экзамена в минутах; null — по предмету или крайней дате. */
   duration_minutes?: number | null
   max_attempts: number | null
   show_answers: boolean
@@ -756,7 +756,7 @@ export interface AssignmentCreate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
-  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
+  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
   duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
@@ -777,7 +777,7 @@ export interface AssignmentBulkCreate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
-  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
+  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
   duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
@@ -799,7 +799,7 @@ export interface AssignmentUpdate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
-  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
+  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
   duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
@@ -2366,4 +2366,240 @@ export interface DynamicsResponse {
   /** Групповая time-series по периодам (пустые периоды включены). */
   group_time_series: DynamicsGroupTimePoint[]
   task_heatmap: DynamicsTaskHeatmap
+}
+
+// --- Кабинет репетитора (MVP): /api/v1/tutor/* --------------------------------
+// Все даты — «наивный» UTC бэкенда; на клиенте форматируются через utils/datetime.
+
+export type TutorTab = 'lessons' | 'payments' | 'packages' | 'homework' | 'settings'
+export type TutorTargetKind = 'student' | 'group'
+export type TutorBalanceType = 'individual' | 'group'
+export type TutorValidityType = 'unlimited' | 'days' | 'months'
+export type TutorExpiredPaymentPolicy = 'warning_only' | 'block_deduction' | 'ignore_in_balance'
+export type TutorLessonType = 'репетиторское' | 'нерепетиторское'
+export type TutorLessonStatus = 'запланировано' | 'проведено' | 'отменено' | 'неявка_поздняя_отмена'
+export type TutorAttendanceStatus = 'не отмечен' | 'был' | 'не был' | 'предупредил_уважительная_причина' | 'болеет'
+export type TutorHomeworkStatus = 'задано' | 'сдано' | 'проверено'
+
+/** Остаток цели: оплачено − списано; отрицательный остаток показывается как долг. */
+export interface TutorBalance {
+  paid: number
+  deducted: number
+  remaining: number
+  debt: number
+  teacher_id?: string
+  student_id?: string | null
+  group_id?: number | null
+  /** Бэкенд может вернуть баланс как поле `balance` ответа. */
+  balance?: TutorBalance
+}
+
+export interface TutorSettingsResponse {
+  teacher_id: string
+  expired_payment_policy: TutorExpiredPaymentPolicy
+  deducting_statuses: TutorLessonStatus[]
+}
+
+export interface TutorSettingsUpdate {
+  expired_payment_policy?: TutorExpiredPaymentPolicy
+  deducting_statuses?: TutorLessonStatus[]
+}
+
+export interface TutorPackage {
+  id: string
+  teacher_id?: string
+  name: string
+  balance_type: TutorBalanceType
+  lessons_count: number
+  package_price: number | null
+  participant_price: number | null
+  duration_minutes: number | null
+  validity_type: TutorValidityType
+  validity_value: number | null
+  is_active: boolean
+  created_at?: string | null
+  updated_at?: string | null
+}
+
+export interface TutorPackageCreate {
+  name: string
+  balance_type: TutorBalanceType
+  lessons_count: number
+  package_price?: number | null
+  participant_price?: number | null
+  duration_minutes?: number | null
+  validity_type: TutorValidityType
+  validity_value?: number | null
+  is_active?: boolean
+}
+
+export type TutorPackageUpdate = Partial<TutorPackageCreate>
+
+export interface TutorPayment {
+  id: string
+  teacher_id?: string
+  student_id: string | null
+  student_name?: string | null
+  group_id: number | null
+  group_name?: string | null
+  package_id: string | null
+  package_name?: string | null
+  paid_at: string
+  lessons_count: number
+  amount: number | null
+  valid_until: string | null
+  comment: string | null
+  /** Флаг бэкенда необязателен: срок можно проверить и по valid_until. */
+  is_expired?: boolean
+  created_at?: string | null
+}
+
+export interface TutorPaymentCreate {
+  student_id?: string | null
+  group_id?: number | null
+  package_id?: string | null
+  paid_at: string
+  lessons_count: number
+  amount?: number | null
+  valid_until?: string | null
+  comment?: string | null
+}
+
+export type TutorPaymentUpdate = Partial<TutorPaymentCreate>
+
+export interface TutorLesson {
+  id: string
+  teacher_id?: string
+  student_id: string | null
+  student_name?: string | null
+  group_id: number | null
+  group_name?: string | null
+  starts_at: string
+  duration_minutes: number | null
+  lesson_type: TutorLessonType
+  status: TutorLessonStatus
+  topic: string | null
+  comment: string | null
+  created_at?: string | null
+}
+
+export interface TutorLessonCreate {
+  student_id?: string | null
+  group_id?: number | null
+  starts_at: string
+  duration_minutes?: number | null
+  lesson_type?: TutorLessonType
+  status?: TutorLessonStatus
+  topic?: string | null
+  comment?: string | null
+}
+
+export type TutorLessonUpdate = Partial<TutorLessonCreate>
+
+export interface TutorAttendanceRecord {
+  id?: string
+  student_id: string
+  student_name?: string | null
+  attendance: TutorAttendanceStatus
+  comment: string | null
+}
+
+/** Ответ attendance может быть массивом или объектом с полем items. */
+export interface TutorAttendanceResponse {
+  lesson_id?: string
+  items: TutorAttendanceRecord[]
+}
+
+export interface TutorAttendanceBulkUpdate {
+  items: Array<{
+    student_id: string
+    attendance: TutorAttendanceStatus
+    comment?: string | null
+  }>
+}
+
+/** Вложение к домашнему заданию (файл, до 20 МБ). */
+export interface TutorHomeworkAttachment {
+  id: string
+  filename: string
+  content_type: string
+  size: number
+  url: string
+}
+
+export interface TutorHomework {
+  id: string
+  teacher_id?: string
+  student_id: string | null
+  student_name?: string | null
+  group_id: number | null
+  group_name?: string | null
+  lesson_id: string | null
+  lesson_title?: string | null
+  text: string
+  assignment_id: number | null
+  assignment_title?: string | null
+  due_at: string | null
+  status: TutorHomeworkStatus
+  /** Комментарий в rich-text (HTML). */
+  comment: string | null
+  attachments?: TutorHomeworkAttachment[]
+  created_at?: string | null
+}
+
+export interface TutorHomeworkCreate {
+  student_id?: string | null
+  group_id?: number | null
+  lesson_id?: string | null
+  text: string
+  assignment_id?: number | null
+  due_at?: string | null
+  status?: TutorHomeworkStatus
+  /** Комментарий в rich-text (HTML). */
+  comment?: string | null
+}
+
+export type TutorHomeworkUpdate = Partial<TutorHomeworkCreate>
+
+export interface TutorOverviewResponse {
+  balance: TutorBalance
+  lessons?: TutorLesson[]
+  payments?: TutorPayment[]
+  homework?: TutorHomework[]
+  attendance?: TutorAttendanceRecord[]
+}
+
+export interface TutorStudentOverviewResponse extends TutorOverviewResponse {
+  student_id?: string
+  student_name?: string | null
+}
+
+export interface TutorGroupOverviewResponse extends TutorOverviewResponse {
+  group_id?: number
+  group_name?: string | null
+  students?: GroupStudent[]
+}
+
+/** Фильтры хранятся на странице кабинета, чтобы не сбрасываться при смене вкладки. */
+export interface TutorPeriodFilters {
+  dateFrom: string
+  dateTo: string
+}
+
+export interface TutorLessonsFilters extends TutorPeriodFilters {
+  studentId: string
+  groupId: number | null
+  status: TutorLessonStatus | ''
+  lessonType: TutorLessonType | ''
+}
+
+export interface TutorPaymentsFilters extends TutorPeriodFilters {
+  studentId: string
+  groupId: number | null
+}
+
+export interface TutorHomeworkFilters extends TutorPeriodFilters {
+  studentId: string
+  groupId: number | null
+  status: TutorHomeworkStatus | ''
 }
