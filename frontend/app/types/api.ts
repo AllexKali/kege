@@ -721,7 +721,7 @@ export interface AssignmentResponse {
   start_time: string | null
   deadline: string | null
   soft_deadline?: string | null
-  /** Длительность экзамена в минутах; null — по предмету или крайней дате. */
+  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
   duration_minutes?: number | null
   max_attempts: number | null
   show_answers: boolean
@@ -756,7 +756,7 @@ export interface AssignmentCreate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
-  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
+  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
   duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
@@ -777,7 +777,7 @@ export interface AssignmentBulkCreate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
-  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
+  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
   duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean
@@ -799,7 +799,7 @@ export interface AssignmentUpdate {
   start_time?: string | null
   soft_deadline?: string | null
   deadline?: string | null
-  /** Длительность экзамена в минутах; не задана — по предмету или крайней дате. */
+  /** Длительность в минутах; null — без ограничения. Дефолта по предмету нет. */
   duration_minutes?: number | null
   max_attempts?: number | null
   show_answers?: boolean

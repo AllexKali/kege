@@ -423,7 +423,12 @@ const status = computed<RunStatus>(() => {
     return { label: 'Ещё не открыто', color: 'warning', canStart: false }
   }
   if (deadline && current > deadline) {
-    return { label: 'Время истекло', color: 'error', canStart: false }
+    // Тренажёр: незавершённую попытку можно продолжить после дедлайна,
+    // но новую после дедлайна начать нельзя.
+    if (isTrainer.value && unfinishedAttempt.value) {
+      return { label: 'Доступно', color: 'success', canStart: true }
+    }
+    return { label: 'Срок истёк, начать нельзя', color: 'error', canStart: false }
   }
   if (a.max_attempts != null && attemptsUsed.value >= a.max_attempts && !unfinishedAttempt.value) {
     return { label: 'Попытки исчерпаны', color: 'neutral', canStart: false }
@@ -431,11 +436,10 @@ const status = computed<RunStatus>(() => {
   return { label: 'Доступно', color: 'success', canStart: true }
 })
 
-// Как только время окончания наступило, показываем окно и сразу отправляем
-// текущее содержимое всех полей (включая ещё не сохранённые черновики).
+// В проверочной/станции при истечении заданного времени это окно инициирует авто-сдачу.
 watch([attempt, now], () => {
   const current = attempt.value
-  if (!current || !isStudent.value || deadlineMs.value == null) {
+  if (!current || !isStudent.value || isTrainer.value || deadlineMs.value == null) {
     return
   }
   if (now.value < deadlineMs.value || expiredAttemptId === current.attempt_id) {
@@ -1133,7 +1137,7 @@ async function finishExpiredModal() {
             </div>
             <div class="flex flex-wrap items-center gap-2">
               <UBadge
-                v-if="remainingMs != null"
+                v-if="!isTrainer && remainingMs != null"
                 :label="timerLabel"
                 :color="timerColor"
                 icon="i-lucide-timer"
@@ -1159,7 +1163,7 @@ async function finishExpiredModal() {
         </template>
 
         <UAlert
-          v-if="deadlineWarningText"
+          v-if="!isTrainer && deadlineWarningText"
           class="mb-4"
           color="warning"
           variant="subtle"
@@ -1784,10 +1788,10 @@ async function finishExpiredModal() {
                 name="i-lucide-timer"
                 class="size-4 text-muted shrink-0"
               />
-              <span>Длительность экзамена: {{ assignment.duration_minutes }} мин</span>
+              <span>Длительность: {{ assignment.duration_minutes }} мин</span>
             </div>
             <div
-              v-if="isStudent && remainingMs != null"
+              v-if="isStudent && !isTrainer && remainingMs != null"
               class="flex items-center gap-2"
               :class="timerColor === 'error'
                 ? 'text-error'

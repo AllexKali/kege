@@ -911,6 +911,7 @@ onBeforeUnmount(() => {
           <span class="header-item header-item--muted">БР № {{ blankDisplay }}</span>
         </div>
         <div
+          v-if="examEndsAtMs != null"
           class="station-timer"
           :class="`station-timer--${timerTone}`"
         >

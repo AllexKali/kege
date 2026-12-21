@@ -828,11 +828,9 @@ async def start_test_attempt(
         assignment_ids=[assignment.id],
         student_ids=[current_user.id],
     )
-    if assignment.deadline and datetime.utcnow() > assignment.deadline:
-        raise HTTPException(
-            status_code=400,
-            detail="Время окончания этого варианта уже истекло",
-        )
+    # Продолжение незавершённой попытки (в т.ч. trainer после дедлайна)
+    # обрабатывается ниже, после поиска незавершённой попытки. Новая попытка
+    # после истечения срока запрещается там же (в ветке создания новой).
 
     # 5. Получаем задачи варианта (TestTemplateTask) вместе с самими задачами (Task), отсортированные по порядку
     tasks_stmt = (
@@ -894,6 +892,14 @@ async def start_test_attempt(
         await session.commit()
 
     if attempt is None:
+        # Новая попытка после истечения крайнего срока запрещена единообразно
+        # (deadline <= now). Незавершённая попытка (в т.ч. trainer) обрабатывается
+        # выше как resumed и сюда не попадает.
+        if assignment.deadline and datetime.utcnow() >= assignment.deadline:
+            raise HTTPException(
+                status_code=400,
+                detail="Время окончания этого варианта уже истекло",
+            )
         # 8. Считаем попытки ученика по этому назначению. Номер нужен и для
         #    лимита, и для настройки «решение с попытки N».
         attempts_made = (

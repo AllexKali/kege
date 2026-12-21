@@ -150,9 +150,9 @@ async def finalize_expired_attempts(
         .join(Assignment, Assignment.id == TestAttempt.assignment_id)
         .where(
             TestAttempt.finished_at.is_(None),
-            # Тренажёрные черновики не финализируются по дедлайну: завершение
-            # trainer — административная формальность, статистика учитывает их
-            # отдельным mode-aware правилом без изменения finished_at.
+            # Тренажёр (mode="trainer") никогда не авто-завершается по дедлайну
+            # или длительности: открытая попытка остаётся доступной для продолжения
+            # и отправки учеником, даже если заданный срок истёк.
             func.coalesce(Assignment.mode, "exam") != "trainer",
             or_(
                 and_(

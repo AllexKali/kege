@@ -124,8 +124,19 @@ const teacherFiltered = computed(() => filtered.value.filter((item) => {
 // делятся на назначенные (без попыток) и те, что уже в процессе.
 function studentBucket(assignment: AssignmentResponse): Exclude<StudentTab, 'all' | 'active'> {
   const assignmentAttempts = attempts.value.filter(item => item.assignment_id === assignment.id)
+  const hasFinished = assignmentAttempts.some(item => item.is_finished)
+  const hasUnfinished = assignmentAttempts.some(item => !item.is_finished)
   const deadline = parseUtc(assignment.deadline)?.getTime()
-  if (assignmentAttempts.some(item => item.is_finished) || (deadline != null && now.value > deadline)) {
+  const deadlinePassed = deadline != null && now.value > deadline
+  if (hasFinished) {
+    return 'finished'
+  }
+  if (deadlinePassed) {
+    // Актуализируем время раз в минуту, чтобы статусы «Ещё не открыто»/«Срок истёк»
+    // считались без перезагрузки.
+    if (assignment.mode === 'trainer' && hasUnfinished) {
+      return 'in_progress'
+    }
     return 'finished'
   }
   return assignmentAttempts.length > 0 ? 'in_progress' : 'assigned'
@@ -353,16 +364,21 @@ function statusOf(assignment: AssignmentResponse): AssignmentStatus {
   const current = now.value
   const start = parseUtc(assignment.start_time)?.getTime()
   const deadline = parseUtc(assignment.deadline)?.getTime()
+  const assignmentAttempts = attempts.value.filter(item => item.assignment_id === assignment.id)
+  // Незавершённая попытка имеет приоритет, если время ещё не истекло
+  // окончательно: backend разрешает её продолжение (для trainer).
+  const hasUnfinished = assignmentAttempts.some(item => !item.is_finished)
   if (start && current < start) {
     return { label: 'Ещё не открыто', color: 'warning', canStart: false }
   }
   if (deadline && current > deadline) {
-    return { label: 'Время истекло', color: 'error', canStart: false }
+    // Тренажёр: незавершённую попытку можно продолжить после дедлайна,
+    // но новую после дедлайна начать нельзя.
+    if (assignment.mode === 'trainer' && hasUnfinished) {
+      return { label: 'Доступно', color: 'success', canStart: true }
+    }
+    return { label: 'Срок истёк, начать нельзя', color: 'error', canStart: false }
   }
-  const assignmentAttempts = attempts.value.filter(item => item.assignment_id === assignment.id)
-  // Незавершённую попытку всегда можно продолжить, даже если лимит формально
-  // исчерпан: backend возвращает её вместо создания новой (как в карточке).
-  const hasUnfinished = assignmentAttempts.some(item => !item.is_finished)
   if (
     !hasUnfinished
     && assignment.max_attempts != null
