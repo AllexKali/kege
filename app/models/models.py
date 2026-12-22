@@ -456,7 +456,7 @@ class MediaAsset(Base):
     )
     # content — файл условия/варианта, answer — вложение сдачи.
     scope: Mapped[str] = mapped_column(
-        String(16), default="content", server_default="content", nullable=False, index=True
+        String(32), default="content", server_default="content", nullable=False, index=True
     )
     # sha256 содержимого: дедупликация и проверка целостности.
     checksum: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)

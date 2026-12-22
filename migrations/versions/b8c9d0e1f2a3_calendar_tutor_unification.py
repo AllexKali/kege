@@ -276,6 +276,14 @@ def upgrade() -> None:
     )
 
     # 9) media_assets: move tutor_homework_id -> calendar_homework_id, then drop old column
+    # scope был String(16) (e1f2a3b4c5d6), а 'calendar_homework' = 17 символов.
+    op.alter_column(
+        "media_assets",
+        "scope",
+        existing_type=sa.String(length=16),
+        type_=sa.String(length=32),
+        existing_nullable=False,
+    )
     op.execute(
         """
         UPDATE media_assets m
