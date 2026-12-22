@@ -7,25 +7,35 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import can_access_student, is_admin
 from app.api.deps import get_current_user, require_role
 from app.core.database import get_db
 from app.models.models import (
-    CalendarEvent, CalendarEventOverride, CalendarLessonRecord, ParentMessage,
-    StudentReport, StudentReportSnapshot, TeacherGradeScale, User, group_students,
+    Assignment, CalendarEvent, CalendarEventOverride, CalendarHomework, CalendarLessonRecord, Group,
+    ParentMessage, StudentReport, StudentReportSnapshot, TeacherGradeScale,
+    TestAttempt, TestTemplateTask, User, group_students,
 )
 from app.services.attempt_finalizer import finalize_expired_attempts
 from app.services.student_report import build_journal, create_snapshot, payload_hash
-from app.api.calendar import _occurrence_index
+from app.services.attempt_scoring import effective_attempt_score, load_graded_scores_by_attempt
+from app.services.homework_stats import (
+    journal_attempt_fields,
+    load_last_physical_attempts,
+    load_last_stat_eligible_attempts,
+    load_solved_task_ids,
+)
+from app.services.journal_grade_columns import build_grade_columns_payload
+from app.services.stat_eligibility import normalize_mode
+from app.api.calendar import _event_occurrences, _occurrence_index
 
 router = APIRouter(prefix="/api/v1", tags=["Student journal and reports"])
 public_router = APIRouter(prefix="/api/v1/public/reports", tags=["Public reports"])
 _public_hits: dict[str, list[datetime]] = {}
 _SECTIONS = {"results", "task_numbers", "dynamics", "homework", "durations",
-             "attendance", "lesson_work", "parent_message"}
+             "attendance", "lesson_work", "lesson_grades", "parent_message"}
 
 
 def generate_report_token() -> str:
@@ -114,6 +124,194 @@ async def journal(student_id: UUID, date_from: date | None = None, date_to: date
     date_from = date_from or (date_to - timedelta(days=29))
     teacher_id = await _context_teacher(session, user, student_id)
     return await build_journal(session, student_id, date_from, date_to, teacher_id)
+
+
+@router.get("/students/{student_id}/journal/table")
+async def journal_table(
+    student_id: UUID,
+    date_from: date | None = None,
+    date_to: date | None = None,
+    session: AsyncSession = Depends(get_db),
+    user: User = Depends(require_role("teacher")),
+):
+    await _allowed(session, user, student_id)
+    date_to = date_to or datetime.utcnow().date()
+    date_from = date_from or (date_to - timedelta(days=29))
+    if date_from > date_to:
+        raise HTTPException(422, "Некорректный период")
+    start = datetime.combine(date_from, datetime.min.time())
+    end = datetime.combine(date_to + timedelta(days=1), datetime.min.time())
+    teacher_id = await _context_teacher(session, user, student_id)
+
+    # Groups the student belongs to (for group lessons).
+    group_ids = [gid for (gid,) in (await session.execute(
+        select(group_students.c.group_id).where(group_students.c.student_id == student_id)
+    )).all()]
+
+    event_filters = [CalendarEvent.student_id == student_id]
+    if group_ids:
+        event_filters.append(CalendarEvent.group_id.in_(group_ids))
+    events_stmt = select(CalendarEvent).where(or_(*event_filters))
+    if not is_admin(user):
+        # Teacher sees only own individual lessons and lessons of groups they own.
+        own_group_ids = [gid for (gid,) in (await session.execute(
+            select(Group.id).where(Group.teacher_id == user.id, Group.id.in_(group_ids))
+        )).all()] if group_ids else []
+        access_filters = [CalendarEvent.created_by == user.id]
+        if own_group_ids:
+            access_filters.append(CalendarEvent.group_id.in_(own_group_ids))
+        events_stmt = events_stmt.where(or_(*access_filters))
+    events = (await session.execute(events_stmt.order_by(CalendarEvent.starts_at))).scalars().all()
+    event_ids = [e.id for e in events]
+
+    overrides_by_event: dict[int, dict[datetime, CalendarEventOverride]] = {}
+    if event_ids:
+        overrides = (await session.execute(
+            select(CalendarEventOverride).where(CalendarEventOverride.event_id.in_(event_ids))
+        )).scalars().all()
+        for ov in overrides:
+            overrides_by_event.setdefault(ov.event_id, {})[ov.occurrence_start] = ov
+
+    lessons: list[dict] = []
+    for event in events:
+        for occurrence_start, occurrence_end in _event_occurrences(event, start, end):
+            ov = overrides_by_event.get(event.id, {}).get(occurrence_start)
+            if ov and ov.is_cancelled:
+                continue
+            actual_start = ov.starts_at if ov and ov.starts_at is not None else occurrence_start
+            actual_end = ov.ends_at if ov and ov.ends_at is not None else occurrence_end
+            title = (ov.title if ov and ov.title is not None else event.title) or event.event_type
+            lessons.append({
+                "event_id": event.id,
+                "occurrence_start": actual_start.isoformat(),
+                "original_occurrence_start": occurrence_start.isoformat(),
+                "ends_at": actual_end.isoformat() if actual_end else None,
+                "title": title,
+                "event_type": event.event_type,
+                "group_id": event.group_id,
+                "student_id": str(event.student_id) if event.student_id else None,
+            })
+    lessons.sort(key=lambda x: x["occurrence_start"])
+    lesson_keys = {(l["event_id"], l["original_occurrence_start"]) for l in lessons}
+
+    records: list[dict] = []
+    if event_ids:
+        rows = (await session.execute(
+            select(CalendarLessonRecord).where(
+                CalendarLessonRecord.calendar_event_id.in_(event_ids),
+                CalendarLessonRecord.student_id == student_id,
+            )
+        )).scalars().all()
+        for row in rows:
+            key = (row.calendar_event_id, row.occurrence_start.isoformat())
+            if key not in lesson_keys:
+                continue
+            records.append({
+                "student_id": str(row.student_id),
+                "calendar_event_id": row.calendar_event_id,
+                "occurrence_start": row.occurrence_start.isoformat(),
+                "attendance": row.attendance,
+                "grade": row.grade,
+            })
+
+    homework: list[dict] = []
+    homework_status: list[dict] = []
+    if event_ids:
+        hw_rows = (await session.execute(
+            select(CalendarHomework).where(CalendarHomework.event_id.in_(event_ids)).order_by(CalendarHomework.sort_order, CalendarHomework.id)
+        )).scalars().all()
+        active_homework: list[CalendarHomework] = []
+        for hw in hw_rows:
+            key = (hw.event_id, hw.occurrence_start.isoformat())
+            if key not in lesson_keys:
+                continue
+            homework.append({
+                "id": hw.id,
+                "event_id": hw.event_id,
+                "occurrence_start": hw.occurrence_start.isoformat(),
+                "assignment_id": hw.assignment_id,
+                "variant_id": hw.variant_id,
+                "title": hw.title,
+            })
+            if hw.assignment_id:
+                active_homework.append(hw)
+
+        assignment_ids = sorted({hw.assignment_id for hw in active_homework if hw.assignment_id is not None})
+        assignments_by_id: dict[int, Assignment] = {}
+        total_tasks_by_template: dict[int, int] = {}
+        if assignment_ids:
+            assignments = (await session.execute(
+                select(Assignment).where(Assignment.id.in_(assignment_ids))
+            )).scalars().all()
+            assignments_by_id = {a.id: a for a in assignments}
+            template_ids = {a.test_template_id for a in assignments}
+            if template_ids:
+                total_rows = (await session.execute(
+                    select(TestTemplateTask.test_template_id, func.count())
+                    .where(TestTemplateTask.test_template_id.in_(template_ids))
+                    .group_by(TestTemplateTask.test_template_id)
+                )).all()
+                total_tasks_by_template = {tid: int(cnt) for tid, cnt in total_rows}
+
+        last_eligible = await load_last_stat_eligible_attempts(session, assignment_ids, [student_id])
+        last_physical = await load_last_physical_attempts(session, assignment_ids, [student_id])
+        selected_attempt_ids = [a.id for a in last_eligible.values()]
+        solved_task_ids = await load_solved_task_ids(session, selected_attempt_ids)
+        graded_scores = await load_graded_scores_by_attempt(
+            session,
+            [a.id for a in last_eligible.values() if a.finished_at is None],
+        )
+
+        for hw in active_homework:
+            assignment = assignments_by_id.get(hw.assignment_id)
+            if not assignment:
+                continue
+            total_tasks = total_tasks_by_template.get(assignment.test_template_id, 0)
+            mode = normalize_mode(assignment.mode)
+            attempt = last_eligible.get((assignment.id, student_id))
+            physical_attempt = last_physical.get((assignment.id, student_id))
+            solved_tasks = len(solved_task_ids.get(attempt.id, ())) if attempt else 0
+            submitted = False
+            on_time = False
+            if attempt:
+                due = hw.occurrence_start
+                completed = total_tasks > 0 and solved_tasks >= total_tasks
+                submitted = completed
+                on_time = (attempt.finished_at <= due if attempt.finished_at else True) if completed else False
+            attempt_fields = journal_attempt_fields(physical_attempt, mode)
+            homework_status.append({
+                "homework_id": hw.id,
+                "student_id": str(student_id),
+                "total_tasks": int(total_tasks),
+                "solved_tasks": int(solved_tasks),
+                "submitted": submitted,
+                "on_time": on_time,
+                "score": effective_attempt_score(attempt, mode, graded_scores.get(attempt.id)) if attempt is not None else None,
+                **attempt_fields,
+            })
+
+    scale = await session.scalar(select(TeacherGradeScale).where(TeacherGradeScale.teacher_id == teacher_id))
+    scale_min = scale.min_value if scale else 1
+    scale_max = scale.max_value if scale else 5
+    lesson_dt_keys = {(int(l["event_id"]), datetime.fromisoformat(l["original_occurrence_start"])) for l in lessons}
+    grade_payload = await build_grade_columns_payload(session, lesson_dt_keys, [student_id], scale_min, scale_max)
+
+    student = await session.get(User, student_id)
+    return {
+        "student": {
+            "id": str(student_id),
+            "username": student.username if student else None,
+            "display_name": student.username if student else str(student_id),
+        },
+        "period_from": date_from.isoformat(),
+        "period_to": date_to.isoformat(),
+        "scale": {"min_value": scale_min, "max_value": scale_max},
+        "lessons": lessons,
+        "records": records,
+        "homework": homework,
+        "homework_status": homework_status,
+        **grade_payload,
+    }
 
 
 @router.put("/students/{student_id}/journal/scale")

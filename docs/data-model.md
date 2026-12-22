@@ -59,23 +59,32 @@
 | **Рубрика / критерий** | `rubrics`, `rubric_criteria` | Описание критериев проверки для развёрнутых ответов (Часть 2). |
 | **Шкала перевода** | `score_scales`, `score_scale_settings` | Перевод первичного балла в тестовый (0–100) по предмету и году. |
 | **Стимул** | `stimuli` | Вспомогательный материал (текст, изображение) к задаче. |
-| **Журнал и отчёт родителю** | `teacher_grade_scales`, `calendar_lesson_records`, `parent_messages`, `student_reports`, `student_report_snapshots` | Индивидуальный журнал ученика и неизменяемая публичная публикация. |
+| **Журнал и отчёт родителю** | `teacher_grade_scales`, `calendar_lesson_records`, `calendar_lesson_grade_columns`, `calendar_lesson_grade_cells`, `parent_messages`, `student_reports`, `student_report_snapshots` | Индивидуальный журнал ученика, табличный журнал учителя и неизменяемая публичная публикация. |
 | **Кабинет репетитора** | `tutor_settings`, `tutor_packages`, `tutor_payments` + календарные `calendar_events`/`calendar_event_overrides`/`calendar_lesson_records`/`calendar_homework` | Личный учёт преподавателя: пакеты/оплаты/настройки отдельно; занятия, посещаемость и ДЗ — единый источник истины в календаре. |
 
 ### 3.14. Индивидуальный журнал и отчёт
 
 `calendar_lesson_records` хранит посещение и оценку для пары
 `calendar_event_id + occurrence_start + student_id`; допустимы `present`,
-`absent`, `late`, `excused`. Шкала учителя по умолчанию 1–5 хранится в
+`absent`, `late`, `excused`, `sick`, `not_marked`. Шкала учителя по умолчанию 1–5 хранится в
 `teacher_grade_scales`. `parent_messages` содержит одно актуальное сообщение
 учителя ученику.
+
+`calendar_lesson_grade_columns` хранит дополнительные оценочные колонки табличного журнала учителя,
+привязанные к конкретному вхождению занятия (`calendar_event_id + occurrence_start`): название,
+порядок, опциональный min/max (иначе используется `teacher_grade_scales`), опциональная привязка
+к `assignments` (`source_kind='assignment'`). `calendar_lesson_grade_cells` хранит ручные оценки
+учеников по таким колонкам (`manual`), уникально по `(column_id, student_id)`. Для
+assignment-колонок значения вычисляются на чтении по последней stat-eligible попытке и не
+кэшируются в `grade_cells`.
 
 `student_reports` хранит только SHA-256 публичного токена (`token_hash`),
 срок/отзыв публикации и `hidden_at` (soft-delete/скрытие из списка журнала:
 сам отчёт и снимок не удаляются физически). Открытый токен показывается один
 раз в ответе на создание отчёта и в БД не сохраняется. `student_report_snapshots`
 содержит рассчитанный JSONB-снимок и его SHA-256; внешний ключ и триггер БД
-запрещают изменение или удаление снимка.
+запрещают изменение или удаление снимка. В `sections_visibility` добавлен
+additive-ключ `lesson_grades` (старые снимки остаются читаемыми).
 
 ---
 

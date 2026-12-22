@@ -250,6 +250,43 @@ export interface GroupJournalHomeworkStatus {
   stat_eligible?: boolean
 }
 
+/** Колонка оценок за конкретное занятие (occurrence). */
+export interface JournalGradeColumn {
+  id: string
+  event_id: number
+  occurrence_start: string
+  title: string
+  sort_order: number
+  min_value: number | null
+  max_value: number | null
+  assignment_id: number | null
+  source_kind: 'manual' | 'assignment'
+  effective_min_value: number
+  effective_max_value: number
+}
+
+/** Ручная оценка ученика в дополнительной колонке. */
+export interface JournalGradeCell {
+  column_id: string
+  student_id: string
+  value: number | null
+  source: 'manual' | 'assignment'
+  updated_at: string | null
+}
+
+/** Вычисленный результат по колонке, привязанной к Assignment. */
+export interface JournalAssignmentResult {
+  column_id: string
+  student_id: string
+  score: number | null
+  max_score: number | null
+  attempt_id: string | null
+  finished_at: string | null
+  status: 'not_started' | 'in_progress' | 'live_only' | 'finished'
+  mode: AssignmentMode | null
+  is_live_only: boolean
+}
+
 export interface GroupJournal {
   group: { id: number, name: string }
   period_from: string
@@ -260,6 +297,24 @@ export interface GroupJournal {
   records: GroupJournalRecord[]
   homework: GroupJournalHomework[]
   homework_status: GroupJournalHomeworkStatus[]
+  grade_columns?: JournalGradeColumn[]
+  grade_cells?: JournalGradeCell[]
+  assignment_results?: JournalAssignmentResult[]
+}
+
+/** Табличный журнал одного ученика (индивидуальный + групповые занятия). */
+export interface StudentJournalTable {
+  student: { id: string, username: string }
+  period_from: string
+  period_to: string
+  scale: { min_value: number, max_value: number }
+  lessons: GroupJournalLesson[]
+  records: GroupJournalRecord[]
+  homework: GroupJournalHomework[]
+  homework_status: GroupJournalHomeworkStatus[]
+  grade_columns?: JournalGradeColumn[]
+  grade_cells?: JournalGradeCell[]
+  assignment_results?: JournalAssignmentResult[]
 }
 
 export interface VariantResponse {
@@ -1813,7 +1868,7 @@ export interface StudentJournal {
   task_numbers: StudentJournalTaskNumber[]
   task_activity?: StudentJournalTaskActivity[]
   dynamics: StudentJournalDynamicsPoint[]
-  /** Опционально: старые snapshots/ответы могли не содержать поле. */
+  /** Необязательное: старые snapshots/ответы могли не содержать поле. */
   daily_dynamics?: StudentJournalDailyDynamicsPoint[]
   homework: StudentJournalHomework[]
   durations: StudentJournalDuration[]
@@ -1821,11 +1876,18 @@ export interface StudentJournal {
   lesson_work: {
     records: StudentJournalAttendance[]
     scale: { min: number, max: number }
+    /** Каноническое имя (backend). */
+    grade_columns?: JournalGradeColumn[]
+    grade_cells?: JournalGradeCell[]
+    /** Алиасы для обратной совместимости со старыми снапшотами. */
+    columns?: JournalGradeColumn[]
+    cells?: JournalGradeCell[]
+    assignment_results?: JournalAssignmentResult[]
   }
   parent_message: string | null
 }
 export type JournalSection = 'results' | 'task_numbers' | 'dynamics' | 'homework'
-  | 'durations' | 'attendance' | 'lesson_work' | 'parent_message'
+  | 'durations' | 'attendance' | 'lesson_work' | 'lesson_grades' | 'parent_message'
 export interface StudentReportListItem {
   id: string
   period_from: string

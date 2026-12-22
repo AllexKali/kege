@@ -89,7 +89,7 @@ const reportToken = ref('')
 const reportExpiry = ref('')
 const reportSections = ref<Record<JournalSection, boolean>>({
   results: true, task_numbers: true, dynamics: true, homework: true,
-  durations: true, attendance: true, lesson_work: true, parent_message: true
+  durations: true, attendance: true, lesson_work: true, lesson_grades: true, parent_message: true
 })
 const reportBusy = ref(false)
 const reportOrigin = import.meta.client ? window.location.origin : ''
@@ -100,6 +100,7 @@ const journalSections: { key: JournalSection, label: string }[] = [
   { key: 'homework', label: 'Домашние задания и сроки' },
   { key: 'attendance', label: 'Посещение' },
   { key: 'lesson_work', label: 'Работа на занятиях' },
+  { key: 'lesson_grades', label: 'Оценки за занятия (колонки)' },
   { key: 'parent_message', label: 'Сообщение родителю' }
 ]
 
@@ -157,6 +158,17 @@ async function loadJournal() {
       calendarApi.list(journalFrom.value, calendarToForApi),
       journalApi.reports(studentId.value)
     ])
+    // Нормализация имён колонок оценок (backend: grade_columns/grade_cells).
+    const lw = current.lesson_work
+    if (lw) {
+      if (!lw.grade_columns && lw.columns) lw.grade_columns = lw.columns
+      if (!lw.grade_cells && lw.cells) lw.grade_cells = lw.cells
+    }
+    const prevLw = old.lesson_work
+    if (prevLw) {
+      if (!prevLw.grade_columns && prevLw.columns) prevLw.grade_columns = prevLw.columns
+      if (!prevLw.grade_cells && prevLw.cells) prevLw.grade_cells = prevLw.cells
+    }
     journal.value = current
     previousJournal.value = old
     scaleMin.value = current.lesson_work.scale.min
@@ -178,7 +190,7 @@ async function loadJournal() {
 
 async function saveScale() {
   try {
-    await journalApi.scale(studentId.value, scaleMin.value, scaleMax.value)
+    await journalApi.saveScale(scaleMin.value, scaleMax.value)
     toast.add({ title: 'Шкала сохранена', color: 'success' })
   } catch (err) { toast.add({ title: 'Не удалось сохранить шкалу', description: apiErrorMessage(err), color: 'error' }) }
 }
@@ -1471,6 +1483,25 @@ watch(studentId, async () => {
                   size="xs"
                   :style="{ borderColor: gradeColor(lessonRecord(lesson)?.grade, scaleMin, scaleMax), color: gradeColor(lessonRecord(lesson)?.grade, scaleMin, scaleMax) }"
                 />
+
+                <template v-if="((journal?.lesson_work?.grade_columns ?? journal?.lesson_work?.columns)?.length || 0) > 0">
+                  <div
+                    v-for="col in (journal?.lesson_work?.grade_columns ?? journal?.lesson_work?.columns ?? []).filter((c) => c.event_id === lesson.event_id && c.occurrence_start === lesson.occurrence_start)"
+                    :key="col.id"
+                    class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-1 text-xs"
+                  >
+                    <span class="text-slate-500">{{ col.title }}:</span>
+                    <span
+                      v-if="col.source_kind === 'manual'"
+                      class="font-medium"
+                      :style="{ color: gradeColor((journal?.lesson_work?.grade_cells ?? journal?.lesson_work?.cells ?? []).find((c) => c.column_id === col.id)?.value ?? null, col.effective_min_value, col.effective_max_value) }"
+                    >{{ (journal?.lesson_work?.grade_cells ?? journal?.lesson_work?.cells ?? []).find((c) => c.column_id === col.id)?.value ?? '—' }}</span>
+                    <span
+                      v-else
+                      class="font-medium"
+                    >{{ (() => { const r = (journal?.lesson_work?.assignment_results || []).find((x) => x.column_id === col.id); if (!r || r.status === 'not_started') return '—'; if (r.score == null) return r.status; return r.max_score != null ? (String(r.score) + '/' + String(r.max_score)) : String(r.score) })() }}</span>
+                  </div>
+                </template>
               </div>
             </div>
             <p

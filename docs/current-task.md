@@ -360,3 +360,267 @@ Frontend:
 - **Журнал**: расширение CHECK и union типов обратно-совместимо; старые снимки не меняются.
 - **Групповая посещаемость для recurring**: не материализовать массово; создавать записи лениво. Это избегает взрыва строк.
 - **Кодировка docs/current-task.md**: существующий раздел дельты выше повреждён (mojibake/`?`) — не трогать, чтобы не потерять контент; настоящий план зафиксирован в этом разделе.
+
+## Дельта (согласовано): Журнал учителя (табличный)
+
+Пользователь подтвердил: «Да. Все так. согласовано».
+
+### Цель
+Переделать существующую вкладку «Журнал» (`/dashboard/journal`, журнал учителя) в классический табличный школьный журнал: ученики × занятия/колонки оценок, с цветовой индикацией и ручным управлением колонками.
+
+### Режимы просмотра
+- Переключатель `Группа` / `Ученик`.
+- `Группа`: выбирается группа; строки = ученики группы, столбцы = колонки по занятиям группы.
+- `Ученик`: выбирается ученик (в т.ч. без группы); таблица строится по занятиям этого ученика (индивидуальные + занятия групп, где он состоит).
+
+### Колонки и оценки
+- Все оценочные колонки привязаны к занятию (вхождению). Главное — связь с датой занятия.
+- У одного занятия может быть 0..N колонок оценок.
+- Учитель может добавлять колонки вручную: название (свободный текст, например «Урок/ДЗ/Самостоятельная/Проект»), привязка к занятию/дате. Одна дата/занятие может иметь несколько колонок.
+- В ячейке: посещаемость/оценка (для учебных колонок) или оценка (для добавленных колонок). Ручной ввод оценки учителем.
+- Вариант B: колонку можно опционально привязать к назначению (`Assignment`) — тогда балл/результат ученика по этому назначению подтягивается автоматически и показывается в ячейке (вместе с ручной оценкой без потери данных).
+
+### Шкала оценок
+- Общая шкала учителя настраивается в этом журнале (настройка шкалы переносится из журнала ученика сюда; источник общий).
+- Для колонки можно опционально задать свою шкалу min–max; если не задана — используется общая шкала учителя.
+
+### Цветовая индикация
+- `present/был` — зелёный; `late/опоздал` — жёлтый; `absent/не был` — красный; `excused/уваж. причина` — синий; `sick/болеет` — серый; `not_marked/не отмечен` — нейтральный.
+- Числовые оценки по порогам не раскрашиваются в MVP.
+
+### Отчёт для родителя
+- Все оценки из журнала учителя за период отчёта (и оценка за занятие, и оценки из добавленных колонок) попадают в отчёт для родителя в понятном виде: дата/занятие, название колонки, оценка; если колонка привязана к назначению — показывать подтянутое значение. Существующие данные отчёта не ломать.
+
+### Ограничения
+- Не ломать существующие посещаемость/оценки/журнал ученика/отчёты.
+- Связь с занятиями календаря обязательна.
+- Экспорт/печать, веса/формулы итогов — вне MVP.
+## Технический план (дельта: журнал учителя табличный)
+
+### 0. База и ограничения
+
+- Текущий head Alembic: `b8c9d0e1f2a3` (`calendar_tutor_unification`, down_revision `a7b8c9d0e1f2`). Новая миграция — линейная, `down_revision = 'b8c9d0e1f2a3'`, один новый head.
+- Не ломаем существующий журнал: `CalendarLessonRecord.attendance/grade/comment`, `TeacherGradeScale` (одна шкала на учителя), текущие endpoints `GET/PUT /api/v1/groups/{id}/journal` (чтение/запись lesson record) и `GET/PUT /api/v1/students/{id}/journal*`, student report builder/snapshot (`build_journal/create_snapshot`), `dashboard/students/[id].vue`.
+- "Оценка за занятие" уже хранится в `CalendarLessonRecord.grade`. Для совместимости она остаётся источником истины и отображается как встроенная колонка "Оценка за занятие" (не дублируется в новых таблицах). Новые таблицы — только для дополнительных N колонок.
+- Данные нормализованные (не JSON blob): отдельные таблицы определения колонок и значений ячеек.
+
+### 1. Модель данных
+
+#### 1.1. `calendar_lesson_grade_columns` (новая таблица)
+
+Одна строка = одна дополнительная колонка оценок для конкретного занятия (occurrence).
+
+| Поле | Тип | Ограничения / смысл |
+|---|---|---|
+| `id` | `UUID` PK | `default=uuid4`. |
+| `calendar_event_id` | `Integer FK calendar_events.id ON DELETE CASCADE` | Привязка к занятию. Индекс. |
+| `occurrence_start` | `DateTime NOT NULL` | Привязка к occurrence (как в `CalendarLessonRecord`/`CalendarHomework`). |
+| `teacher_id` | `UUID FK users.id ON DELETE CASCADE NOT NULL` | Владелец/создатель колонки (для доступа и аудита). Индекс. |
+| `title` | `String(120) NOT NULL` | Название колонки ("ДЗ", "Пробник", "Устный ответ" и т.п.). |
+| `sort_order` | `Integer NOT NULL default=0` | Порядок отображения. |
+| `min_value` | `Integer NULL` | Опциональный min колонки. Если NULL — используется шкала учителя `TeacherGradeScale`. |
+| `max_value` | `Integer NULL` | Опциональный max колонки. Если NULL — используется шкала учителя. |
+| `assignment_id` | `Integer FK assignments.id ON DELETE SET NULL NULL` | Опциональная привязка к назначению для автоподтягивания балла. Индекс. |
+| `source_kind` | `String(16) NOT NULL default='manual'` | `manual` \| `assignment`. CHECK. |
+| `created_at` | `DateTime NOT NULL default=utcnow` |  |
+| `updated_at` | `DateTime NOT NULL default=utcnow` |  |
+
+Индексы/ограничения:
+- `Index('ix_calendar_lesson_grade_columns_event_occurrence', 'calendar_event_id', 'occurrence_start')`.
+- `CheckConstraint("source_kind IN ('manual','assignment')", name='ck_calendar_lesson_grade_columns_source_kind')`.
+- `CheckConstraint('(min_value IS NULL) = (max_value IS NULL)', name='ck_calendar_lesson_grade_columns_min_max_pair')` (min/max задаются парой; частичная настройка запрещена).
+- `CheckConstraint('min_value IS NULL OR min_value <= max_value', name='ck_calendar_lesson_grade_columns_min_le_max')`.
+- `CheckConstraint("(source_kind != 'assignment') OR (assignment_id IS NOT NULL)", name='ck_calendar_lesson_grade_columns_assignment_source')`.
+
+MVP-дефолт: колонка привязана к occurrence (а не к master event), т.к. у recurring занятий домашка/результаты могут отличаться по датам; это совпадает с текущей моделью `CalendarLessonRecord/CalendarHomework`.
+
+#### 1.2. `calendar_lesson_grade_cells` (новая таблица)
+
+Одна строка = оценка/балл одного ученика по одной дополнительной колонке.
+
+| Поле | Тип | Ограничения / смысл |
+|---|---|---|
+| `id` | `UUID` PK |  |
+| `column_id` | `UUID FK calendar_lesson_grade_columns.id ON DELETE CASCADE NOT NULL` | Индекс. |
+| `student_id` | `UUID FK users.id ON DELETE CASCADE NOT NULL` | Индекс. |
+| `teacher_id` | `UUID FK users.id ON DELETE CASCADE NOT NULL` | Кто выставил/последний изменил (аудит/доступ). |
+| `value` | `Integer NULL` | Ручная оценка (manual). |
+| `score_raw` | `Float NULL` | Резерв (не используется в MVP). |
+| `attempt_id` | `UUID FK test_attempts.id ON DELETE SET NULL NULL` | Резерв (не используется в MVP). |
+| `source` | `String(16) NOT NULL default='manual'` | `manual` \| `assignment`. CHECK. |
+| `updated_at` | `DateTime NOT NULL default=utcnow` |  |
+
+Ограничения:
+- `UniqueConstraint('column_id', 'student_id', name='uq_calendar_lesson_grade_cell_column_student')`.
+- `CheckConstraint("source IN ('manual','assignment')", name='ck_calendar_lesson_grade_cells_source')`.
+
+MVP-дефолт по хранению assignment-значения: **не хранить обязательный кеш**, считать на чтении (`GET journal`) по `assignment_id + student_id`. Таблица `grade_cells` используется для ручных колонок (`source='manual'`, `value` задаётся учителем). Для assignment-колонок API возвращает вычисленное поле в `assignment_results` (`score/max_score/attempt_id/status`); строка в `grade_cells` не создаётся. Это исключает рассинхрон. (Будущее расширение: ручной override поверх автоподтягивания — не в этой дельте.)
+
+### 2. Связь с существующим журналом
+
+- `CalendarLessonRecord` (существующая): без изменения семантики. `attendance` + `grade` (оценка за занятие) + `comment` остаются. `TeacherGradeScale` остаётся общей шкалой учителя.
+- Встроенная колонка "Оценка за занятие" в табличном UI = `CalendarLessonRecord.grade`, лимиты = `TeacherGradeScale` (или дефолт 1..5). Отдельную запись в `calendar_lesson_grade_columns` для неё не создаём.
+- Дополнительные колонки = `calendar_lesson_grade_columns` + (для manual) `calendar_lesson_grade_cells`.
+- `TeacherGradeScale` настраивается в журнале учителя (новый UI-блок в `dashboard/journal.vue`) и продолжает читаться/сохраняться существующим endpoint `PUT /api/v1/students/{id}/journal/scale` (compat) + новый teacher-scoped endpoint (см. API). Источник один — таблица `teacher_grade_scales`.
+
+### 3. API
+
+#### 3.1. Шкала учителя (общий источник)
+
+- `GET /api/v1/journal/scale` (teacher/admin) -> `{min_value,max_value}` текущего учителя (`TeacherGradeScale`, дефолт 1..5).
+- `PUT /api/v1/journal/scale` (teacher/admin) body `{min_value,max_value}` -> upsert `TeacherGradeScale` для `current_user.id`.
+- Compat: существующий `PUT /api/v1/students/{student_id}/journal/scale` оставить как есть (используется `students/[id].vue`), внутренне тот же upsert по teacher_id.
+
+#### 3.2. Табличный журнал группы
+
+Расширить `GET /api/v1/groups/{group_id}/journal` (существующий путь, additive):
+- добавить в ответ `grade_columns: [...]`, `grade_cells: [...]`, `assignment_results: [...]`.
+- `grade_columns`: колонки для lesson keys в выбранном периоде. Поля: `id, event_id, occurrence_start, title, sort_order, min_value, max_value, assignment_id, source_kind, effective_min_value, effective_max_value`.
+- `grade_cells`: только manual-ячейки для возвращённых колонок и студентов группы. Поля: `column_id, student_id, value, source, updated_at`.
+- `assignment_results`: вычисленные значения для `source_kind='assignment'`. Поля: `column_id, student_id, score, max_score, attempt_id, finished_at, status, mode, is_live_only`.
+
+Существующие поля (`lessons/records/homework/homework_status/scale/students/group/period_*`) не менять.
+
+#### 3.3. Табличный журнал ученика (индивидуальные + групповые)
+
+Новый endpoint:
+- `GET /api/v1/students/{student_id}/journal/table?date_from=&date_to=` (teacher/admin, доступ через `can_access_student`).
+- Возвращает тот же табличный shape, что group journal: `{student:{id,username}, period_from, period_to, scale, lessons, records, grade_columns, grade_cells, assignment_results, homework, homework_status}`.
+- `lessons` включает:
+  - индивидуальные `CalendarEvent` где `student_id == target` и событие доступно текущему учителю (`created_by == current_user` или admin);
+  - групповые `CalendarEvent` где `group_id` в группах ученика, доступных текущему учителю (teacher owns group / admin).
+- `records`/`homework`/колонки/ячейки фильтруются по этим lesson keys.
+- Это покрывает режим "ученик" в UI журнала учителя без поломки существующего `/students/{id}/journal` (агрегированный отчёт/профиль).
+
+Compat: `GET /api/v1/students/{id}/journal` не менять; при необходимости только additive read.
+
+#### 3.4. CRUD колонок и upsert ячеек
+
+Все endpoints требуют `require_role('teacher')` и проверку доступа.
+
+- `POST /api/v1/journal/columns`
+  body: `{event_id:int, occurrence_start:datetime, title:str, sort_order?:int=0, min_value?:int|null, max_value?:int|null, assignment_id?:int|null, source_kind?:'manual'|'assignment'}`.
+  Проверки: событие существует; teacher имеет доступ (`event.created_by == current_user` или admin); если `assignment_id` задан — проверить доступ учителя к assignment и совместимость предмета/контекста (MVP: доступ достаточно). Для `source_kind='assignment'` требовать `assignment_id`. Возвращает созданную колонку.
+
+- `PATCH /api/v1/journal/columns/{column_id}`
+  body: частичное обновление `title/sort_order/min_value/max_value/assignment_id/source_kind` (с той же валидацией).
+  Проверка owner/access.
+
+- `DELETE /api/v1/journal/columns/{column_id}`
+  Удаляет колонку (CASCADE удалит manual cells). Ответ `{deleted:true}`.
+
+- `PUT /api/v1/journal/columns/{column_id}/cells/{student_id}`
+  body: `{value: int|null}`.
+  Только для `source_kind='manual'`. Проверки: доступ к колонке; `can_access_student`; ученик относится к событию (член группы события или student события); значение в пределах effective min/max колонки (`column.min/max` или `TeacherGradeScale`). Upsert в `calendar_lesson_grade_cells`, `source='manual'`, `teacher_id=current_user.id`.
+  Ответ: `{column_id, student_id, value, updated_at}`.
+
+- Для assignment-колонок upsert нет (read-only computed).
+
+Рекомендуемые места в коде: новый роутер `app/api/journal.py` (`prefix='/api/v1/journal', tags=['Journal']`) для scale/columns/cells; табличные read endpoints можно разместить в `groups.py` (расширение существующего) и `student_reports.py` / отдельном `journal.py` (для `/students/{id}/journal/table`). Важно не ломать существующие префиксы.
+
+#### 3.5. Подтягивание результата из Assignment (фиксированный дефолт)
+
+Для колонок `source_kind='assignment'`:
+- источник студентов: те же student_ids, что в журнале (группа или конкретный ученик).
+- выбор попытки: **последняя stat-eligible попытка** по `started_at desc` (`load_last_stat_eligible_attempts`). Это фиксированный дефолт (без режима "лучший балл" в MVP).
+- балл: `effective_attempt_score(attempt, mode, graded_scores_by_attempt.get(attempt.id))` (тот же helper, что journal/homework).
+- `max_score`: сумма максимальных баллов варианта назначения (`TestTemplate` -> tasks/max points). MVP: считать через существующий подсчёт total/max для варианта (или через template tasks total points cache); если точный max недоступен — вернуть `max_score=null`, показывать только сырой score.
+- отсутствие stat-eligible попытки: `score=null`, `status` из последней physical попытки (`not_started`/`in_progress`/`live_only`/`finished`), `is_live_only` по существующей логике.
+- Нормализация в оценку по шкале: **не выполняется в MVP**. Показывается сырой балл (`score`/`max_score`) и статус.
+
+### 4. Отчёт родителя (`app/services/student_report.py`)
+
+- `build_journal(...)` расширить аддитивно:
+  - вычислить lesson occurrences в периоде (уже есть через `CalendarLessonRecord`/homework); дополнительно выбрать `calendar_lesson_grade_columns` по `(event_id, occurrence_start)` в периоде для данного student context.
+  - вернуть `grade_columns`, `grade_cells` (manual), `assignment_results`.
+  - `lesson_work` расширить до `{records, scale, columns, cells, assignment_results}` (старые `records/scale` остаются).
+  - существующие ключи `results/task_numbers/task_activity/dynamics/daily_dynamics/homework/durations/attendance/lesson_work/parent_message` не удалять/не переименовывать.
+- `build_snapshot_payload(...)`:
+  - `lesson_work` секция (существующая) копирует расширенный объект целиком — совместимо.
+  - добавить секцию видимости `lesson_grades` (additive). Валидация/рендер:
+    - если включена `lesson_grades` или `lesson_work`, включать расширенный `lesson_work` с колонками;
+    - `lesson_grades` в `visibility` по умолчанию отсутствует в старых отчётах => трактуется как false/не выбрано, старые отчёты не меняются.
+  - В `StudentReport.sections_visibility` допустимы старые и новый ключ.
+- `app/api/student_reports.py`: расширить `_SECTIONS` на `lesson_grades`.
+- Frontend `report/[token].vue`: отображать колонки/ячейки внутри блока lesson_work при наличии.
+
+### 5. Frontend
+
+#### 5.1. Типы и API
+
+- `frontend/app/types/api.ts`:
+  - расширить `GroupJournal` полями `grade_columns`, `grade_cells`, `assignment_results`.
+  - новые интерфейсы: `JournalGradeColumn`, `JournalGradeCell`, `JournalAssignmentResult`, `StudentJournalTable` (или reuse `GroupJournal` shape + `student`).
+  - расширить `JournalSection` на `'lesson_grades'`.
+  - расширить `StudentJournal.lesson_work` на `{records, scale, columns?:JournalGradeColumn[], cells?:JournalGradeCell[], assignment_results?:JournalAssignmentResult[]}`.
+- `frontend/app/composables/useGroupsApi.ts`: типизированный расширенный ответ journal.
+- `frontend/app/composables/useStudentReportsApi.ts`:
+  - добавить `journalTable(studentId, dateFrom, dateTo)` -> `GET /api/v1/students/{id}/journal/table`.
+  - добавить `getScale()` / `saveScale(min,max)` -> `/api/v1/journal/scale`.
+  - добавить `createColumn`, `updateColumn`, `deleteColumn`, `upsertManualCell`.
+  - старые методы оставить.
+
+#### 5.2. `dashboard/journal.vue` (основная переделка)
+
+- Режимы: `Группа` / `Ученик` (переключатель).
+  - Группа: выбор группы + период -> `groupsApi.journal(groupId, from, to)` (как сейчас).
+  - Ученик: выбор ученика + период -> `reportsApi.journalTable(studentId, from, to)`. MVP-выбор ученика: из состава выбранной группы (без нового глобального поиска), с явным empty-state.
+- Таблица:
+  - режим Группа: строки = ученики, колонки = занятия (как сейчас), но ячейка занятия расширяется: `Посещаемость`, `Оценка за занятие` (существующие) + доп. колонки этого occurrence.
+  - режим Ученик: строки = занятия (lesson occurrences), колонки = `Посещаемость`, `Оценка за занятие`, доп. колонки занятия; отображается один ученик.
+  - Кнопка "+ колонка" в заголовке/контексте занятия (teacher/admin) -> модалка: название, min/max (опц., пара), источник (`manual`/`assignment`), выбор назначения (для assignment).
+  - Manual-ячейка: input number с min/max, цветовая индикация (`gradeColor`).
+  - Assignment-ячейка: read-only badge `score/max` или `—`, цвет по доле `score/max_score` (если есть), иначе нейтральный.
+  - Редактирование/удаление колонки через меню в заголовке колонки.
+- Цветовая индикация: reuse `frontend/app/utils/gradeColor.ts`. Для assignment-баллов без шкалы — утилита `scoreColor(score,max)`.
+- Шкала учителя: блок настройки шкалы в `dashboard/journal.vue` (общий источник) через `/api/v1/journal/scale`. Вынести общий компонент `JournalScaleSettings.vue` и переиспользовать в `students/[id].vue`.
+
+#### 5.3. `dashboard/students/[id].vue`
+
+- Не ломать существующий журнал ученика (агрегированные блоки).
+- Блок "Шкала оценок" перевести на общий компонент/API (`/journal/scale`), чтобы настройка была единой с журналом учителя.
+- В lesson_work таблице read-only показать доп. колонки/оценки за период, если `lesson_work.columns/cells/assignment_results` присутствуют.
+
+#### 5.4. Отчёт родителя (frontend)
+
+- `report/[token].vue` / типы: учитывать расширенный `lesson_work` (показать колонки/оценки). Старые payload без полей — как сейчас.
+- Форма создания отчёта в `students/[id].vue`: добавить чекбокс секции `lesson_grades` (default true для новых отчётов).
+
+### 6. Миграция
+
+Файл: `migrations/versions/<rev>_journal_grade_columns.py`
+- `revision = '<new_hex_12>'`, `down_revision = 'b8c9d0e1f2a3'`.
+- `upgrade()`:
+  1. create table `calendar_lesson_grade_columns` + индексы/CHECK/FK.
+  2. create table `calendar_lesson_grade_cells` + unique/index/CHECK/FK.
+- `downgrade()`: drop `calendar_lesson_grade_cells`, then `calendar_lesson_grade_columns`.
+- Data migration не требуется (`CalendarLessonRecord.grade` остаётся).
+
+### 7. Тесты
+
+Backend (pytest):
+- Миграция/цепочка: существующий `tests/test_migrations.py` проходит (1 head).
+- Новый `tests/test_journal_grade_columns.py`:
+  - CRUD колонок: create/list/update/delete, доступ только teacher-owner/admin, проверка assignment access.
+  - Upsert manual cell: значение в пределах min/max (effective scale fallback), доступ к student/event, unique upsert.
+  - GET group journal возвращает additive поля `grade_columns/grade_cells/assignment_results`; старые поля сохранены.
+  - GET student journal table возвращает индивидуальные + групповые занятия.
+  - Assignment-linked column: вычисление балла по последней stat-eligible попытке (фиксированный дефолт), отсутствие попытки -> null.
+  - Совместимость: существующие group/student journal endpoints не сломаны.
+- `tests/test_student_reports.py`: snapshot/journal включает `lesson_work.columns/cells/assignment_results` при наличии; старые поля сохранены; секция `lesson_grades` обрабатывается.
+
+Frontend (Vitest, если затронуты utils/components):
+- `gradeColor`/форматирование для percent-based assignment score.
+- API composable payload shape (unit-level, по существующему паттерну).
+
+### 8. Риски и неоднозначности (зафиксированные MVP-дефолты)
+
+- **Где хранить "N колонок"**: отдельная таблица колонок на occurrence (`calendar_lesson_grade_columns`) + отдельная таблица manual-ячеек (`calendar_lesson_grade_cells`). Не JSON blob.
+- **"Оценка за занятие"**: не мигрируем в новую таблицу, оставляем `CalendarLessonRecord.grade` как встроенную колонку для полной обратной совместимости.
+- **Assignment auto-pull default**: последняя stat-eligible попытка (`started_at desc`), балл = `effective_attempt_score`; если нет stat-eligible — `null` (не берём live-only как оценку). Это совпадает с текущей логикой журнала/ДЗ.
+- **Manual override для assignment-колонки**: не в MVP (колонка либо manual, либо assignment). Упрощает модель и исключает конфликт источников.
+- **Min/max колонок**: optional; если NULL — fallback на `TeacherGradeScale` учителя. Задаются только парой.
+- **Масштаб UI**: режим "Группа" сохраняет текущую матрицу (ученики x занятия) с расширяемыми подколонками; режим "Ученик" показывает занятия ученика (индивидуальные+групповые) с теми же колонками. Минимальный риск для текущего группового сценария.
+- **Производительность**: выборка колонок/ячеек ограничена period + lesson keys + student ids; вычисление assignment результатов батчится через существующие `load_last_stat_eligible_attempts`/`load_graded_scores_by_attempt`.
+- **Совместимость отчёта**: расширяем `lesson_work` аддитивно; новый section key `lesson_grades` трактуется как отсутствующий в старых отчётах.
+- **Миграция**: только схема (2 таблицы), без data migration.

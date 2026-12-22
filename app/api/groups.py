@@ -26,6 +26,7 @@ from app.services.homework_stats import (
     load_solved_task_ids,
 )
 from app.services.stat_eligibility import normalize_mode
+from app.services.journal_grade_columns import build_grade_columns_payload
 from pydantic import BaseModel, Field, model_validator
 
 router = APIRouter(prefix="/api/v1/groups", tags=["Groups"])
@@ -456,16 +457,30 @@ async def get_group_journal(
                 })
 
     scale = await session.scalar(select(TeacherGradeScale).where(TeacherGradeScale.teacher_id == group.teacher_id))
+    scale_min = scale.min_value if scale else 1
+    scale_max = scale.max_value if scale else 5
+    lesson_dt_keys = {
+        (int(l["event_id"]), datetime.fromisoformat(l["original_occurrence_start"]))
+        for l in lessons
+    }
+    grade_payload = await build_grade_columns_payload(
+        session,
+        lesson_dt_keys,
+        student_ids,
+        scale_min,
+        scale_max,
+    )
     return {
         "group": {"id": group.id, "name": group.name},
         "period_from": date_from.isoformat(),
         "period_to": date_to.isoformat(),
-        "scale": {"min_value": scale.min_value, "max_value": scale.max_value} if scale else {"min_value": 1, "max_value": 5},
+        "scale": {"min_value": scale_min, "max_value": scale_max},
         "students": [{"id": str(s.id), "username": s.username} for s in students],
         "lessons": lessons,
         "records": records,
         "homework": homework,
         "homework_status": homework_status,
+        **grade_payload,
     }
 
 

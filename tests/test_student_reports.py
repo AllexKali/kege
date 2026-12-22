@@ -229,3 +229,51 @@ def test_old_snapshot_payload_without_daily_dynamics_is_valid_shape():
     # No daily_dynamics key - must be treated as absent, not error.
     assert "daily_dynamics" not in legacy
     assert legacy["dynamics"][0]["score"] == 5
+
+def test_snapshot_lesson_grades_section_additive():
+    report = StudentReport(
+        student_id=uuid4(), created_by_id=uuid4(),
+        period_from=datetime.utcnow().date() - timedelta(days=30),
+        period_to=datetime.utcnow().date(),
+        sections_visibility={"lesson_work": True, "lesson_grades": True},
+        token_hash="b" * 64,
+    )
+    payload = student_report.build_snapshot_payload(
+        report,
+        {"results": [], "task_numbers": [], "dynamics": [], "homework": [], "durations": [],
+         "attendance": [], "lesson_work": {"records": [], "scale": {"min": 1, "max": 5},
+         "grade_columns": [{"id": "c1"}], "grade_cells": [], "assignment_results": []},
+         "parent_message": None},
+        {"results": [], "task_numbers": [], "dynamics": [], "homework": [], "durations": [],
+         "attendance": [], "lesson_work": {"records": [], "scale": {"min": 1, "max": 5},
+         "grade_columns": [], "grade_cells": [], "assignment_results": []},
+         "parent_message": None},
+        report.period_from,
+    )
+    assert payload["visibility"]["lesson_grades"] is True
+    assert payload["lesson_work"]["grade_columns"][0]["id"] == "c1"
+
+
+def test_snapshot_legacy_lesson_work_without_lesson_grades_keeps_old_shape():
+    report = StudentReport(
+        student_id=uuid4(), created_by_id=uuid4(),
+        period_from=datetime.utcnow().date() - timedelta(days=30),
+        period_to=datetime.utcnow().date(),
+        sections_visibility={"lesson_work": True},
+        token_hash="c" * 64,
+    )
+    payload = student_report.build_snapshot_payload(
+        report,
+        {"lesson_work": {"records": [{"x": 1}], "scale": {"min": 1, "max": 5},
+         "grade_columns": [{"id": "c1"}], "grade_cells": [{"v": 1}], "assignment_results": [{"a": 1}]}},
+        {"lesson_work": {"records": [], "scale": {"min": 1, "max": 5},
+         "grade_columns": [], "grade_cells": [], "assignment_results": []}},
+        report.period_from,
+    )
+    assert "grade_columns" not in payload["lesson_work"]
+    assert payload["lesson_work"]["records"] == [{"x": 1}]
+
+
+def test_report_visibility_accepts_lesson_grades_section():
+    model = ReportIn(sections_visibility={"lesson_grades": True, "lesson_work": True})
+    assert model.sections_visibility["lesson_grades"] is True

@@ -882,6 +882,89 @@ class CalendarLessonRecord(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
 
+class CalendarLessonGradeColumn(Base):
+    """Дополнительная колонка оценок для конкретного вхождения занятия."""
+
+    __tablename__ = "calendar_lesson_grade_columns"
+    __table_args__ = (
+        Index("ix_calendar_lesson_grade_columns_event_occurrence", "calendar_event_id", "occurrence_start"),
+        CheckConstraint(
+            "source_kind IN ('manual', 'assignment')",
+            name="ck_calendar_lesson_grade_columns_source_kind",
+        ),
+        CheckConstraint(
+            "(min_value IS NULL) = (max_value IS NULL)",
+            name="ck_calendar_lesson_grade_columns_min_max_pair",
+        ),
+        CheckConstraint(
+            "min_value IS NULL OR min_value <= max_value",
+            name="ck_calendar_lesson_grade_columns_min_le_max",
+        ),
+        # assignment_id может стать NULL при ON DELETE SET NULL — это осиротевшая
+        # привязка; API не даёт создать/сохранить assignment-колонку без assignment_id.
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    calendar_event_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("calendar_events.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    occurrence_start: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(120), nullable=False)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    min_value: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    max_value: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    assignment_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("assignments.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_kind: Mapped[str] = mapped_column(
+        String(16), default="manual", server_default="manual", nullable=False
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+    )
+
+
+class CalendarLessonGradeCell(Base):
+    """Оценка ученика по дополнительной колонке (ручная)."""
+
+    __tablename__ = "calendar_lesson_grade_cells"
+    __table_args__ = (
+        UniqueConstraint(
+            "column_id", "student_id",
+            name="uq_calendar_lesson_grade_cell_column_student",
+        ),
+        CheckConstraint(
+            "source IN ('manual', 'assignment')",
+            name="ck_calendar_lesson_grade_cells_source",
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    column_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("calendar_lesson_grade_columns.id", ondelete="CASCADE"),
+        nullable=False, index=True,
+    )
+    student_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    teacher_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    value: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    score_raw: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    attempt_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("test_attempts.id", ondelete="SET NULL"), nullable=True
+    )
+    source: Mapped[str] = mapped_column(
+        String(16), default="manual", server_default="manual", nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+
 class ParentMessage(Base):
     """Одно актуальное сообщение учителя родителю."""
 

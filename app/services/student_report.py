@@ -8,7 +8,7 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.models import (
-    Assignment, CalendarEvent, CalendarHomework, CalendarLessonRecord, Group,
+    Assignment, CalendarEvent, CalendarHomework, CalendarLessonGradeColumn, CalendarLessonRecord, Group,
     ParentMessage, StudentAnswer, StudentReport, Task, TestAttempt, TestTemplate,
     TestTemplateTask, TeacherGradeScale, User, group_students,
 )
@@ -35,6 +35,7 @@ from app.services.stat_eligibility import (
     normalize_mode,
     stat_eligible_sql,
 )
+from app.services.journal_grade_columns import build_grade_columns_payload
 
 
 async def build_journal(
@@ -323,6 +324,42 @@ async def build_journal(
             ) if attempt is not None else None,
             **attempt_fields,
         })
+    lesson_keys: set[tuple[int, datetime]] = set()
+    for r in records:
+        lesson_keys.add((r.calendar_event_id, r.occurrence_start))
+    for hw, _assignment in homework_rows:
+        lesson_keys.add((hw.event_id, hw.occurrence_start))
+    if context_teacher:
+        col_rows = (await session.execute(
+            select(CalendarLessonGradeColumn.calendar_event_id, CalendarLessonGradeColumn.occurrence_start)
+            .join(CalendarEvent, CalendarEvent.id == CalendarLessonGradeColumn.calendar_event_id)
+            .where(
+                CalendarLessonGradeColumn.teacher_id == context_teacher,
+                CalendarLessonGradeColumn.occurrence_start >= start,
+                CalendarLessonGradeColumn.occurrence_start < end,
+                or_(
+                    CalendarEvent.student_id == student_id,
+                    exists(
+                        select(group_students.c.group_id).where(
+                            group_students.c.group_id == CalendarEvent.group_id,
+                            group_students.c.student_id == student_id,
+                        )
+                    ),
+                ),
+            )
+        )).all()
+        for event_id, occ_start in col_rows:
+            lesson_keys.add((int(event_id), occ_start))
+    scale_min = scale.min_value if scale else 1
+    scale_max = scale.max_value if scale else 5
+    grade_payload = await build_grade_columns_payload(
+        session,
+        lesson_keys,
+        [student_id],
+        scale_min,
+        scale_max,
+    )
+
     student = await session.get(User, student_id)
     return {
         "student": {
@@ -334,7 +371,11 @@ async def build_journal(
         "task_activity": task_activity_rows,
         "dynamics": dynamic, "daily_dynamics": daily_dynamics, "homework": homework, "durations": durations,
         "attendance": attendance,
-        "lesson_work": {"records": attendance, "scale": {"min": scale.min_value, "max": scale.max_value} if scale else {"min": 1, "max": 5}},
+        "lesson_work": {
+            "records": attendance,
+            "scale": {"min": scale_min, "max": scale_max},
+            **grade_payload,
+        },
         "parent_message": message.content if message else None,
     }
 
@@ -358,10 +399,14 @@ def build_snapshot_payload(report: StudentReport, current: dict, previous: dict,
                            previous_from: date) -> dict:
     """Формирует payload без доступа к БД; удобно проверять отдельно."""
     visibility = report.sections_visibility or {}
-    selected = {name for name in (
+    section_names = (
         "results", "task_numbers", "dynamics", "homework", "durations",
-        "attendance", "lesson_work", "parent_message",
-    ) if visibility.get(name, False)}
+        "attendance", "lesson_work", "lesson_grades", "parent_message",
+    )
+    selected = {name for name in section_names if visibility.get(name, False)}
+    # lesson_grades подразумевает наличие lesson_work в payload (additive).
+    if "lesson_grades" in selected:
+        selected.add("lesson_work")
     payload = {
         "student": current.get("student", {"id": str(report.student_id)}),
         "period": {"from": report.period_from.isoformat(), "to": report.period_to.isoformat()},
@@ -370,21 +415,33 @@ def build_snapshot_payload(report: StudentReport, current: dict, previous: dict,
             "to": (report.period_from - timedelta(days=1)).isoformat(),
         },
         "generated_at": datetime.utcnow().isoformat(),
-        "visibility": {name: name in selected for name in (
-            "results", "task_numbers", "dynamics", "homework", "durations",
-            "attendance", "lesson_work", "parent_message",
-        )},
+        "visibility": {name: name in selected for name in section_names},
     }
     for name in selected:
-        payload[name] = current[name]
+        if name == "lesson_grades":
+            continue
+        payload[name] = current.get(name)
     if "dynamics" in selected:
         # Новый блок: дневная динамика по всем решениям. Старые снэпшоты без поля.
         payload["daily_dynamics"] = current.get("daily_dynamics", [])
-    payload["comparison"] = {name: previous[name] for name in selected}
+    payload["comparison"] = {name: previous.get(name) for name in selected if name != "lesson_grades"}
     if "dynamics" in selected:
         payload["comparison"]["daily_dynamics"] = previous.get("daily_dynamics", [])
     if "lesson_work" in selected:
-        payload["scale"] = current["lesson_work"]["scale"]
+        lesson_work = current.get("lesson_work", {}) or {}
+        payload["scale"] = lesson_work.get("scale")
+        # Старые/явные отчёты без lesson_grades не получают новые поля колонок.
+        if not visibility.get("lesson_grades", False):
+            legacy = {
+                "records": lesson_work.get("records", []),
+                "scale": lesson_work.get("scale", {"min": 1, "max": 5}),
+            }
+            prev_lw = previous.get("lesson_work", {}) or {}
+            payload["lesson_work"] = legacy
+            payload["comparison"]["lesson_work"] = {
+                "records": prev_lw.get("records", []),
+                "scale": prev_lw.get("scale", {"min": 1, "max": 5}),
+            }
     return payload
 
 

@@ -59,7 +59,9 @@ function attendanceLabel(value: string): string {
     present: 'Был',
     absent: 'Отсутствовал',
     late: 'Опоздал',
-    excused: 'Уважительная причина'
+    excused: 'Уважительная причина',
+    sick: 'Болел',
+    not_marked: 'Не отмечен'
   }[value] ?? value
 }
 
@@ -68,6 +70,8 @@ function attendanceColor(value: string): 'success' | 'warning' | 'error' | 'info
   if (value === 'late') return 'warning'
   if (value === 'absent') return 'error'
   if (value === 'excused') return 'info'
+  if (value === 'sick') return 'neutral'
+  if (value === 'not_marked') return 'neutral'
   return 'neutral'
 }
 
@@ -106,6 +110,29 @@ const lessonRows = computed<LessonRow[]>(() => {
   }
   return [...rows.values()].sort((a, b) => a.occurrenceStart.localeCompare(b.occurrenceStart))
 })
+
+const lessonGradeColumns = computed(() => report.value?.lesson_work?.grade_columns ?? report.value?.lesson_work?.columns ?? [])
+const lessonGradeCells = computed(() => report.value?.lesson_work?.grade_cells ?? report.value?.lesson_work?.cells ?? [])
+const lessonAssignmentResults = computed(() => report.value?.lesson_work?.assignment_results ?? [])
+
+function lessonGradeCellValue(columnId: string) {
+  return lessonGradeCells.value.find(c => c.column_id === columnId)?.value ?? null
+}
+function lessonGradeResult(columnId: string) {
+  return lessonAssignmentResults.value.find(r => r.column_id === columnId)
+}
+function lessonGradeDisplay(column: { id: string, source_kind: string, effective_min_value: number, effective_max_value: number }) {
+  if (column.source_kind === 'assignment') {
+    const r = lessonGradeResult(column.id)
+    if (!r || r.status === 'not_started') return { label: '\u2014', color: undefined as string | undefined }
+    if (r.score == null) return { label: r.status === 'in_progress' ? 'в процессе' : '\u2014', color: undefined as string | undefined }
+    const label = r.max_score != null ? `${r.score}/${r.max_score}` : String(r.score)
+    const color = (r.max_score != null && r.max_score > 0) ? gradeColor(r.score, 0, r.max_score) : undefined
+    return { label, color }
+  }
+  const value = lessonGradeCellValue(column.id)
+  return { label: value == null ? '\u2014' : String(value), color: gradeColor(value, column.effective_min_value, column.effective_max_value) }
+}
 
 const combinedWorkVisible = computed(() => {
   const visibility = report.value?.visibility
@@ -437,6 +464,57 @@ onMounted(async () => {
             >
               Нет данных по занятиям за период.
             </p>
+          </UCard>
+
+          <UCard v-if="(report.visibility.lesson_work || (report.visibility as any).lesson_grades) && ((report.visibility as any).lesson_grades ?? false) && lessonGradeColumns.length">
+            <template #header>
+              <h2 class="font-semibold">
+                Оценки за занятия (доп. колонки)
+              </h2>
+            </template>
+            <div class="overflow-x-auto">
+              <table class="w-full min-w-[28rem] border-collapse text-left text-sm">
+                <thead class="text-xs text-muted">
+                  <tr>
+                    <th class="border-b border-default py-1 pr-3">
+                      Дата занятия
+                    </th>
+                    <th class="border-b border-default py-1 pr-3">
+                      Колонка
+                    </th>
+                    <th class="border-b border-default py-1">
+                      Оценка
+                    </th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr
+                    v-for="col in lessonGradeColumns"
+                    :key="col.id"
+                    class="border-b border-muted/50"
+                  >
+                    <td class="py-2 pr-3 whitespace-nowrap text-muted">
+                      {{ formatDateTime(col.occurrence_start) }}
+                    </td>
+                    <td class="py-2 pr-3">
+                      <div class="font-medium text-highlighted">
+                        {{ col.title }}
+                      </div>
+                      <div class="text-xs text-muted">
+                        {{ col.source_kind === 'assignment' ? 'Назначение' : 'Ручная оценка' }}
+                        <span v-if="col.effective_min_value != null"> · шкала {{ col.effective_min_value }}–{{ col.effective_max_value }}</span>
+                      </div>
+                    </td>
+                    <td class="py-2">
+                      <span
+                        class="inline-flex min-w-10 items-center justify-center rounded-md border border-slate-200 px-2 py-1 text-xs font-medium"
+                        :style="lessonGradeDisplay(col).color ? { color: lessonGradeDisplay(col).color, borderColor: lessonGradeDisplay(col).color } : undefined"
+                      >{{ lessonGradeDisplay(col).label }}</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </UCard>
           <UCard v-if="report.visibility.parent_message && report.parent_message">
             <template #header>
