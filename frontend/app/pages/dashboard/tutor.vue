@@ -80,7 +80,7 @@ async function loadDirectory() {
   directoryError.value = ''
   try {
     const [userList, groupList, packageList, lessonList] = await Promise.all([
-      usersApi.list({ role: 'student', limit: 500 }),
+      usersApi.list({ role: 'student', limit: 200 }),
       groupsApi.list(),
       api.packages(true),
       api.lessons(defaultTutorLessonsFilters()).catch(() => [] as TutorLesson[])
