@@ -215,9 +215,9 @@ def upgrade() -> None:
                         lesson_type, lesson_status, duration_minutes
                     ) VALUES (
                         r.teacher_id, r.group_id, r.student_id,
-                        'Домашнее задание', 'Занятие',
+                        'Домашнее задание', 'Домашнее задание',
                         ev_occ, ev_occ, r.comment, 'blue', COALESCE(r.created_at, now()),
-                        NULL, 'проведено', NULL
+                        NULL, NULL, NULL
                     ) RETURNING id INTO ev_event_id;
                 END IF;
 
@@ -252,9 +252,9 @@ def upgrade() -> None:
                     lesson_type, lesson_status, duration_minutes
                 ) VALUES (
                     r.teacher_id, r.group_id, r.student_id,
-                    'Домашнее задание', 'Занятие',
+                    'Домашнее задание', 'Домашнее задание',
                     occ, occ, r.comment, 'blue', COALESCE(r.created_at, now()),
-                    NULL, 'проведено', NULL
+                    NULL, NULL, NULL
                 ) RETURNING id INTO ev_id;
 
                 INSERT INTO calendar_homework (

@@ -70,7 +70,7 @@ const goalOptions = computed(() => [
   ...props.groups.map(group => ({ label: `Группа: ${group.name}`, value: `group:${group.id}` }))
 ])
 const statusFilterOptions = computed(() => [
-  { label: 'Все статусы', value: '' },
+  { label: 'Все статусы', value: 'all' },
   ...TUTOR_HOMEWORK_STATUS_OPTIONS
 ])
 const hasFilters = computed(() => Boolean(
@@ -98,8 +98,8 @@ const goalModel = computed({
   }
 })
 const statusModel = computed({
-  get: () => props.filters.status,
-  set: (value: TutorHomeworkStatus | '') => patch({ status: value })
+  get: () => props.filters.status || 'all',
+  set: (value: string) => patch({ status: (value === 'all' ? '' : value) as TutorHomeworkStatus | '' })
 })
 
 async function load() {

@@ -401,9 +401,17 @@ async def _lesson_out_from_occurrence(
         duration = 60
     lesson_type = _effective_event_value(event, override, "lesson_type")
     lesson_status = _effective_event_value(event, override, "lesson_status")
-    # Не подставляем репетиторские дефолты для контейнерных/неучебных событий.
-    if lesson_type is None and event.lesson_type is None:
-        lesson_type = ""
+    # Контейнер ДЗ (не учебное занятие) — не подставляем репетиторские дефолты.
+    is_hw_container = (
+        event.event_type == "Домашнее задание"
+        or (
+            event.lesson_type is None
+            and event.lesson_status == "проведено"
+            and event.title == "Домашнее задание"
+        )
+    )
+    if is_hw_container:
+        lesson_type = lesson_type or ""
         lesson_status = lesson_status or ""
     else:
         lesson_type = lesson_type or "индивидуальное"
@@ -442,6 +450,23 @@ async def _lesson_out_from_occurrence(
         recurrence_unit=event.recurrence_unit,
     )
 
+
+
+def _homework_container_condition():
+    """Контейнерное событие ДЗ, которое не должно показываться как занятие.
+
+    Старые контейнеры (миграция b8c9d0e1f2a3): event_type='Занятие',
+    lesson_type IS NULL, lesson_status='проведено', title='Домашнее задание'.
+    Новые контейнеры: event_type='Домашнее задание'.
+    """
+    return or_(
+        CalendarEvent.event_type == "Домашнее задание",
+        and_(
+            CalendarEvent.lesson_type.is_(None),
+            CalendarEvent.lesson_status == "проведено",
+            CalendarEvent.title == "Домашнее задание",
+        ),
+    )
 
 def _normalize_attendance(value: str) -> str:
     if value in ATTENDANCE_CANONICAL:
@@ -806,7 +831,7 @@ async def list_tutor_lessons(
 
     stmt = select(CalendarEvent).where(
         CalendarEvent.event_type == "Занятие",
-        CalendarEvent.lesson_type.is_not(None),
+        ~_homework_container_condition(),
     )
     if not is_admin(current_user):
         stmt = stmt.where(CalendarEvent.created_by == current_user.id)
@@ -1631,7 +1656,7 @@ async def get_student_tutor_overview(
             CalendarEvent.created_by == owner,
             CalendarEvent.student_id == student_id,
             CalendarEvent.event_type == "Занятие",
-            CalendarEvent.lesson_type.is_not(None),
+            ~_homework_container_condition(),
         ).order_by(CalendarEvent.starts_at.desc()).limit(OVERVIEW_LIMIT)
     )).scalars().all()
     cache: dict = {("student", student_id): balance.remaining}
@@ -1705,7 +1730,7 @@ async def get_group_tutor_overview(
             CalendarEvent.created_by == owner,
             CalendarEvent.group_id == group_id,
             CalendarEvent.event_type == "Занятие",
-            CalendarEvent.lesson_type.is_not(None),
+            ~_homework_container_condition(),
         ).order_by(CalendarEvent.starts_at.desc()).limit(OVERVIEW_LIMIT)
     )).scalars().all()
     lessons = [await _lesson_out_from_occurrence(session, e, e.starts_at, None, cache) for e in events]

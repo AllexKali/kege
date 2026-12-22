@@ -69,11 +69,11 @@ const goalOptions = computed(() => [
   ...props.groups.map(group => ({ label: `Группа: ${group.name}`, value: `group:${group.id}` }))
 ])
 const statusOptions = computed(() => [
-  { label: 'Все статусы', value: '' },
+  { label: 'Все статусы', value: 'all' },
   ...TUTOR_LESSON_STATUS_OPTIONS
 ])
 const typeOptions = computed(() => [
-  { label: 'Все типы', value: '' },
+  { label: 'Все типы', value: 'all' },
   ...TUTOR_LESSON_TYPE_OPTIONS
 ])
 const hasFilters = computed(() => Boolean(
@@ -101,12 +101,12 @@ const goalModel = computed({
   }
 })
 const statusModel = computed({
-  get: () => props.filters.status,
-  set: (value: TutorLessonStatus | '') => patch({ status: value })
+  get: () => props.filters.status || 'all',
+  set: (value: string) => patch({ status: (value === 'all' ? '' : value) as TutorLessonStatus | '' })
 })
 const typeModel = computed({
-  get: () => props.filters.lessonType,
-  set: (value: TutorLessonsFilters['lessonType']) => patch({ lessonType: value })
+  get: () => props.filters.lessonType || 'all',
+  set: (value: string) => patch({ lessonType: (value === 'all' ? '' : value) as TutorLessonsFilters['lessonType'] })
 })
 
 function balanceLabel(item: TutorLesson) {
