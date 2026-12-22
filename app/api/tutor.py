@@ -391,8 +391,13 @@ async def _lesson_out_from_occurrence(
     override: CalendarEventOverride | None,
     cache: dict,
 ) -> TutorLessonResponse:
-    starts_at = _effective_event_value(event, override, "starts_at") or occurrence_start
-    ends_at = _effective_event_value(event, override, "ends_at") or event.ends_at
+    starts_at = override.starts_at if (override and override.starts_at is not None) else occurrence_start
+    if override is not None and override.ends_at is not None:
+        ends_at = override.ends_at
+    elif event.starts_at is not None and event.ends_at is not None:
+        ends_at = starts_at + (event.ends_at - event.starts_at)
+    else:
+        ends_at = None
     duration = _effective_event_value(event, override, "duration_minutes") or event.duration_minutes
     if duration is None and ends_at is not None and starts_at is not None:
         delta = ends_at - starts_at
