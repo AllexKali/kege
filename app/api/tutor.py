@@ -1037,6 +1037,29 @@ async def delete_tutor_lesson(
         await session.commit()
         return {"deleted": True, "detail": "Занятие удалено, остаток пересчитан"}
 
+    homework_ids = (
+        await session.execute(
+            select(CalendarHomework.id).where(CalendarHomework.event_id == event.id)
+        )
+    ).scalars().all()
+    if homework_ids:
+        assets = (
+            await session.execute(
+                select(MediaAsset).where(
+                    MediaAsset.calendar_homework_id.in_(homework_ids),
+                    MediaAsset.scope == "calendar_homework",
+                )
+            )
+        ).scalars().all()
+        for asset in assets:
+            try:
+                await delete_media_file(asset)
+            except Exception:
+                pass
+            await session.delete(asset)
+    await session.execute(
+        delete(CalendarLessonRecord).where(CalendarLessonRecord.calendar_event_id == event.id)
+    )
     await session.delete(event)
     await session.commit()
     return {"deleted": True, "detail": "Занятие удалено, остаток пересчитан"}
