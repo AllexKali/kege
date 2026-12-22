@@ -29,6 +29,7 @@ from app.models.models import (
     AnswerAttachment,
     Assignment,
     AttemptTaskConfig,
+    Notification,
     Review,
     Rubric,
     StudentAnswer,
@@ -1177,6 +1178,53 @@ async def submit_test_attempt(
     attempt.score = await _attempt_score(session, attempt.id)
     attempt.finished_at = datetime.utcnow()
     attempt.checksum = attempt_checksum(tasks, list(answers_by_task.values()))
+
+    # 6. Уведомляем учителя о сдаче (один раз на попытку), чтобы он мог
+    # проверить Часть 2 и/или оставить комментарий к Части 1.
+    if attempt.assignment_id is not None:
+        assignment = (
+            await session.execute(
+                select(Assignment).where(Assignment.id == attempt.assignment_id)
+            )
+        ).scalar_one_or_none()
+        if (
+            assignment is not None
+            and assignment.show_review
+            and assignment.assigned_by
+            and assignment.assigned_by != attempt.student_id
+        ):
+            existing_notification = (
+                await session.execute(
+                    select(Notification.id).where(
+                        Notification.user_id == assignment.assigned_by,
+                        Notification.kind == "attempt_submitted",
+                        Notification.entity_type == "attempt",
+                        Notification.entity_id == str(attempt.id),
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing_notification is None:
+                template_title = (
+                    await session.execute(
+                        select(TestTemplate.title).where(
+                            TestTemplate.id == attempt.test_template_id
+                        )
+                    )
+                ).scalar_one_or_none()
+                variant_name = template_title or f"вариант #{attempt.test_template_id}"
+                session.add(
+                    Notification(
+                        user_id=assignment.assigned_by,
+                        kind="attempt_submitted",
+                        title="Ученик сдал работу",
+                        body=(
+                            f"{current_user.username} сдал(а) вариант «{variant_name}». "
+                            "Можно проверить работу и оставить комментарий."
+                        ),
+                        entity_type="attempt",
+                        entity_id=str(attempt.id),
+                    )
+                )
 
     await session.commit()
     await session.refresh(attempt)
