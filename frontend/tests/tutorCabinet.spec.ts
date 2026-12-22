@@ -223,7 +223,7 @@ describe('кабинет репетитора: баланс и оплаты', ()
 describe('кабинет репетитора: занятия, посещаемость и ДЗ', () => {
   it('список отметок посещаемости содержит все required статусы и комментарий', () => {
     expect(TUTOR_ATTENDANCE_OPTIONS.map(option => option.value)).toEqual([
-      'не отмечен', 'был', 'не был', 'предупредил_уважительная_причина', 'болеет'
+      'not_marked', 'present', 'absent', 'late', 'excused', 'sick'
     ])
     const modal = lessonModal
     expect(modal).toContain('TUTOR_ATTENDANCE_OPTIONS')

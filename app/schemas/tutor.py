@@ -260,6 +260,9 @@ class TutorLessonUpdate(BaseModel):
     topic: Optional[str] = Field(None, max_length=255)
     comment: Optional[str] = None
 
+    scope: Optional[Literal["occurrence", "series"]] = None
+    occurrence_start: Optional[datetime] = None
+
     @model_validator(mode="after")
     def _check_target(self):
         if self.student_id is not None and self.group_id is not None:
@@ -270,7 +273,7 @@ class TutorLessonUpdate(BaseModel):
 class TutorLessonResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
+    id: str
     teacher_id: uuid.UUID
     student_id: Optional[uuid.UUID] = None
     student_name: Optional[str] = None
@@ -287,12 +290,16 @@ class TutorLessonResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
 
+    event_id: Optional[int] = None
+    occurrence_start: Optional[datetime] = None
+    recurrence_unit: Optional[str] = None
+
 
 class TutorAttendanceItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     student_id: uuid.UUID
-    attendance: AttendanceStatus
+    attendance: str
     comment: Optional[str] = None
 
 
@@ -317,7 +324,7 @@ class TutorAttendanceResponse(BaseModel):
 
     id: uuid.UUID
     teacher_id: uuid.UUID
-    lesson_id: uuid.UUID
+    lesson_id: str
     student_id: Optional[uuid.UUID] = None
     student_username: Optional[str] = None
     attendance: str
@@ -343,7 +350,7 @@ class TutorHomeworkCreate(BaseModel):
 
     student_id: Optional[uuid.UUID] = None
     group_id: Optional[int] = None
-    lesson_id: Optional[uuid.UUID] = None
+    lesson_id: Optional[str] = None
     text: str = Field(..., min_length=1)
     assignment_id: Optional[int] = None
     due_at: Optional[datetime] = None
@@ -367,7 +374,7 @@ class TutorHomeworkUpdate(BaseModel):
 
     student_id: Optional[uuid.UUID] = None
     group_id: Optional[int] = None
-    lesson_id: Optional[uuid.UUID] = None
+    lesson_id: Optional[str] = None
     text: Optional[str] = Field(None, min_length=1)
     assignment_id: Optional[int] = None
     due_at: Optional[datetime] = None
@@ -387,13 +394,13 @@ class TutorHomeworkUpdate(BaseModel):
 class TutorHomeworkResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
-    id: uuid.UUID
+    id: int | str
     teacher_id: uuid.UUID
     student_id: Optional[uuid.UUID] = None
     student_name: Optional[str] = None
     group_id: Optional[int] = None
     group_name: Optional[str] = None
-    lesson_id: Optional[uuid.UUID] = None
+    lesson_id: Optional[str] = None
     lesson_title: Optional[str] = None
     text: str
     assignment_id: Optional[int] = None

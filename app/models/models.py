@@ -449,9 +449,9 @@ class MediaAsset(Base):
         UUID(as_uuid=True), ForeignKey("student_answers.id", ondelete="SET NULL"),
         nullable=True, index=True,
     )
-    # Ссылка на домашнее задание кабинета репетитора (опционально).
-    tutor_homework_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("tutor_homework.id", ondelete="SET NULL"),
+    # Вложение к ДЗ (calendar_homework) — кабинет/календарь.
+    calendar_homework_id: Mapped[Optional[int]] = mapped_column(
+        Integer, ForeignKey("calendar_homework.id", ondelete="SET NULL"),
         nullable=True, index=True,
     )
     # content — файл условия/варианта, answer — вложение сдачи.
@@ -747,6 +747,10 @@ class CalendarEvent(Base):
     recurrence_unit: Mapped[Optional[str]] = mapped_column(String(8), nullable=True)
     recurrence_until: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     recurrence_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Поля занятия (кабинет репетитора): только для event_type='Занятие'.
+    lesson_type: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    lesson_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    duration_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False)
 
 
@@ -771,6 +775,9 @@ class CalendarEventOverride(Base):
     meeting_url: Mapped[Optional[str]] = mapped_column(String(1000), nullable=True)
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     color: Mapped[Optional[str]] = mapped_column(String(16), nullable=True)
+    lesson_type: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    lesson_status: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    duration_minutes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
 
 
 class CalendarHomework(Base):
@@ -791,11 +798,16 @@ class CalendarHomework(Base):
             "assignment_id IS NULL OR variant_id IS NULL",
             name="ck_calendar_homework_one_target",
         ),
+        CheckConstraint(
+            "status IN ('задано', 'сдано', 'проверено')",
+            name="ck_calendar_homework_status",
+        ),
         Index(
             "ix_calendar_homework_event_occurrence",
             "event_id",
             "occurrence_start",
         ),
+        Index("ix_calendar_homework_teacher_due_at", "teacher_id", "due_at"),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
@@ -813,6 +825,14 @@ class CalendarHomework(Base):
     comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     sort_order: Mapped[int] = mapped_column(
         Integer, default=0, server_default="0", nullable=False
+    )
+    teacher_id: Mapped[Optional[uuid.UUID]] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(
+        String(16), default="задано", server_default="задано", nullable=False
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False
@@ -840,7 +860,7 @@ class CalendarLessonRecord(Base):
         UniqueConstraint("calendar_event_id", "occurrence_start", "student_id",
                          name="uq_calendar_lesson_record_occurrence_student"),
         CheckConstraint(
-            "attendance IN ('present', 'absent', 'late', 'excused')",
+            "attendance IN ('present', 'absent', 'late', 'excused', 'sick', 'not_marked')",
             name="ck_calendar_lesson_record_attendance",
         ),
     )
@@ -855,8 +875,9 @@ class CalendarLessonRecord(Base):
     teacher_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    attendance: Mapped[str] = mapped_column(String(16), default="present", server_default="present", nullable=False)
+    attendance: Mapped[str] = mapped_column(String(16), default="not_marked", server_default="not_marked", nullable=False)
     grade: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
 
@@ -1433,168 +1454,3 @@ class TutorPayment(Base):
         DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
         server_default=text("now()"), nullable=False,
     )
-
-
-class TutorLesson(Base):
-    """Занятие кабинета репетитора.
-
-    Списание баланса не хранится: оно выводится из статуса, типа и цели занятия
-    при каждом запросе баланса (см. ``app.services.tutor_balance``).
-    """
-
-    __tablename__ = "tutor_lessons"
-    __table_args__ = (
-        CheckConstraint(
-            "(student_id IS NULL) <> (group_id IS NULL)",
-            name="ck_tutor_lessons_single_target",
-        ),
-        CheckConstraint(
-            "lesson_type IN ('репетиторское', 'нерепетиторское')",
-            name="ck_tutor_lessons_type",
-        ),
-        CheckConstraint(
-            "status IN ('запланировано', 'проведено', 'отменено', 'неявка_поздняя_отмена')",
-            name="ck_tutor_lessons_status",
-        ),
-        CheckConstraint("duration_minutes > 0", name="ck_tutor_lessons_duration"),
-        Index("ix_tutor_lessons_teacher_starts_at", "teacher_id", "starts_at"),
-        Index("ix_tutor_lessons_student_starts_at", "student_id", "starts_at"),
-        Index("ix_tutor_lessons_group_starts_at", "group_id", "starts_at"),
-        Index("ix_tutor_lessons_teacher_status", "teacher_id", "status"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    teacher_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
-    )
-    group_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=True, index=True
-    )
-    starts_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
-    duration_minutes: Mapped[int] = mapped_column(Integer, nullable=False)
-    lesson_type: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
-    status: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
-    topic: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
-        server_default=text("now()"), nullable=False,
-    )
-
-    attendance: Mapped[List["TutorAttendance"]] = relationship(
-        "TutorAttendance", back_populates="lesson", cascade="all, delete-orphan"
-    )
-
-
-class TutorAttendance(Base):
-    """Отметка посещаемости участника группового занятия.
-
-    ``student_id`` обнуляется при удалении ученика, поэтому историческая
-    запись сохраняется. Списание с группового баланса от отметок не зависит.
-    """
-
-    __tablename__ = "tutor_attendance"
-    __table_args__ = (
-        UniqueConstraint("lesson_id", "student_id", name="uq_tutor_attendance_lesson_student"),
-        CheckConstraint(
-            "attendance IN ('не отмечен', 'был', 'не был', "
-            "'предупредил_уважительная_причина', 'болеет')",
-            name="ck_tutor_attendance_status",
-        ),
-        Index("ix_tutor_attendance_teacher_student", "teacher_id", "student_id"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    teacher_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    lesson_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("tutor_lessons.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
-    )
-    attendance: Mapped[str] = mapped_column(
-        String(40), default="не отмечен", server_default="не отмечен", nullable=False
-    )
-    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, server_default=text("now()"), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
-        server_default=text("now()"), nullable=False,
-    )
-
-    lesson: Mapped["TutorLesson"] = relationship("TutorLesson", back_populates="attendance")
-
-
-class TutorHomework(Base):
-    """Домашнее задание кабинета, статус ведёт преподаватель вручную."""
-
-    __tablename__ = "tutor_homework"
-    __table_args__ = (
-        CheckConstraint(
-            "student_id IS NOT NULL OR group_id IS NOT NULL OR lesson_id IS NOT NULL",
-            name="ck_tutor_homework_target",
-        ),
-        CheckConstraint(
-            "status IN ('задано', 'сдано', 'проверено')",
-            name="ck_tutor_homework_status",
-        ),
-        Index("ix_tutor_homework_teacher_due_at", "teacher_id", "due_at"),
-        Index("ix_tutor_homework_student_status", "student_id", "status"),
-        Index("ix_tutor_homework_group_status", "group_id", "status"),
-    )
-
-    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
-    teacher_id: Mapped[uuid.UUID] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("users.id", ondelete="CASCADE"),
-        nullable=False,
-        index=True,
-    )
-    student_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=True, index=True
-    )
-    group_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("groups.id", ondelete="CASCADE"), nullable=True, index=True
-    )
-    lesson_id: Mapped[Optional[uuid.UUID]] = mapped_column(
-        UUID(as_uuid=True),
-        ForeignKey("tutor_lessons.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )
-    assignment_id: Mapped[Optional[int]] = mapped_column(
-        Integer, ForeignKey("assignments.id", ondelete="SET NULL"), nullable=True, index=True
-    )
-    text: Mapped[str] = mapped_column(Text, nullable=False)
-    due_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    status: Mapped[str] = mapped_column(
-        String(16), default="задано", server_default="задано", nullable=False
-    )
-    comment: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, server_default=func.now(), nullable=False
-    )
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow,
-        server_default=func.now(), nullable=False,
-    )
-

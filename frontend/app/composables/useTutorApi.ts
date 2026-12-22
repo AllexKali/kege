@@ -64,16 +64,32 @@ export function useTutorApi() {
       request<TutorLesson[]>('/api/v1/tutor/lessons', { query: tutorLessonsQuery(filters) }),
     createLesson: (body: TutorLessonCreate) =>
       request<TutorLesson>('/api/v1/tutor/lessons', { method: 'POST', body }),
-    updateLesson: (id: string, body: TutorLessonUpdate) =>
-      request<TutorLesson>(`/api/v1/tutor/lessons/${id}`, { method: 'PATCH', body }),
-    deleteLesson: (id: string) =>
-      request<null>(`/api/v1/tutor/lessons/${id}`, { method: 'DELETE' }),
-    attendance: (lessonId: string) =>
-      request<TutorAttendanceRecord[] | TutorAttendanceResponse>(`/api/v1/tutor/lessons/${lessonId}/attendance`),
-    updateAttendance: (lessonId: string, body: TutorAttendanceBulkUpdate) =>
+    updateLesson: (id: string, body: TutorLessonUpdate, options?: { occurrence_start?: string | null, scope?: 'series' | 'occurrence' }) =>
+      request<TutorLesson>(`/api/v1/tutor/lessons/${id}`, {
+        method: 'PATCH',
+        body,
+        query: {
+          occurrence_start: options?.scope === 'occurrence' ? (options.occurrence_start ?? undefined) : undefined,
+          scope: options?.scope
+        }
+      }),
+    deleteLesson: (id: string, options?: { occurrence_start?: string | null, scope?: 'series' | 'occurrence' }) =>
+      request<null>(`/api/v1/tutor/lessons/${id}`, {
+        method: 'DELETE',
+        query: {
+          occurrence_start: options?.scope === 'occurrence' ? (options.occurrence_start ?? undefined) : undefined,
+          scope: options?.scope
+        }
+      }),
+    attendance: (lessonId: string, options?: { occurrence_start?: string | null }) =>
+      request<TutorAttendanceRecord[] | TutorAttendanceResponse>(`/api/v1/tutor/lessons/${lessonId}/attendance`, {
+        query: { occurrence_start: options?.occurrence_start ?? undefined }
+      }),
+    updateAttendance: (lessonId: string, body: TutorAttendanceBulkUpdate, options?: { occurrence_start?: string | null }) =>
       request<TutorAttendanceRecord[] | TutorAttendanceResponse>(`/api/v1/tutor/lessons/${lessonId}/attendance`, {
         method: 'PUT',
-        body
+        body,
+        query: { occurrence_start: options?.occurrence_start ?? undefined }
       }),
 
     homework: (filters: TutorHomeworkFilters) =>

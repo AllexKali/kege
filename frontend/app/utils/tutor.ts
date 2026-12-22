@@ -73,12 +73,42 @@ export const TUTOR_EXPIRED_POLICY_OPTIONS: {
 ]
 
 export const TUTOR_ATTENDANCE_OPTIONS = [
-  { label: 'Не отмечен', value: 'не отмечен' as const },
-  { label: 'Был', value: 'был' as const },
-  { label: 'Не был', value: 'не был' as const },
-  { label: 'Предупредил — уважительная причина', value: 'предупредил_уважительная_причина' as const },
-  { label: 'Болеет', value: 'болеет' as const }
+  { label: 'Не отмечен', value: 'not_marked' as const },
+  { label: 'Был', value: 'present' as const },
+  { label: 'Не был', value: 'absent' as const },
+  { label: 'Опоздал', value: 'late' as const },
+  { label: 'Уважительная причина', value: 'excused' as const },
+  { label: 'Болеет', value: 'sick' as const }
 ]
+
+export function normalizeTutorAttendance(value: string | null | undefined): 'present' | 'absent' | 'late' | 'excused' | 'sick' | 'not_marked' {
+  const map: Record<string, 'present' | 'absent' | 'late' | 'excused' | 'sick' | 'not_marked'> = {
+    'present': 'present',
+    'был': 'present',
+    'absent': 'absent',
+    'не был': 'absent',
+    'late': 'late',
+    'excused': 'excused',
+    'предупредил_уважительная_причина': 'excused',
+    'sick': 'sick',
+    'болеет': 'sick',
+    'not_marked': 'not_marked',
+    'не отмечен': 'not_marked'
+  }
+  return map[value ?? ''] ?? 'not_marked'
+}
+
+export function tutorAttendanceLabel(value: string | null | undefined): string {
+  const labels: Record<string, string> = {
+    present: 'Был',
+    absent: 'Не был',
+    late: 'Опоздал',
+    excused: 'Уважительная причина',
+    sick: 'Болеет',
+    not_marked: 'Не отмечен'
+  }
+  return labels[normalizeTutorAttendance(value)] ?? 'Не отмечен'
+}
 
 /** Значения по умолчанию из ТЗ — используются, если настроек ещё нет. */
 export function defaultTutorSettings(): TutorSettingsResponse {

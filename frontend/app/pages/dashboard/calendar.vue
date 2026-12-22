@@ -9,9 +9,10 @@ import type {
   CalendarRecurrenceUnit,
   GroupResponse,
   StudentCredentials,
+  TutorHomeworkAttachment,
   VariantResponse
 } from '~/types/api'
-import { localInputToUtc, parseUtc, utcToLocalInput } from '~/utils/datetime'
+import { formatDateTime, localInputToUtc, parseUtc, utcToLocalInput } from '~/utils/datetime'
 import {
   assignmentHomeworkOptionLabel,
   calendarHomeworkHref,
@@ -65,6 +66,20 @@ const recurrenceUnit = ref<CalendarRecurrenceUnit>('week')
 const recurrenceEndMode = ref<'until' | 'count'>('until')
 const recurrenceUntil = ref('')
 const recurrenceCount = ref(10)
+const lessonType = ref<'репетиторское' | 'нерепетиторское'>('репетиторское')
+const lessonStatus = ref<'запланировано' | 'проведено' | 'отменено' | 'неявка_поздняя_отмена'>('запланировано')
+const lessonDurationMinutes = ref<number | null>(60)
+const lessonTypeOptions = [
+  { label: 'Репетиторское', value: 'репетиторское' },
+  { label: 'Нерепетиторское', value: 'нерепетиторское' }
+]
+const lessonStatusOptions = [
+  { label: 'Запланировано', value: 'запланировано' },
+  { label: 'Проведено', value: 'проведено' },
+  { label: 'Отменено', value: 'отменено' },
+  { label: 'Неявка / поздняя отмена', value: 'неявка_поздняя_отмена' }
+]
+const isLessonEventType = computed(() => eventType.value.trim().toLowerCase() === 'занятие')
 
 const homeworkOpen = ref(false)
 const homeworkTarget = ref<CalendarItem | null>(null)
@@ -79,6 +94,20 @@ const homeworkAssignmentId = ref<number | undefined>()
 const homeworkVariantId = ref<number | undefined>()
 const homeworkTitle = ref('')
 const homeworkComment = ref('')
+const homeworkText = ref('')
+const homeworkDueAt = ref('')
+const homeworkStatus = ref<'задано' | 'сдано' | 'проверено'>('задано')
+const homeworkAttachments = ref<TutorHomeworkAttachment[]>([])
+const homeworkPendingFiles = ref<File[]>([])
+const homeworkUploadError = ref('')
+const homeworkUploading = ref(false)
+const homeworkDeletingAttachmentId = ref<string | null>(null)
+const homeworkFileInput = ref<HTMLInputElement | null>(null)
+const homeworkStatusOptions = [
+  { label: 'Задано', value: 'задано' },
+  { label: 'Сдано', value: 'сдано' },
+  { label: 'Проверено', value: 'проверено' }
+]
 
 const commentModalOpen = ref(false)
 const commentModalTitle = ref('')
@@ -124,14 +153,7 @@ const recurrenceUnitOptions = [
   { label: 'недель', value: 'week' as const },
   { label: 'месяцев', value: 'month' as const }
 ]
-const homeworkAssignmentOptions = computed(() => homeworkAssignments.value.map(item => ({
-  label: assignmentHomeworkOptionLabel(item),
-  value: item.id
-})))
-const homeworkVariantOptions = computed(() => homeworkVariants.value.map(item => ({
-  label: variantHomeworkOptionLabel(item),
-  value: item.id
-})))
+
 const homeworkTargetLabel = computed(() => {
   const item = homeworkTarget.value
   if (!item) return ''
@@ -215,6 +237,30 @@ function eventTypeBadgeColor(value: string): 'primary' | 'warning' | 'success' |
   if (value === 'Тренажёр') return 'success'
   if (value === 'Домашнее задание') return 'info'
   return 'neutral'
+}
+
+function lessonStatusLabel(value: string | null | undefined): string | null {
+  const labels: Record<string, string> = {
+    запланировано: 'Запланировано',
+    проведено: 'Проведено',
+    отменено: 'Отменено',
+    неявка_поздняя_отмена: 'Неявка / поздняя отмена'
+  }
+  return value ? (labels[value] ?? value) : null
+}
+
+function lessonStatusColor(value: string | null | undefined): 'info' | 'success' | 'error' | 'warning' | 'neutral' {
+  if (value === 'проведено') return 'success'
+  if (value === 'отменено') return 'error'
+  if (value === 'неявка_поздняя_отмена') return 'warning'
+  if (value === 'запланировано') return 'info'
+  return 'neutral'
+}
+
+function lessonTypeLabel(value: string | null | undefined): string | null {
+  if (value === 'репетиторское') return 'Репетиторское'
+  if (value === 'нерепетиторское') return 'Нерепетиторское'
+  return value ?? null
 }
 
 function formatTime(value?: string | null): string {
@@ -301,6 +347,9 @@ function startNewEvent() {
   recurrenceEndMode.value = 'until'
   recurrenceUntil.value = ''
   recurrenceCount.value = 10
+  lessonType.value = 'репетиторское'
+  lessonStatus.value = 'запланировано'
+  lessonDurationMinutes.value = 60
   formOpen.value = true
 }
 
@@ -346,6 +395,9 @@ function openEventForm(item: CalendarItem, scope: CalendarEventScope) {
   recurrenceEndMode.value = item.recurrence_count != null ? 'count' : 'until'
   recurrenceUntil.value = item.recurrence_until ?? ''
   recurrenceCount.value = item.recurrence_count ?? 10
+  lessonType.value = (item.lesson_type as typeof lessonType.value) ?? 'репетиторское'
+  lessonStatus.value = (item.lesson_status as typeof lessonStatus.value) ?? 'запланировано'
+  lessonDurationMinutes.value = item.duration_minutes ?? 60
   formOpen.value = true
 }
 
@@ -399,6 +451,11 @@ async function saveEvent() {
     meeting_url: meetingUrl.value.trim() || null,
     comment: hasComment ? commentHtml : null,
     color: color.value
+  }
+  if (isLessonEventType.value) {
+    body.lesson_type = lessonType.value
+    body.lesson_status = lessonStatus.value
+    body.duration_minutes = lessonDurationMinutes.value ?? null
   }
   if (!editing.value || editingScope.value === 'series') {
     body.recurrence_interval = repeatEnabled.value ? recurrenceInterval.value : null
@@ -464,6 +521,21 @@ async function loadHomeworkOptions() {
   }
 }
 
+const homeworkAssignmentOptions = computed(() => {
+  const target = homeworkTarget.value
+  const filtered = homeworkAssignments.value.filter((item) => {
+    if (!target) return true
+    if (target.group_id != null) return item.group_id === target.group_id
+    if (target.student_id) return item.student_id === target.student_id
+    return true
+  })
+  return filtered.map(item => ({ label: assignmentHomeworkOptionLabel(item), value: item.id }))
+})
+
+const homeworkVariantOptions = computed(() =>
+  homeworkVariants.value.map(item => ({ label: variantHomeworkOptionLabel(item), value: item.id }))
+)
+
 function openHomeworkModal(item: CalendarItem, existing?: CalendarHomework) {
   if (!isTeacher.value || item.kind !== 'lesson' || item.event_id == null || !item.occurrence_start) return
   homeworkTarget.value = item
@@ -472,9 +544,61 @@ function openHomeworkModal(item: CalendarItem, existing?: CalendarHomework) {
   homeworkVariantId.value = existing?.variant_id ?? undefined
   homeworkTitle.value = existing?.title ?? ''
   homeworkComment.value = existing?.comment ?? ''
+  homeworkText.value = existing?.text ?? ''
+  homeworkDueAt.value = existing?.due_at ? utcToLocalInput(existing.due_at) : ''
+  homeworkStatus.value = (existing?.status as typeof homeworkStatus.value) ?? 'задано'
+  homeworkAttachments.value = [...(existing?.attachments ?? [])]
+  homeworkPendingFiles.value = []
+  homeworkUploadError.value = ''
   homeworkError.value = ''
   homeworkOpen.value = true
   void loadHomeworkOptions()
+}
+
+function onHomeworkFilesSelected(event: Event) {
+  const input = event.target as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  input.value = ''
+  const valid = files.filter((file) => {
+    if (file.size > 20 * 1024 * 1024) {
+      homeworkUploadError.value = `Файл «${file.name}» больше 20 МБ`
+      return false
+    }
+    return true
+  })
+  homeworkPendingFiles.value = [...homeworkPendingFiles.value, ...valid]
+}
+
+function removePendingHomeworkFile(index: number) {
+  homeworkPendingFiles.value = homeworkPendingFiles.value.filter((_, i) => i !== index)
+}
+
+async function uploadPendingHomeworkAttachments(homeworkId: number) {
+  if (!homeworkPendingFiles.value.length) return
+  homeworkUploading.value = true
+  try {
+    for (const file of homeworkPendingFiles.value) {
+      const uploaded = await calendarApi.uploadHomeworkAttachment(homeworkId, file)
+      homeworkAttachments.value = [...homeworkAttachments.value, uploaded]
+    }
+    homeworkPendingFiles.value = []
+  } finally {
+    homeworkUploading.value = false
+  }
+}
+
+async function deleteHomeworkAttachment(attachmentId: string) {
+  const item = homeworkEditing.value
+  if (!item) return
+  homeworkDeletingAttachmentId.value = attachmentId
+  try {
+    await calendarApi.deleteHomeworkAttachment(item.id, attachmentId)
+    homeworkAttachments.value = homeworkAttachments.value.filter(a => a.id !== attachmentId)
+  } catch (error) {
+    homeworkUploadError.value = apiErrorMessage(error, 'Не удалось удалить вложение')
+  } finally {
+    homeworkDeletingAttachmentId.value = null
+  }
 }
 
 async function saveHomework() {
@@ -483,26 +607,37 @@ async function saveHomework() {
   const assignmentId = homeworkAssignmentId.value ?? null
   const variantId = homeworkVariantId.value ?? null
   const title = homeworkTitle.value.trim()
-  if (assignmentId == null && variantId == null && !title) {
+  const textValue = homeworkText.value.trim()
+  const commentValue = homeworkComment.value.trim()
+  const dueAt = localInputToUtc(homeworkDueAt.value)
+  if (assignmentId == null && variantId == null && !title && !textValue) {
     homeworkError.value = 'Выберите назначение или вариант либо укажите название'
     return
   }
   homeworkSaving.value = true
   homeworkError.value = ''
+  homeworkUploadError.value = ''
   try {
     const body = {
       assignment_id: assignmentId,
       variant_id: variantId,
       title: title || null,
-      comment: homeworkComment.value.trim() || null
+      comment: commentValue || null,
+      text: textValue || null,
+      due_at: dueAt,
+      status: homeworkStatus.value
     }
+    let saved: CalendarHomework
     if (homeworkEditing.value) {
-      await calendarApi.updateHomework(homeworkEditing.value.id, body)
+      saved = await calendarApi.updateHomework(homeworkEditing.value.id, body)
     } else {
-      await calendarApi.createHomework(item.event_id, {
+      saved = await calendarApi.createHomework(item.event_id, {
         occurrence_start: item.occurrence_start,
         ...body
       })
+    }
+    if (homeworkPendingFiles.value.length) {
+      await uploadPendingHomeworkAttachments(saved.id)
     }
     toast.add({
       title: homeworkEditing.value ? 'Домашнее задание обновлено' : 'Домашнее задание добавлено',
@@ -716,6 +851,27 @@ onMounted(async () => {
                     variant="outline"
                     size="xs"
                   />
+                  <UBadge
+                    v-if="item.kind === 'lesson' && lessonTypeLabel(item.lesson_type)"
+                    :label="lessonTypeLabel(item.lesson_type) ?? undefined"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                  />
+                  <UBadge
+                    v-if="item.kind === 'lesson' && lessonStatusLabel(item.lesson_status)"
+                    :label="lessonStatusLabel(item.lesson_status) ?? undefined"
+                    :color="lessonStatusColor(item.lesson_status)"
+                    variant="subtle"
+                    size="xs"
+                  />
+                  <UBadge
+                    v-if="item.kind === 'lesson' && item.duration_minutes"
+                    :label="`${item.duration_minutes} мин`"
+                    color="neutral"
+                    variant="outline"
+                    size="xs"
+                  />
                 </div>
                 <p class="mt-1 break-words text-xs text-muted">
                   {{ formatTime(item.start_time) }}<template v-if="item.end_time">
@@ -815,11 +971,30 @@ onMounted(async () => {
                         >
                           {{ calendarHomeworkTitle(homeworkItem) }}
                         </span>
+                        <div class="mt-1 flex flex-wrap gap-1.5 text-xs text-muted">
+                          <UBadge
+                            v-if="homeworkItem.status"
+                            :label="homeworkItem.status === 'проверено' ? 'Проверено' : homeworkItem.status === 'сдано' ? 'Сдано' : 'Задано'"
+                            :color="homeworkItem.status === 'проверено' ? 'success' : homeworkItem.status === 'сдано' ? 'warning' : 'neutral'"
+                            variant="subtle"
+                            size="xs"
+                          />
+                          <span v-if="homeworkItem.due_at">Срок: {{ formatDateTime(homeworkItem.due_at) }}</span>
+                        </div>
                         <div
                           v-if="homeworkItem.comment"
                           class="mt-0.5 min-w-0"
                         >
-                          <p class="overflow-hidden whitespace-pre-wrap break-words text-xs text-muted [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]">
+                          <div
+                            v-if="looksLikeHtml(homeworkItem.comment)"
+                            class="rich-text-content overflow-hidden text-xs text-muted [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]"
+                          >
+                            <TaskHtml :html="homeworkItem.comment" />
+                          </div>
+                          <p
+                            v-else
+                            class="overflow-hidden whitespace-pre-wrap break-words text-xs text-muted [display:-webkit-box] [-webkit-box-orient:vertical] [-webkit-line-clamp:2]"
+                          >
                             {{ homeworkItem.comment }}
                           </p>
                           <UButton
@@ -978,6 +1153,36 @@ onMounted(async () => {
               @update:model-value="onEventTypeChange"
             />
           </UFormField>
+          <div
+            v-if="isLessonEventType"
+            class="grid gap-3 sm:grid-cols-3"
+          >
+            <UFormField label="Тип занятия">
+              <USelect
+                v-model="lessonType"
+                :items="lessonTypeOptions"
+                value-key="value"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Статус">
+              <USelect
+                v-model="lessonStatus"
+                :items="lessonStatusOptions"
+                value-key="value"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Длительность, мин">
+              <UInput
+                v-model.number="lessonDurationMinutes"
+                type="number"
+                min="1"
+                max="600"
+                class="w-full"
+              />
+            </UFormField>
+          </div>
           <div class="grid gap-3 sm:grid-cols-2">
             <UFormField
               label="Начало"
@@ -1271,7 +1476,7 @@ onMounted(async () => {
           </div>
           <UFormField
             label="Назначение"
-            help="Ученик откроет назначение и увидит дедлайн."
+            help="Показываются назначения для цели этого занятия. Ученик откроет назначение и увидит дедлайн."
           >
             <USelectMenu
               v-model="homeworkAssignmentId"
@@ -1301,6 +1506,23 @@ onMounted(async () => {
               class="w-full"
             />
           </UFormField>
+          <div class="grid gap-3 sm:grid-cols-2">
+            <UFormField label="Статус">
+              <USelect
+                v-model="homeworkStatus"
+                :items="homeworkStatusOptions"
+                value-key="value"
+                class="w-full"
+              />
+            </UFormField>
+            <UFormField label="Срок сдачи">
+              <UInput
+                v-model="homeworkDueAt"
+                type="datetime-local"
+                class="w-full"
+              />
+            </UFormField>
+          </div>
           <UFormField
             label="Название"
             hint="необязательно"
@@ -1313,20 +1535,116 @@ onMounted(async () => {
             />
           </UFormField>
           <UFormField
-            label="Комментарий"
+            label="Текст задания"
             hint="необязательно"
           >
             <UTextarea
-              v-model="homeworkComment"
+              v-model="homeworkText"
               :rows="3"
-              maxlength="5000"
-              placeholder="Что именно сделать"
+              maxlength="10000"
+              placeholder="Что нужно сделать"
               class="w-full"
             />
           </UFormField>
+          <UFormField
+            label="Комментарий"
+            hint="необязательно"
+          >
+            <RichTextEditor
+              v-model="homeworkComment"
+              :max-length="5000"
+              placeholder="Комментарий к домашнему заданию"
+              aria-label="Комментарий к домашнему заданию"
+            />
+          </UFormField>
+
+          <div class="space-y-2">
+            <p class="text-sm font-medium text-highlighted">
+              Вложения
+            </p>
+            <p class="text-xs text-muted">
+              Файлы до 20 МБ.
+            </p>
+            <div
+              v-for="attachment in homeworkAttachments"
+              :key="attachment.id"
+              class="flex items-center gap-2 rounded-lg border border-default px-3 py-2"
+            >
+              <UIcon
+                name="i-lucide-paperclip"
+                class="size-4 shrink-0 text-muted"
+              />
+              <a
+                :href="attachment.url"
+                target="_blank"
+                rel="noopener"
+                class="min-w-0 flex-1 truncate text-sm text-primary hover:underline"
+              >
+                {{ attachment.filename }}
+              </a>
+              <UButton
+                icon="i-lucide-x"
+                color="error"
+                variant="ghost"
+                size="xs"
+                :loading="homeworkDeletingAttachmentId === attachment.id"
+                aria-label="Удалить вложение"
+                @click="deleteHomeworkAttachment(attachment.id)"
+              />
+            </div>
+            <div
+              v-for="(file, index) in homeworkPendingFiles"
+              :key="`${file.name}-${index}`"
+              class="flex items-center gap-2 rounded-lg border border-dashed border-default px-3 py-2"
+            >
+              <UIcon
+                name="i-lucide-file"
+                class="size-4 shrink-0 text-muted"
+              />
+              <span class="min-w-0 flex-1 truncate text-sm text-muted">{{ file.name }}</span>
+              <UButton
+                icon="i-lucide-x"
+                color="neutral"
+                variant="ghost"
+                size="xs"
+                aria-label="Убрать файл"
+                @click="removePendingHomeworkFile(index)"
+              />
+            </div>
+            <UAlert
+              v-if="homeworkUploadError"
+              color="warning"
+              variant="subtle"
+              :description="homeworkUploadError"
+            />
+            <div class="flex items-center gap-2">
+              <input
+                ref="homeworkFileInput"
+                type="file"
+                multiple
+                class="hidden"
+                @change="onHomeworkFilesSelected"
+              >
+              <UButton
+                label="Добавить файл"
+                icon="i-lucide-paperclip"
+                color="neutral"
+                variant="outline"
+                size="sm"
+                @click="homeworkFileInput?.click()"
+              />
+              <span
+                v-if="homeworkUploading"
+                class="text-xs text-muted"
+              >
+                Загрузка...
+              </span>
+            </div>
+          </div>
+
           <p class="text-xs text-muted">
             Можно выбрать назначение или личный вариант. Если ничего не выбрано,
-            укажите название — оно будет видно ученикам.
+            укажите название или текст — это будет видно ученикам.
           </p>
         </div>
       </template>

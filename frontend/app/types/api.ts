@@ -117,6 +117,11 @@ export interface CalendarHomework {
   sort_order: number
   assignment_title: string | null
   variant_title: string | null
+  teacher_id?: string | null
+  text?: string | null
+  due_at?: string | null
+  status?: 'задано' | 'сдано' | 'проверено'
+  attachments?: TutorHomeworkAttachment[]
 }
 
 export interface CalendarHomeworkCreate {
@@ -125,6 +130,9 @@ export interface CalendarHomeworkCreate {
   variant_id?: number | null
   title?: string | null
   comment?: string | null
+  text?: string | null
+  due_at?: string | null
+  status?: 'задано' | 'сдано' | 'проверено'
 }
 
 export type CalendarHomeworkUpdate = Partial<Omit<CalendarHomeworkCreate, 'occurrence_start'>>
@@ -161,6 +169,9 @@ export interface CalendarItem {
   submissions: { student_id: string, student_name: string, submitted_at: string }[]
   assignment_id: number | null
   homework: CalendarHomework[]
+  lesson_type?: 'репетиторское' | 'нерепетиторское' | null
+  lesson_status?: 'запланировано' | 'проведено' | 'отменено' | 'неявка_поздняя_отмена' | null
+  duration_minutes?: number | null
 }
 
 export interface CalendarEventCreate {
@@ -177,6 +188,9 @@ export interface CalendarEventCreate {
   recurrence_unit?: CalendarRecurrenceUnit | null
   recurrence_until?: string | null
   recurrence_count?: number | null
+  lesson_type?: 'репетиторское' | 'нерепетиторское' | null
+  lesson_status?: 'запланировано' | 'проведено' | 'отменено' | 'неявка_поздняя_отмена' | null
+  duration_minutes?: number | null
 }
 
 export type CalendarOccurrenceUpdate = Required<Pick<CalendarEventCreate, 'title' | 'event_type' | 'starts_at'>>
@@ -206,7 +220,7 @@ export interface GroupJournalRecord {
   student_id: string
   calendar_event_id: number
   occurrence_start: string
-  attendance: 'present' | 'absent' | 'late' | 'excused'
+  attendance: 'present' | 'absent' | 'late' | 'excused' | 'sick' | 'not_marked'
   grade: number | null
 }
 
@@ -1774,7 +1788,7 @@ export interface StudentJournalHomework {
 export interface StudentJournalAttendance {
   calendar_event_id: number
   occurrence_start: string
-  attendance: 'present' | 'absent' | 'late' | 'excused'
+  attendance: 'present' | 'absent' | 'late' | 'excused' | 'sick' | 'not_marked'
   grade: number | null
 }
 export interface StudentJournalDynamicsPoint {
@@ -2378,7 +2392,18 @@ export type TutorValidityType = 'unlimited' | 'days' | 'months'
 export type TutorExpiredPaymentPolicy = 'warning_only' | 'block_deduction' | 'ignore_in_balance'
 export type TutorLessonType = 'репетиторское' | 'нерепетиторское'
 export type TutorLessonStatus = 'запланировано' | 'проведено' | 'отменено' | 'неявка_поздняя_отмена'
-export type TutorAttendanceStatus = 'не отмечен' | 'был' | 'не был' | 'предупредил_уважительная_причина' | 'болеет'
+export type TutorAttendanceStatus
+  = | 'не отмечен'
+    | 'был'
+    | 'не был'
+    | 'предупредил_уважительная_причина'
+    | 'болеет'
+    | 'present'
+    | 'absent'
+    | 'late'
+    | 'excused'
+    | 'sick'
+    | 'not_marked'
 export type TutorHomeworkStatus = 'задано' | 'сдано' | 'проверено'
 
 /** Остаток цели: оплачено − списано; отрицательный остаток показывается как долг. */
@@ -2481,6 +2506,9 @@ export interface TutorLesson {
   topic: string | null
   comment: string | null
   created_at?: string | null
+  event_id?: number | null
+  occurrence_start?: string | null
+  recurrence_unit?: 'day' | 'week' | 'month' | null
 }
 
 export interface TutorLessonCreate {
@@ -2494,7 +2522,10 @@ export interface TutorLessonCreate {
   comment?: string | null
 }
 
-export type TutorLessonUpdate = Partial<TutorLessonCreate>
+export type TutorLessonUpdate = Partial<TutorLessonCreate> & {
+  occurrence_start?: string | null
+  scope?: 'series' | 'occurrence'
+}
 
 export interface TutorAttendanceRecord {
   id?: string
@@ -2545,6 +2576,9 @@ export interface TutorHomework {
   comment: string | null
   attachments?: TutorHomeworkAttachment[]
   created_at?: string | null
+  event_id?: number | null
+  occurrence_start?: string | null
+  title?: string | null
 }
 
 export interface TutorHomeworkCreate {
@@ -2557,6 +2591,9 @@ export interface TutorHomeworkCreate {
   status?: TutorHomeworkStatus
   /** Комментарий в rich-text (HTML). */
   comment?: string | null
+  event_id?: number | null
+  occurrence_start?: string | null
+  title?: string | null
 }
 
 export type TutorHomeworkUpdate = Partial<TutorHomeworkCreate>

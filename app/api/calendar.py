@@ -4,13 +4,17 @@ from datetime import date, datetime, timedelta
 import uuid
 from typing import Literal, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field, model_validator
 from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.access import can_access_variant, is_admin
 from app.api.deps import get_current_user, require_role
+from app.services.media_service import MediaValidationError, delete_media_file, read_media, store_media
 from app.core.database import get_db
 from app.models.models import (
     Assignment,
@@ -18,6 +22,7 @@ from app.models.models import (
     CalendarEventOverride,
     CalendarHomework,
     Group,
+    MediaAsset,
     Role,
     TestAttempt,
     TestTemplate,
@@ -45,6 +50,9 @@ class CalendarEventCreate(BaseModel):
     recurrence_unit: Optional[Literal["day", "week", "month"]] = None
     recurrence_until: Optional[date] = None
     recurrence_count: Optional[int] = Field(None, ge=1, le=1000)
+    lesson_type: Optional[Literal["репетиторское", "нерепетиторское"]] = None
+    lesson_status: Optional[Literal["запланировано", "проведено", "отменено", "неявка_поздняя_отмена"]] = None
+    duration_minutes: Optional[int] = Field(None, ge=1)
 
     @model_validator(mode="after")
     def validate_event(self):
@@ -62,6 +70,9 @@ class CalendarEventCreate(BaseModel):
         )
         if self.recurrence_until and self.recurrence_until < self.starts_at.date():
             raise ValueError("Дата окончания повторений не может быть раньше первого занятия")
+        lesson_fields_set = any(v is not None for v in (self.lesson_type, self.lesson_status, self.duration_minutes))
+        if lesson_fields_set and _clean_event_type(self.event_type) != "Занятие":
+            raise ValueError("Поля занятия доступны только для события типа «Занятие»")
         return self
 
 
@@ -77,6 +88,9 @@ class CalendarEventUpdate(BaseModel):
     recurrence_unit: Optional[Literal["day", "week", "month"]] = None
     recurrence_until: Optional[date] = None
     recurrence_count: Optional[int] = Field(None, ge=1, le=1000)
+    lesson_type: Optional[Literal["репетиторское", "нерепетиторское"]] = None
+    lesson_status: Optional[Literal["запланировано", "проведено", "отменено", "неявка_поздняя_отмена"]] = None
+    duration_minutes: Optional[int] = Field(None, ge=1)
 
 
 class CalendarOccurrenceUpdate(BaseModel):
@@ -87,6 +101,9 @@ class CalendarOccurrenceUpdate(BaseModel):
     meeting_url: Optional[str] = Field(None, max_length=1000)
     comment: Optional[str] = Field(None, max_length=50000)
     color: str = "blue"
+    lesson_type: Optional[Literal["репетиторское", "нерепетиторское"]] = None
+    lesson_status: Optional[Literal["запланировано", "проведено", "отменено", "неявка_поздняя_отмена"]] = None
+    duration_minutes: Optional[int] = Field(None, ge=1)
 
 
 class CalendarHomeworkCreate(BaseModel):
@@ -97,6 +114,9 @@ class CalendarHomeworkCreate(BaseModel):
     variant_id: Optional[int] = None
     title: Optional[str] = Field(None, max_length=200)
     comment: Optional[str] = Field(None, max_length=50000)
+    text: Optional[str] = Field(None, max_length=50000)
+    due_at: Optional[datetime] = None
+    status: Optional[Literal["задано", "сдано", "проверено"]] = None
 
 
 class CalendarHomeworkUpdate(BaseModel):
@@ -106,6 +126,9 @@ class CalendarHomeworkUpdate(BaseModel):
     variant_id: Optional[int] = None
     title: Optional[str] = Field(None, max_length=200)
     comment: Optional[str] = Field(None, max_length=50000)
+    text: Optional[str] = Field(None, max_length=50000)
+    due_at: Optional[datetime] = None
+    status: Optional[Literal["задано", "сдано", "проверено"]] = None
 
 
 def _clean_event_type(value: str | None) -> str:
@@ -238,12 +261,20 @@ async def _validate_target(session: AsyncSession, user: User, group_id: int | No
 
 
 def _ensure_homework_target(
-    assignment_id: int | None, variant_id: int | None, title: str | None
+    assignment_id: int | None,
+    variant_id: int | None,
+    title: str | None,
+    text: str | None = None,
 ) -> None:
-    """У ДЗ должна быть одна ссылка (назначение или вариант) либо название."""
+    """У ДЗ должна быть хотя бы ссылка (назначение или вариант) либо непустой текст/название."""
     if assignment_id is not None and variant_id is not None:
         raise HTTPException(
-            status_code=422, detail="Укажите назначение или вариант, но не оба"
+            status_code=422, detail="Укажите или назначение, или вариант, но не оба"
+        )
+    has_text = bool((title or "").strip() or (text or "").strip())
+    if assignment_id is None and variant_id is None and not has_text:
+        raise HTTPException(
+            status_code=422, detail="Выберите назначение, вариант или укажите название/текст"
         )
     if assignment_id is None and variant_id is None and not (title or "").strip():
         raise HTTPException(
@@ -337,6 +368,7 @@ def _homework_json(
     homework: CalendarHomework,
     assignment_titles: dict[int, str],
     variant_titles: dict[int, str],
+    attachments: list[dict] | None = None,
 ) -> dict:
     return {
         "id": homework.id,
@@ -346,6 +378,10 @@ def _homework_json(
         "title": homework.title,
         "comment": homework.comment,
         "sort_order": homework.sort_order,
+        "text": homework.text,
+        "due_at": homework.due_at,
+        "status": homework.status or "задано",
+        "teacher_id": str(homework.teacher_id) if homework.teacher_id else None,
         "assignment_title": (
             assignment_titles.get(homework.assignment_id)
             if homework.assignment_id is not None
@@ -356,7 +392,33 @@ def _homework_json(
             if homework.variant_id is not None
             else None
         ),
+        "attachments": attachments or [],
     }
+
+
+async def _load_calendar_homework_attachments(
+    session: AsyncSession, homework_ids: list[int]
+) -> dict[int, list[dict]]:
+    if not homework_ids:
+        return {}
+    rows = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.calendar_homework_id.in_(homework_ids),
+            MediaAsset.scope == "calendar_homework",
+        ).order_by(MediaAsset.created_at.asc())
+    )).scalars().all()
+    result: dict[int, list[dict]] = {hid: [] for hid in homework_ids}
+    for asset in rows:
+        if asset.calendar_homework_id is None:
+            continue
+        result.setdefault(asset.calendar_homework_id, []).append({
+            "id": str(asset.id),
+            "filename": asset.filename,
+            "content_type": asset.content_type,
+            "size": asset.size,
+            "url": f"/api/v1/calendar/homework/{asset.calendar_homework_id}/attachments/{asset.id}",
+        })
+    return result
 
 
 async def _homework_items_for_occurrence(
@@ -373,8 +435,10 @@ async def _homework_items_for_occurrence(
         )
     ).scalars().all()
     assignment_titles, variant_titles = await _homework_titles(session, rows)
+    attachments_map = await _load_calendar_homework_attachments(session, [row.id for row in rows])
     return [
-        _homework_json(row, assignment_titles, variant_titles) for row in rows
+        _homework_json(row, assignment_titles, variant_titles, attachments_map.get(row.id, []))
+        for row in rows
     ]
 
 
@@ -409,6 +473,9 @@ def _event_json(
     series_occurrence_start = occurrence_start or starts_at or event.starts_at
     occurrence_start = override.starts_at if override and override.starts_at else (starts_at or event.starts_at)
     occurrence_end = override.ends_at if override else (ends_at if starts_at is not None else event.ends_at)
+    effective_lesson_type = override.lesson_type if override and override.lesson_type is not None else event.lesson_type
+    effective_lesson_status = override.lesson_status if override and override.lesson_status is not None else event.lesson_status
+    effective_duration = override.duration_minutes if override and override.duration_minutes is not None else event.duration_minutes
     return {
         "id": f"lesson-{event.id}-{series_occurrence_start.isoformat()}", "event_id": event.id, "kind": "lesson",
         "title": override.title if override and override.title is not None else event.title,
@@ -432,6 +499,9 @@ def _event_json(
         "recurrence_unit": event.recurrence_unit,
         "recurrence_until": event.recurrence_until,
         "recurrence_count": event.recurrence_count,
+        "lesson_type": effective_lesson_type,
+        "lesson_status": effective_lesson_status,
+        "duration_minutes": effective_duration,
         "soft_deadline": None, "deadline": None, "submitted_at": None,
         "submissions": [], "assignment_id": None,
         "homework": homework or [],
@@ -633,13 +703,25 @@ async def create_calendar_event(
     current_user: User = Depends(require_role("teacher")),
 ):
     await _validate_target(session, current_user, data.group_id, data.student_id)
+    event_type = _clean_event_type(data.event_type)
+    lesson_type = data.lesson_type
+    lesson_status = data.lesson_status
+    duration_minutes = data.duration_minutes
+    if event_type == "Занятие":
+        lesson_type = lesson_type or "репетиторское"
+        lesson_status = lesson_status or "запланировано"
+    else:
+        lesson_type = None
+        lesson_status = None
+        duration_minutes = None
     event = CalendarEvent(
         created_by=current_user.id, group_id=data.group_id, student_id=data.student_id,
-        title=data.title, event_type=_clean_event_type(data.event_type),
+        title=data.title, event_type=event_type,
         starts_at=data.starts_at, ends_at=data.ends_at,
         meeting_url=data.meeting_url, comment=data.comment, color=data.color,
         recurrence_interval=data.recurrence_interval, recurrence_unit=data.recurrence_unit,
         recurrence_until=data.recurrence_until, recurrence_count=data.recurrence_count,
+        lesson_type=lesson_type, lesson_status=lesson_status, duration_minutes=duration_minutes,
     )
     session.add(event)
     await session.commit()
@@ -697,6 +779,12 @@ async def update_calendar_event(
         override.meeting_url = data.meeting_url
         override.comment = data.comment
         override.color = data.color
+        if "lesson_type" in fields:
+            override.lesson_type = data.lesson_type
+        if "lesson_status" in fields:
+            override.lesson_status = data.lesson_status
+        if "duration_minutes" in fields:
+            override.duration_minutes = data.duration_minutes
         await session.commit()
         await session.refresh(override)
         await session.refresh(event)
@@ -726,10 +814,18 @@ async def update_calendar_event(
     for field in (
         "title", "event_type", "starts_at", "ends_at", "meeting_url", "comment", "color",
         "recurrence_interval", "recurrence_unit", "recurrence_until", "recurrence_count",
+        "lesson_type", "lesson_status", "duration_minutes",
     ):
         if field in fields:
             setattr(event, field, getattr(data, field))
     event.event_type = _clean_event_type(event.event_type)
+    if event.event_type != "Занятие":
+        event.lesson_type = None
+        event.lesson_status = None
+        event.duration_minutes = None
+    elif event.lesson_type is None and event.lesson_status is None and event.duration_minutes is None:
+        # keep as is; do not force defaults on plain updates
+        pass
     try:
         _validate_recurrence(
             event.recurrence_interval, event.recurrence_unit,
@@ -806,13 +902,16 @@ async def create_calendar_homework(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Добавляет домашнее задание к конкретному вхождению занятия."""
+    """Добавляет домашнее задание к конкретному событию."""
     event = await _get_owned_event(session, event_id, current_user)
     await _validate_homework_occurrence(session, event, data.occurrence_start)
 
     title = (data.title or "").strip() or None
+    text_value = (data.text or "").strip() or None
     comment = (data.comment or "").strip() or None
-    _ensure_homework_target(data.assignment_id, data.variant_id, title)
+    if title is None and text_value is not None:
+        title = text_value[:200]
+    _ensure_homework_target(data.assignment_id, data.variant_id, title, text_value)
     await _validate_homework_refs(
         session, current_user, data.assignment_id, data.variant_id
     )
@@ -830,6 +929,10 @@ async def create_calendar_homework(
         variant_id=data.variant_id,
         title=title,
         comment=comment,
+        text=text_value,
+        due_at=data.due_at or data.occurrence_start,
+        status=data.status or "задано",
+        teacher_id=current_user.id,
         sort_order=(last_order if last_order is not None else 0) + 1,
     )
     session.add(homework)
@@ -837,7 +940,8 @@ async def create_calendar_homework(
     await session.refresh(homework)
 
     assignment_titles, variant_titles = await _homework_titles(session, [homework])
-    return _homework_json(homework, assignment_titles, variant_titles)
+    attachments_map = await _load_calendar_homework_attachments(session, [homework.id])
+    return _homework_json(homework, assignment_titles, variant_titles, attachments_map.get(homework.id, []))
 
 
 @router.patch("/homework/{homework_id}")
@@ -847,7 +951,7 @@ async def update_calendar_homework(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Меняет цель, название или комментарий домашнего задания."""
+    """Изменить цель, текст или комментарий домашнего задания."""
     homework = await session.get(CalendarHomework, homework_id)
     if homework is None:
         raise HTTPException(status_code=404, detail="Домашнее задание не найдено")
@@ -860,8 +964,12 @@ async def update_calendar_homework(
     variant_id = data.variant_id if "variant_id" in fields else homework.variant_id
     title = (data.title if "title" in fields else homework.title) or ""
     title = title.strip() or None
+    text_value = (data.text if "text" in fields else homework.text) or ""
+    text_value = text_value.strip() or None
+    if "title" in fields and title is None and text_value is not None:
+        title = text_value[:200]
 
-    _ensure_homework_target(assignment_id, variant_id, title)
+    _ensure_homework_target(assignment_id, variant_id, title, text_value)
     if "assignment_id" in fields or "variant_id" in fields:
         await _validate_homework_refs(
             session, current_user, assignment_id, variant_id
@@ -870,14 +978,25 @@ async def update_calendar_homework(
     homework.assignment_id = assignment_id
     homework.variant_id = variant_id
     homework.title = title
+    if "text" in fields:
+        homework.text = text_value
+        if homework.title is None and text_value is not None:
+            homework.title = text_value[:200]
     if "comment" in fields:
         homework.comment = (data.comment or "").strip() or None
+    if "due_at" in fields:
+        homework.due_at = data.due_at
+    if "status" in fields and data.status is not None:
+        homework.status = data.status
+    if homework.teacher_id is None:
+        homework.teacher_id = current_user.id
 
     await session.commit()
     await session.refresh(homework)
 
     assignment_titles, variant_titles = await _homework_titles(session, [homework])
-    return _homework_json(homework, assignment_titles, variant_titles)
+    attachments_map = await _load_calendar_homework_attachments(session, [homework.id])
+    return _homework_json(homework, assignment_titles, variant_titles, attachments_map.get(homework.id, []))
 
 
 @router.delete(
@@ -888,10 +1007,131 @@ async def delete_calendar_homework(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Удаляет домашнее задание у вхождения занятия."""
+    """Удалить домашнее задание из события."""
     homework = await session.get(CalendarHomework, homework_id)
     if homework is None:
         raise HTTPException(status_code=404, detail="Домашнее задание не найдено")
     await _get_owned_event(session, homework.event_id, current_user)
+    assets = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.calendar_homework_id == homework.id,
+            MediaAsset.scope == "calendar_homework",
+        )
+    )).scalars().all()
+    for asset in assets:
+        try:
+            await delete_media_file(asset)
+        except Exception:
+            pass
+        await session.delete(asset)
     await session.delete(homework)
     await session.commit()
+
+async def _get_owned_homework(
+    session: AsyncSession, homework_id: int, user: User
+) -> CalendarHomework:
+    homework = await session.get(CalendarHomework, homework_id)
+    if homework is None:
+        raise HTTPException(status_code=404, detail="Домашнее задание не найдено")
+    await _get_owned_event(session, homework.event_id, user)
+    return homework
+
+
+@router.get("/homework/{homework_id}/attachments")
+async def list_calendar_homework_attachments(
+    homework_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _get_owned_homework(session, homework_id, current_user)
+    return (await _load_calendar_homework_attachments(session, [homework_id])).get(homework_id, [])
+
+
+@router.post("/homework/{homework_id}/attachments", status_code=status.HTTP_201_CREATED)
+async def upload_calendar_homework_attachment(
+    homework_id: int,
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    homework = await _get_owned_homework(session, homework_id, current_user)
+    data = await file.read()
+    try:
+        asset = await store_media(
+            filename=file.filename or "file",
+            content_type=file.content_type or "application/octet-stream",
+            data=data,
+            author_id=current_user.id,
+            scope="calendar_homework",
+        )
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    asset.calendar_homework_id = homework.id
+    session.add(asset)
+    await session.commit()
+    await session.refresh(asset)
+    return {
+        "id": str(asset.id),
+        "filename": asset.filename,
+        "content_type": asset.content_type,
+        "size": asset.size,
+        "url": f"/api/v1/calendar/homework/{homework.id}/attachments/{asset.id}",
+    }
+
+
+@router.get("/homework/{homework_id}/attachments/{media_id}")
+async def download_calendar_homework_attachment(
+    homework_id: int,
+    media_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _get_owned_homework(session, homework_id, current_user)
+    asset = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.id == media_id,
+            MediaAsset.calendar_homework_id == homework_id,
+            MediaAsset.scope == "calendar_homework",
+        )
+    )).scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Вложение не найдено")
+    try:
+        content = await read_media(asset)
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Файл не найден")
+    return Response(
+        content=content,
+        media_type=asset.content_type or "application/octet-stream",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(asset.filename or 'file')}",
+        },
+    )
+
+
+@router.delete("/homework/{homework_id}/attachments/{media_id}")
+async def delete_calendar_homework_attachment(
+    homework_id: int,
+    media_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _get_owned_homework(session, homework_id, current_user)
+    asset = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.id == media_id,
+            MediaAsset.calendar_homework_id == homework_id,
+            MediaAsset.scope == "calendar_homework",
+        )
+    )).scalar_one_or_none()
+    if not asset:
+        raise HTTPException(status_code=404, detail="Вложение не найдено")
+    try:
+        await delete_media_file(asset)
+    except Exception:
+        pass
+    await session.delete(asset)
+    await session.commit()
+    return {"deleted": True}
+

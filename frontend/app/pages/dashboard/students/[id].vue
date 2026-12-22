@@ -196,7 +196,7 @@ async function saveLesson(item: CalendarItem, attendance: string, grade: number 
   try {
     await journalApi.lesson(studentId.value, item.event_id, {
       occurrence_start: item.occurrence_start,
-      attendance: attendance as 'present' | 'absent' | 'late' | 'excused',
+      attendance: attendance as 'present' | 'absent' | 'late' | 'excused' | 'sick' | 'not_marked',
       grade
     })
     await loadJournal()
@@ -555,18 +555,26 @@ function homeworkView(item: StudentJournal['homework'][number]) {
 
 function attendanceLabel(value: string): string {
   return {
-    present: 'Был',
-    absent: 'Отсутствовал',
-    late: 'Опоздал',
-    excused: 'Уважительная причина'
+    'present': 'Был',
+    'был': 'Был',
+    'absent': 'Отсутствовал',
+    'не был': 'Отсутствовал',
+    'late': 'Опоздал',
+    'excused': 'Уважительная причина',
+    'предупредил_уважительная_причина': 'Уважительная причина',
+    'sick': 'Болеет',
+    'болеет': 'Болеет',
+    'not_marked': 'Не отмечен',
+    'не отмечен': 'Не отмечен'
   }[value] ?? value
 }
 
 function attendanceColor(value: string): 'success' | 'error' | 'warning' | 'info' | 'neutral' {
-  if (value === 'present') return 'success'
+  if (value === 'present' || value === 'был') return 'success'
   if (value === 'late') return 'warning'
-  if (value === 'absent') return 'error'
-  if (value === 'excused') return 'info'
+  if (value === 'absent' || value === 'не был') return 'error'
+  if (value === 'excused' || value === 'предупредил_уважительная_причина') return 'info'
+  if (value === 'sick' || value === 'болеет') return 'warning'
   return 'neutral'
 }
 
@@ -1426,16 +1434,23 @@ watch(studentId, async () => {
               >
                 <span class="min-w-40 text-sm">{{ formatDateTime(lesson.occurrence_start) }} · {{ lesson.title }}</span>
                 <UBadge
-                  :label="attendanceLabel(lessonRecord(lesson)?.attendance ?? 'present')"
-                  :color="attendanceColor(lessonRecord(lesson)?.attendance ?? 'present')"
+                  :label="attendanceLabel(lessonRecord(lesson)?.attendance ?? 'not_marked')"
+                  :color="attendanceColor(lessonRecord(lesson)?.attendance ?? 'not_marked')"
                   variant="subtle"
                   size="xs"
                 />
                 <USelect
-                  :model-value="lessonRecord(lesson)?.attendance ?? 'present'"
-                  :items="[{ value: 'present', label: 'Был' }, { value: 'absent', label: 'Отсутствовал' }, { value: 'late', label: 'Опоздал' }, { value: 'excused', label: 'Уважительная причина' }]"
+                  :model-value="lessonRecord(lesson)?.attendance ?? 'not_marked'"
+                  :items="[
+                    { value: 'not_marked', label: 'Не отмечен' },
+                    { value: 'present', label: 'Был' },
+                    { value: 'absent', label: 'Отсутствовал' },
+                    { value: 'late', label: 'Опоздал' },
+                    { value: 'excused', label: 'Уважительная причина' },
+                    { value: 'sick', label: 'Болеет' }
+                  ]"
                   value-key="value"
-                  class="w-48"
+                  class="w-52"
                   @update:model-value="(value) => saveLesson(lesson, String(value), lessonRecord(lesson)?.grade ?? null)"
                 />
                 <UInput
@@ -1446,7 +1461,7 @@ watch(studentId, async () => {
                   placeholder="Оценка"
                   class="w-28"
                   :style="gradeInputStyle(lesson)"
-                  @change="(event) => saveLesson(lesson, lessonRecord(lesson)?.attendance ?? 'present', parseGrade((event.target as HTMLInputElement).value))"
+                  @change="(event) => saveLesson(lesson, lessonRecord(lesson)?.attendance ?? 'not_marked', parseGrade((event.target as HTMLInputElement).value))"
                 />
                 <UBadge
                   v-if="lessonRecord(lesson)?.grade != null"

@@ -1,9 +1,9 @@
-"""Кабинет репетитора (MVP): занятия, оплаты, пакеты, ДЗ и балансы.
+"""Кабинет репетитора: занятия/ДЗ — поверх календаря, оплаты/пакеты/настройки — свои.
 
-Все записи принадлежат преподавателю (``teacher_id``). Учитель видит только
-свой кабинет; администратор работает по обычным admin-правилам системы. Баланс
-не хранится — он считается сервисом :mod:`app.services.tutor_balance` после
-любых правок оплат и занятий.
+Занятия, посещаемость и домашние задания используют единый источник истины
+календаря (`calendar_events`/`calendar_event_overrides`/`calendar_lesson_records`/
+`calendar_homework`). Финансы (`tutor_payments`/`tutor_packages`/`tutor_settings`)
+остаются отдельными сущностями.
 """
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
 from fastapi.responses import Response
-from sqlalchemy import and_, delete, or_, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -28,12 +28,13 @@ from app.api.deps import require_role
 from app.core.database import get_db
 from app.models.models import (
     Assignment,
+    CalendarEvent,
+    CalendarEventOverride,
+    CalendarHomework,
+    CalendarLessonRecord,
     Group,
     MediaAsset,
     TestTemplate,
-    TutorAttendance,
-    TutorHomework,
-    TutorLesson,
     TutorPackage,
     TutorPayment,
     User,
@@ -63,6 +64,7 @@ from app.schemas.tutor import (
     TutorStudentOverviewResponse,
     validate_validity,
 )
+from app.services.calendar_occurrences import iter_occurrences_until, occurrence_index, occurrence_start_for
 from app.services.media_service import MediaValidationError, delete_media_file, read_media, store_media
 from app.services.tutor_balance import (
     get_group_balance,
@@ -73,10 +75,18 @@ from app.services.tutor_balance import (
 router = APIRouter(prefix="/api/v1/tutor", tags=["Tutor cabinet"])
 
 OVERVIEW_LIMIT = 10
+ATTENDANCE_CANONICAL = {"present", "absent", "late", "excused", "sick", "not_marked"}
+ATTENDANCE_ALIASES = {
+    "был": "present",
+    "не был": "absent",
+    "предупредил_уважительная_причина": "excused",
+    "болеет": "sick",
+    "не отмечен": "not_marked",
+}
 
 
 # ---------------------------------------------------------------------------
-# Общие хелперы доступа и ответов
+# Общие хелперы
 # ---------------------------------------------------------------------------
 
 def _not_found(detail: str = "Запись не найдена") -> HTTPException:
@@ -92,7 +102,6 @@ def _bad_request(detail: str) -> HTTPException:
 
 
 def _ensure_owner(resource, current_user: User) -> None:
-    """Скрывает чужую запись от учителя; admin видит все записи."""
     if not is_admin(current_user) and resource.teacher_id != current_user.id:
         raise _not_found()
 
@@ -191,14 +200,12 @@ async def _check_targets(
 def _date_bounds(
     date_from: Optional[date], date_to: Optional[date]
 ) -> tuple[Optional[datetime], Optional[datetime]]:
-    """Границы фильтра по дате: ``date_to`` включается целиком."""
     start = datetime.combine(date_from, time.min) if date_from else None
     end = datetime.combine(date_to + timedelta(days=1), time.min) if date_to else None
     return start, end
 
 
 def _payment_valid_until(package: TutorPackage, paid_at: datetime) -> Optional[datetime]:
-    """Вычисляет срок оплаты из пакета (наивное UTC, как и все даты БД)."""
     if package.validity_type == "unlimited" or not package.validity_value:
         return None
     if package.validity_type == "days":
@@ -231,17 +238,6 @@ async def _balance_remaining(
 
 def _package_out(package: TutorPackage) -> TutorPackageResponse:
     return TutorPackageResponse.model_validate(package, from_attributes=True)
-
-
-async def _attendance_out(
-    session: AsyncSession, attendance: TutorAttendance
-) -> TutorAttendanceResponse:
-    response = TutorAttendanceResponse.model_validate(attendance, from_attributes=True)
-    if attendance.student_id is not None:
-        response.student_username = await session.scalar(
-            select(User.username).where(User.id == attendance.student_id)
-        )
-    return response
 
 
 async def _resolve_target_names(
@@ -289,26 +285,6 @@ async def _payment_out(
     return response
 
 
-async def _lesson_out(
-    session: AsyncSession,
-    lesson: TutorLesson,
-    cache: dict,
-) -> TutorLessonResponse:
-    response = TutorLessonResponse.model_validate(lesson, from_attributes=True)
-    response.balance_type = "group" if lesson.group_id is not None else "individual"
-    response.student_name, response.group_name = await _resolve_target_names(
-        session, student_id=lesson.student_id, group_id=lesson.group_id, cache=cache
-    )
-    response.balance_remaining = await _balance_remaining(
-        session,
-        lesson.teacher_id,
-        student_id=lesson.student_id,
-        group_id=lesson.group_id,
-        cache=cache,
-    )
-    return response
-
-
 async def _owner_teacher_id(
     session: AsyncSession,
     current_user: User,
@@ -327,17 +303,18 @@ async def _owner_teacher_id(
         if student_id is not None
         else TutorPayment.group_id == group_id
     )
-    owner = await session.scalar(
-        select(TutorPayment.teacher_id).where(condition).limit(1)
-    )
+    owner = await session.scalar(select(TutorPayment.teacher_id).where(condition).limit(1))
     if owner is None:
         lesson_condition = (
-            TutorLesson.student_id == student_id
+            CalendarEvent.student_id == student_id
             if student_id is not None
-            else TutorLesson.group_id == group_id
+            else CalendarEvent.group_id == group_id
         )
         owner = await session.scalar(
-            select(TutorLesson.teacher_id).where(lesson_condition).limit(1)
+            select(CalendarEvent.created_by).where(
+                lesson_condition,
+                CalendarEvent.event_type == "Занятие",
+            ).limit(1)
         )
     return owner or current_user.id
 
@@ -348,14 +325,131 @@ def _apply_target_update(
     student_field: str = "student_id",
     group_field: str = "group_id",
 ) -> tuple[Optional[uuid.UUID], Optional[int]]:
-    """Считает итоговую цель после частичного PATCH."""
     fields = payload.model_fields_set
     student_id = getattr(payload, student_field) if student_field in fields else current.student_id
     group_id = getattr(payload, group_field) if group_field in fields else current.group_id
     if (student_id is None) == (group_id is None):
         raise _bad_request("Укажите ровно одну цель: ученика или группу")
     return student_id, group_id
+# ---------------------------------------------------------------------------
+# Идентификаторы уроков (calendar-backed)
+# ---------------------------------------------------------------------------
 
+def _lesson_id(event_id: int, occurrence_start: datetime) -> str:
+    return f"evt_{event_id}_{occurrence_start.isoformat()}"
+
+
+def _parse_lesson_id(lesson_id: str) -> tuple[int, datetime]:
+    if not lesson_id.startswith("evt_"):
+        raise _bad_request("Некорректный идентификатор занятия")
+    rest = lesson_id[4:]
+    try:
+        event_part, occ_part = rest.split("_", 1)
+        event_id = int(event_part)
+        occ = datetime.fromisoformat(occ_part)
+    except Exception:
+        raise _bad_request("Некорректный идентификатор занятия")
+    return event_id, occ
+
+
+def _effective_event_value(event: CalendarEvent, override: CalendarEventOverride | None, field: str):
+    if override is not None:
+        val = getattr(override, field, None)
+        if val is not None:
+            return val
+    return getattr(event, field, None)
+
+
+async def _get_calendar_event_for_teacher(
+    session: AsyncSession, current_user: User, event_id: int
+) -> CalendarEvent:
+    event = (await session.execute(select(CalendarEvent).where(CalendarEvent.id == event_id))).scalar_one_or_none()
+    if event is None:
+        raise _not_found("Занятие не найдено")
+    if not is_admin(current_user) and event.created_by != current_user.id:
+        raise _not_found("Занятие не найдено")
+    return event
+
+
+async def _get_override(
+    session: AsyncSession, event_id: int, occurrence_start: datetime
+) -> CalendarEventOverride | None:
+    return (
+        await session.execute(
+            select(CalendarEventOverride).where(
+                CalendarEventOverride.event_id == event_id,
+                CalendarEventOverride.occurrence_start == occurrence_start,
+            )
+        )
+    ).scalar_one_or_none()
+
+
+async def _lesson_out_from_occurrence(
+    session: AsyncSession,
+    event: CalendarEvent,
+    occurrence_start: datetime,
+    override: CalendarEventOverride | None,
+    cache: dict,
+) -> TutorLessonResponse:
+    starts_at = _effective_event_value(event, override, "starts_at") or occurrence_start
+    ends_at = _effective_event_value(event, override, "ends_at") or event.ends_at
+    duration = _effective_event_value(event, override, "duration_minutes") or event.duration_minutes
+    if duration is None and ends_at is not None and starts_at is not None:
+        delta = ends_at - starts_at
+        duration = max(1, int(delta.total_seconds() // 60))
+    if duration is None:
+        duration = 60
+    lesson_type = _effective_event_value(event, override, "lesson_type")
+    lesson_status = _effective_event_value(event, override, "lesson_status")
+    # Не подставляем репетиторские дефолты для контейнерных/неучебных событий.
+    if lesson_type is None and event.lesson_type is None:
+        lesson_type = ""
+        lesson_status = lesson_status or ""
+    else:
+        lesson_type = lesson_type or "индивидуальное"
+        lesson_status = lesson_status or "запланировано"
+    topic = _effective_event_value(event, override, "title") or event.title
+    comment = override.comment if override and override.comment is not None else event.comment
+    student_name, group_name = await _resolve_target_names(
+        session, student_id=event.student_id, group_id=event.group_id, cache=cache
+    )
+    balance_remaining = await _balance_remaining(
+        session,
+        event.created_by,
+        student_id=event.student_id,
+        group_id=event.group_id,
+        cache=cache,
+    )
+    return TutorLessonResponse(
+        id=_lesson_id(event.id, occurrence_start),
+        teacher_id=event.created_by,
+        student_id=event.student_id,
+        student_name=student_name,
+        group_id=event.group_id,
+        group_name=group_name,
+        balance_type="group" if event.group_id is not None else "individual",
+        starts_at=starts_at,
+        duration_minutes=duration,
+        lesson_type=lesson_type,
+        status=lesson_status,
+        topic=topic,
+        comment=comment,
+        balance_remaining=balance_remaining,
+        created_at=event.created_at,
+        updated_at=event.created_at,
+        event_id=event.id,
+        occurrence_start=occurrence_start,
+        recurrence_unit=event.recurrence_unit,
+    )
+
+
+def _normalize_attendance(value: str) -> str:
+    if value in ATTENDANCE_CANONICAL:
+        return value
+    mapped = ATTENDANCE_ALIASES.get(value)
+    if mapped:
+        return mapped
+    raise _bad_request("Недопустимый статус посещаемости")
 
 # ---------------------------------------------------------------------------
 # Настройки
@@ -366,7 +460,6 @@ async def get_tutor_settings_endpoint(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Личные правила преподавателя; при отсутствии записи — значения по умолчанию."""
     settings = await get_tutor_settings(session, current_user.id)
     return (
         TutorSettingsResponse.model_validate(settings, from_attributes=True)
@@ -381,7 +474,6 @@ async def update_tutor_settings(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Создаёт или обновляет настройки текущего преподавателя."""
     data = payload.model_dump(exclude_unset=True)
     settings = await get_tutor_settings(session, current_user.id, create=True)
     for field, value in data.items():
@@ -603,7 +695,6 @@ async def update_tutor_payment(
     for field in ("paid_at", "lessons_count", "amount", "valid_until", "comment"):
         if field in data:
             setattr(payment, field, data[field])
-    # Если дата оплаты изменилась, а срок был подставлен из пакета — сдвигаем его.
     if (
         "paid_at" in data
         and payment.package_id is not None
@@ -633,29 +724,66 @@ async def delete_tutor_payment(
     await session.commit()
     return {"deleted": True, "detail": "Оплата удалена, остаток пересчитан"}
 
-
 # ---------------------------------------------------------------------------
-# Занятия и посещаемость
+# Занятия (calendar-backed)
 # ---------------------------------------------------------------------------
 
-async def _create_attendance_for_group(
-    session: AsyncSession, lesson: TutorLesson, group_id: int
+async def _ensure_group_attendance_records(
+    session: AsyncSession,
+    *,
+    teacher_id: uuid.UUID,
+    event: CalendarEvent,
+    occurrence_start: datetime,
 ) -> None:
-    """Фиксирует текущий состав группы; прошлая история не переписывается."""
+    if event.group_id is None:
+        return
     student_ids = (
         await session.execute(
-            select(group_students.c.student_id).where(group_students.c.group_id == group_id)
+            select(group_students.c.student_id).where(group_students.c.group_id == event.group_id)
         )
     ).scalars().all()
-    session.add_all(
-        TutorAttendance(
-            teacher_id=lesson.teacher_id,
-            lesson_id=lesson.id,
+    existing = {
+        sid for (sid,) in (
+            await session.execute(
+                select(CalendarLessonRecord.student_id).where(
+                    CalendarLessonRecord.calendar_event_id == event.id,
+                    CalendarLessonRecord.occurrence_start == occurrence_start,
+                )
+            )
+        ).all()
+    }
+    for student_id in student_ids:
+        if student_id in existing:
+            continue
+        session.add(CalendarLessonRecord(
+            calendar_event_id=event.id,
+            occurrence_start=occurrence_start,
             student_id=student_id,
-            attendance="не отмечен",
-        )
-        for student_id in student_ids
-    )
+            teacher_id=teacher_id,
+            attendance="not_marked",
+        ))
+
+
+def _event_matches_filters(
+    event: CalendarEvent,
+    override: CalendarEventOverride | None,
+    *,
+    student_id: Optional[uuid.UUID],
+    group_id: Optional[int],
+    status_filter: Optional[str],
+    lesson_type: Optional[str],
+) -> bool:
+    if student_id is not None and event.student_id != student_id:
+        return False
+    if group_id is not None and event.group_id != group_id:
+        return False
+    effective_status = _effective_event_value(event, override, "lesson_status")
+    effective_type = _effective_event_value(event, override, "lesson_type")
+    if status_filter is not None and effective_status != status_filter:
+        return False
+    if lesson_type is not None and effective_type != lesson_type:
+        return False
+    return True
 
 
 @router.get("/lessons", response_model=list[TutorLessonResponse])
@@ -676,27 +804,49 @@ async def list_tutor_lessons(
     if group_id is not None:
         await _require_group(session, current_user, group_id)
 
-    stmt = select(TutorLesson)
+    stmt = select(CalendarEvent).where(
+        CalendarEvent.event_type == "Занятие",
+        CalendarEvent.lesson_type.is_not(None),
+    )
     if not is_admin(current_user):
-        stmt = stmt.where(TutorLesson.teacher_id == current_user.id)
+        stmt = stmt.where(CalendarEvent.created_by == current_user.id)
     if student_id is not None:
-        stmt = stmt.where(TutorLesson.student_id == student_id)
+        stmt = stmt.where(CalendarEvent.student_id == student_id)
     if group_id is not None:
-        stmt = stmt.where(TutorLesson.group_id == group_id)
-    if status_filter is not None:
-        stmt = stmt.where(TutorLesson.status == status_filter)
-    if lesson_type is not None:
-        stmt = stmt.where(TutorLesson.lesson_type == lesson_type)
+        stmt = stmt.where(CalendarEvent.group_id == group_id)
+    events = (await session.execute(stmt.order_by(CalendarEvent.starts_at.desc()))).scalars().all()
+    if not events:
+        return []
+
+    event_ids = [e.id for e in events]
+    overrides = (await session.execute(
+        select(CalendarEventOverride).where(CalendarEventOverride.event_id.in_(event_ids))
+    )).scalars().all()
+    overrides_by_event: dict[int, dict[datetime, CalendarEventOverride]] = {}
+    for ov in overrides:
+        overrides_by_event.setdefault(ov.event_id, {})[ov.occurrence_start] = ov
+
     start, end = _date_bounds(date_from, date_to)
-    if start is not None:
-        stmt = stmt.where(TutorLesson.starts_at >= start)
-    if end is not None:
-        stmt = stmt.where(TutorLesson.starts_at < end)
-    lessons = (
-        await session.execute(stmt.order_by(TutorLesson.starts_at.desc()))
-    ).scalars().all()
+    # default window for recurring expansion: if no range given, show recent/past+future reasonable window
+    range_start = start or datetime(2000, 1, 1)
+    range_end = end or datetime(2100, 1, 1)
+
     cache: dict = {}
-    return [await _lesson_out(session, lesson, cache) for lesson in lessons]
+    items: list[TutorLessonResponse] = []
+    for event in events:
+        event_overrides = overrides_by_event.get(event.id, {})
+        for occ_start, occ_end in iter_occurrences_until(event, range_end - timedelta(microseconds=1)):
+            ov = event_overrides.get(occ_start)
+            if ov is not None and ov.is_cancelled:
+                continue
+            effective_start = (ov.starts_at if ov and ov.starts_at else occ_start)
+            if effective_start < range_start or effective_start >= range_end:
+                continue
+            if not _event_matches_filters(event, ov, student_id=student_id, group_id=group_id, status_filter=status_filter, lesson_type=lesson_type):
+                continue
+            items.append(await _lesson_out_from_occurrence(session, event, occ_start, ov, cache))
+    items.sort(key=lambda x: x.starts_at, reverse=True)
+    return items
 
 
 @router.post("/lessons", response_model=TutorLessonResponse, status_code=status.HTTP_201_CREATED)
@@ -709,134 +859,251 @@ async def create_tutor_lesson(
         session, current_user,
         student_id=payload.student_id, group_id=payload.group_id,
     )
-    lesson = TutorLesson(
-        teacher_id=current_user.id,
-        student_id=payload.student_id,
+    starts_at = payload.starts_at
+    duration = payload.duration_minutes or 60
+    ends_at = starts_at + timedelta(minutes=duration)
+    event = CalendarEvent(
+        created_by=current_user.id,
         group_id=payload.group_id,
-        starts_at=payload.starts_at,
-        duration_minutes=payload.duration_minutes,
-        lesson_type=payload.lesson_type,
-        status=payload.status,
-        topic=payload.topic,
+        student_id=payload.student_id,
+        title=payload.topic or "Занятие",
+        event_type="Занятие",
+        starts_at=starts_at,
+        ends_at=ends_at,
         comment=payload.comment,
+        color="blue",
+        lesson_type=payload.lesson_type or "репетиторское",
+        lesson_status=payload.status or "запланировано",
+        duration_minutes=duration,
     )
-    session.add(lesson)
+    session.add(event)
     await session.flush()
-    if lesson.group_id is not None:
-        await _create_attendance_for_group(session, lesson, lesson.group_id)
+    if event.group_id is not None:
+        await _ensure_group_attendance_records(
+            session, teacher_id=event.created_by, event=event, occurrence_start=event.starts_at
+        )
     await session.commit()
-    await session.refresh(lesson)
-    return await _lesson_out(session, lesson, {})
+    await session.refresh(event)
+    return await _lesson_out_from_occurrence(session, event, event.starts_at, None, {})
 
 
 @router.patch("/lessons/{lesson_id}", response_model=TutorLessonResponse)
 async def update_tutor_lesson(
-    lesson_id: uuid.UUID,
+    lesson_id: str,
     payload: TutorLessonUpdate,
+    occurrence_start: Optional[datetime] = Query(None),
+    scope: str = Query("occurrence"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    lesson = (
-        await session.execute(select(TutorLesson).where(TutorLesson.id == lesson_id))
-    ).scalar_one_or_none()
-    if lesson is None:
-        raise _not_found("Занятие не найдено")
-    _ensure_owner(lesson, current_user)
+    event_id, occ_start = _parse_lesson_id(lesson_id)
+    event = await _get_calendar_event_for_teacher(session, current_user, event_id)
+    effective_scope = scope or payload.scope or "occurrence"
+    occ_start = occurrence_start or payload.occurrence_start or occ_start
+    if occurrence_index(event, occ_start) is None:
+        # For non-recurring events the client may hold an old id after starts_at changed.
+        if event.recurrence_unit is None:
+            occ_start = event.starts_at
+        else:
+            raise _not_found("Занятие не найдено")
 
-    student_id, group_id = _apply_target_update(payload, lesson)
-    await _check_targets(session, current_user, student_id=student_id, group_id=group_id)
-    target_changed = student_id != lesson.student_id or group_id != lesson.group_id
     data = payload.model_dump(exclude_unset=True)
-    for field in (
-        "starts_at", "duration_minutes", "lesson_type", "status", "topic", "comment"
-    ):
-        if field in data:
-            setattr(lesson, field, data[field])
-    lesson.student_id = student_id
-    lesson.group_id = group_id
+    target_changed = False
+    student_id = data.get("student_id", event.student_id)
+    group_id = data.get("group_id", event.group_id)
+    if "student_id" in data or "group_id" in data:
+        if (student_id is None) == (group_id is None):
+            raise _bad_request("Укажите ровно одну цель: ученик или группа")
+        await _check_targets(session, current_user, student_id=student_id, group_id=group_id)
+        target_changed = (student_id != event.student_id or group_id != event.group_id)
 
-    # Явная смена цели пересобирает отметки по актуальному составу. Смена
-    # статуса/даты или состава группы исторические отметки не трогает.
+    # If recurring and no explicit target/series change requested, write override for one occurrence.
+    is_recurring = event.recurrence_unit is not None
+    if is_recurring and not target_changed and effective_scope != "series":
+        ov = await _get_override(session, event.id, occ_start)
+        if ov is None:
+            ov = CalendarEventOverride(event_id=event.id, occurrence_start=occ_start)
+            session.add(ov)
+        if "starts_at" in data and data["starts_at"] is not None:
+            ov.starts_at = data["starts_at"]
+            # keep end in sync if duration known
+            dur = data.get("duration_minutes") or _effective_event_value(event, ov, "duration_minutes") or event.duration_minutes
+            if dur:
+                ov.ends_at = ov.starts_at + timedelta(minutes=int(dur))
+        if "duration_minutes" in data and data["duration_minutes"] is not None:
+            ov.duration_minutes = data["duration_minutes"]
+            base_start = ov.starts_at or occ_start
+            ov.ends_at = base_start + timedelta(minutes=int(data["duration_minutes"]))
+        if "lesson_type" in data and data["lesson_type"] is not None:
+            ov.lesson_type = data["lesson_type"]
+        if "status" in data and data["status"] is not None:
+            ov.lesson_status = data["status"]
+        if "topic" in data:
+            ov.title = data["topic"] or event.title
+        if "comment" in data:
+            ov.comment = data["comment"]
+        await session.commit()
+        await session.refresh(event)
+        ov = await _get_override(session, event.id, occ_start)
+        return await _lesson_out_from_occurrence(session, event, occ_start, ov, {})
+
+    # Non-recurring, scope=series, or explicit target change: update base event
+    if "starts_at" in data and data["starts_at"] is not None:
+        event.starts_at = data["starts_at"]
+    if "duration_minutes" in data and data["duration_minutes"] is not None:
+        event.duration_minutes = data["duration_minutes"]
+    if "lesson_type" in data and data["lesson_type"] is not None:
+        event.lesson_type = data["lesson_type"]
+    if "status" in data and data["status"] is not None:
+        event.lesson_status = data["status"]
+    if "topic" in data:
+        event.title = data["topic"] or event.title
+    if "comment" in data:
+        event.comment = data["comment"]
+    if event.duration_minutes:
+        event.ends_at = event.starts_at + timedelta(minutes=int(event.duration_minutes))
+    if "student_id" in data or "group_id" in data:
+        event.student_id = student_id
+        event.group_id = group_id
+
     if target_changed:
+        # Rebuild attendance for base occurrence only (simple behavior)
         await session.execute(
-            delete(TutorAttendance).where(TutorAttendance.lesson_id == lesson.id)
+            delete(CalendarLessonRecord).where(
+                CalendarLessonRecord.calendar_event_id == event.id,
+                CalendarLessonRecord.occurrence_start == event.starts_at,
+            )
         )
-        if group_id is not None:
-            await _create_attendance_for_group(session, lesson, group_id)
-
+        if event.group_id is not None:
+            await _ensure_group_attendance_records(
+                session, teacher_id=event.created_by, event=event, occurrence_start=event.starts_at
+            )
     await session.commit()
-    await session.refresh(lesson)
-    return await _lesson_out(session, lesson, {})
+    await session.refresh(event)
+    ov = await _get_override(session, event.id, event.starts_at)
+    return await _lesson_out_from_occurrence(session, event, event.starts_at, ov, {})
 
 
 @router.delete("/lessons/{lesson_id}")
 async def delete_tutor_lesson(
-    lesson_id: uuid.UUID,
+    lesson_id: str,
+    occurrence_start: Optional[datetime] = Query(None),
+    scope: str = Query("occurrence"),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    lesson = (
-        await session.execute(select(TutorLesson).where(TutorLesson.id == lesson_id))
-    ).scalar_one_or_none()
-    if lesson is None:
-        raise _not_found("Занятие не найдено")
-    _ensure_owner(lesson, current_user)
-    await session.delete(lesson)
+    event_id, occ_start = _parse_lesson_id(lesson_id)
+    event = await _get_calendar_event_for_teacher(session, current_user, event_id)
+    occ_start = occurrence_start or occ_start
+    if occurrence_index(event, occ_start) is None:
+        # For non-recurring events the client may hold an old id after starts_at changed.
+        if event.recurrence_unit is None:
+            occ_start = event.starts_at
+        else:
+            raise _not_found("Занятие не найдено")
+
+    is_recurring = event.recurrence_unit is not None
+    if is_recurring and scope != "series":
+        ov = await _get_override(session, event.id, occ_start)
+        if ov is None:
+            ov = CalendarEventOverride(event_id=event.id, occurrence_start=occ_start)
+            session.add(ov)
+        ov.is_cancelled = True
+        await session.commit()
+        return {"deleted": True, "detail": "Занятие удалено, остаток пересчитан"}
+
+    await session.delete(event)
     await session.commit()
     return {"deleted": True, "detail": "Занятие удалено, остаток пересчитан"}
 
+# ---------------------------------------------------------------------------
+# Посещаемость (calendar_lesson_records)
+# ---------------------------------------------------------------------------
 
 @router.get("/lessons/{lesson_id}/attendance", response_model=list[TutorAttendanceResponse])
 async def get_tutor_lesson_attendance(
-    lesson_id: uuid.UUID,
+    lesson_id: str,
+    occurrence_start: Optional[datetime] = Query(None),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    lesson = (
-        await session.execute(select(TutorLesson).where(TutorLesson.id == lesson_id))
-    ).scalar_one_or_none()
-    if lesson is None:
-        raise _not_found("Занятие не найдено")
-    _ensure_owner(lesson, current_user)
-    if lesson.group_id is None:
+    event_id, occ_start = _parse_lesson_id(lesson_id)
+    event = await _get_calendar_event_for_teacher(session, current_user, event_id)
+    occ_start = occurrence_start or occ_start
+    if occurrence_index(event, occ_start) is None:
+        # For non-recurring events the client may hold an old id after starts_at changed.
+        if event.recurrence_unit is None:
+            occ_start = event.starts_at
+        else:
+            raise _not_found("Занятие не найдено")
+    if event.group_id is None:
         return []
+
+    # Lazy creation: only on first open (no records yet) create for current members.
+    existing_count = await session.scalar(
+        select(func.count(CalendarLessonRecord.id)).where(
+            CalendarLessonRecord.calendar_event_id == event.id,
+            CalendarLessonRecord.occurrence_start == occ_start,
+        )
+    )
+    if not existing_count:
+        await _ensure_group_attendance_records(
+            session, teacher_id=event.created_by, event=event, occurrence_start=occ_start
+        )
+        await session.commit()
+
     rows = (
         await session.execute(
-            select(TutorAttendance, User.username)
-            .outerjoin(User, User.id == TutorAttendance.student_id)
-            .where(TutorAttendance.lesson_id == lesson_id)
+            select(CalendarLessonRecord, User.username)
+            .outerjoin(User, User.id == CalendarLessonRecord.student_id)
+            .where(
+                CalendarLessonRecord.calendar_event_id == event.id,
+                CalendarLessonRecord.occurrence_start == occ_start,
+            )
             .order_by(User.username)
         )
     ).all()
     return [
-        TutorAttendanceResponse.model_validate(
-            attendance, from_attributes=True
-        ).model_copy(update={"student_username": username})
-        for attendance, username in rows
+        TutorAttendanceResponse(
+            id=record.id,
+            teacher_id=record.teacher_id,
+            lesson_id=_lesson_id(event.id, occ_start),
+            student_id=record.student_id,
+            student_username=username,
+            attendance=record.attendance,
+            comment=record.comment,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+        )
+        for record, username in rows
     ]
 
 
 @router.put("/lessons/{lesson_id}/attendance", response_model=list[TutorAttendanceResponse])
 async def update_tutor_lesson_attendance(
-    lesson_id: uuid.UUID,
+    lesson_id: str,
     payload: TutorAttendanceBulkUpdate,
+    occurrence_start: Optional[datetime] = Query(None),
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    lesson = (
-        await session.execute(select(TutorLesson).where(TutorLesson.id == lesson_id))
-    ).scalar_one_or_none()
-    if lesson is None:
-        raise _not_found("Занятие не найдено")
-    _ensure_owner(lesson, current_user)
-    if lesson.group_id is None:
+    event_id, occ_start = _parse_lesson_id(lesson_id)
+    event = await _get_calendar_event_for_teacher(session, current_user, event_id)
+    occ_start = occurrence_start or occ_start
+    if occurrence_index(event, occ_start) is None:
+        # For non-recurring events the client may hold an old id after starts_at changed.
+        if event.recurrence_unit is None:
+            occ_start = event.starts_at
+        else:
+            raise _not_found("Занятие не найдено")
+    if event.group_id is None:
         raise _bad_request("Посещаемость ведётся для групповых занятий")
 
     current_members = set(
         (
             await session.execute(
                 select(group_students.c.student_id).where(
-                    group_students.c.group_id == lesson.group_id
+                    group_students.c.group_id == event.group_id
                 )
             )
         ).scalars().all()
@@ -845,7 +1112,10 @@ async def update_tutor_lesson_attendance(
         row.student_id: row
         for row in (
             await session.execute(
-                select(TutorAttendance).where(TutorAttendance.lesson_id == lesson_id)
+                select(CalendarLessonRecord).where(
+                    CalendarLessonRecord.calendar_event_id == event.id,
+                    CalendarLessonRecord.occurrence_start == occ_start,
+                )
             )
         ).scalars().all()
     }
@@ -855,216 +1125,635 @@ async def update_tutor_lesson_attendance(
         if attendance is None:
             if item.student_id not in current_members:
                 raise _bad_request("Ученик не состоит в группе занятия")
-            attendance = TutorAttendance(
-                teacher_id=lesson.teacher_id,
-                lesson_id=lesson.id,
+            attendance = CalendarLessonRecord(
+                calendar_event_id=event.id,
+                occurrence_start=occ_start,
                 student_id=item.student_id,
+                teacher_id=event.created_by,
+                attendance="not_marked",
             )
             session.add(attendance)
-        attendance.attendance = item.attendance
+            existing[item.student_id] = attendance
+        attendance.attendance = _normalize_attendance(item.attendance)
         attendance.comment = item.comment
     await session.commit()
 
     rows = (
         await session.execute(
-            select(TutorAttendance, User.username)
-            .outerjoin(User, User.id == TutorAttendance.student_id)
-            .where(TutorAttendance.lesson_id == lesson_id)
+            select(CalendarLessonRecord, User.username)
+            .outerjoin(User, User.id == CalendarLessonRecord.student_id)
+            .where(
+                CalendarLessonRecord.calendar_event_id == event.id,
+                CalendarLessonRecord.occurrence_start == occ_start,
+            )
             .order_by(User.username)
         )
     ).all()
     return [
-        TutorAttendanceResponse.model_validate(
-            attendance, from_attributes=True
-        ).model_copy(update={"student_username": username})
-        for attendance, username in rows
+        TutorAttendanceResponse(
+            id=record.id,
+            teacher_id=record.teacher_id,
+            lesson_id=_lesson_id(event.id, occ_start),
+            student_id=record.student_id,
+            student_username=username,
+            attendance=record.attendance,
+            comment=record.comment,
+            created_at=record.created_at,
+            updated_at=record.updated_at,
+        )
+        for record, username in rows
     ]
 
+# ---------------------------------------------------------------------------
+# Балансы
+# ---------------------------------------------------------------------------
+
+@router.get("/balances/students/{student_id}", response_model=TutorBalanceResponse)
+async def get_student_tutor_balance(
+    student_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _require_student(session, current_user, student_id)
+    owner = await _owner_teacher_id(session, current_user, student_id=student_id)
+    return await get_student_balance(session, owner, student_id)
+
+
+@router.get("/balances/groups/{group_id}", response_model=TutorBalanceResponse)
+async def get_group_tutor_balance(
+    group_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _require_group(session, current_user, group_id)
+    owner = await _owner_teacher_id(session, current_user, group_id=group_id)
+    return await get_group_balance(session, owner, group_id)
+
 
 # ---------------------------------------------------------------------------
-# Домашние задания
+# Домашние задания (calendar_homework, calendar-backed)
 # ---------------------------------------------------------------------------
 
+async def _get_calendar_homework(
+    session: AsyncSession, current_user: User, homework_id: int
+) -> CalendarHomework:
+    hw = (await session.execute(select(CalendarHomework).where(CalendarHomework.id == homework_id))).scalar_one_or_none()
+    if hw is None:
+        raise _not_found("ДЗ не найдено")
+    event = await session.get(CalendarEvent, hw.event_id)
+    if event is None:
+        raise _not_found("ДЗ не найдено")
+    if not is_admin(current_user) and event.created_by != current_user.id:
+        raise _not_found("ДЗ не найдено")
+    return hw
 
-async def _resolve_homework_target(
+
+async def _load_calendar_hw_attachments(session: AsyncSession, homework_ids: list[int]) -> dict[int, list[TutorHomeworkAttachmentResponse]]:
+    if not homework_ids:
+        return {}
+    rows = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.calendar_homework_id.in_(homework_ids),
+            MediaAsset.scope == "calendar_homework",
+        ).order_by(MediaAsset.created_at.asc())
+    )).scalars().all()
+    result: dict[int, list[TutorHomeworkAttachmentResponse]] = {hid: [] for hid in homework_ids}
+    for asset in rows:
+        if asset.calendar_homework_id is None:
+            continue
+        result.setdefault(asset.calendar_homework_id, []).append(TutorHomeworkAttachmentResponse(
+            id=asset.id,
+            filename=asset.filename,
+            content_type=asset.content_type,
+            size=asset.size,
+            url=f"/api/v1/tutor/homework/{asset.calendar_homework_id}/attachments/{asset.id}",
+        ))
+    return result
+
+
+async def _homework_out(session: AsyncSession, hw: CalendarHomework, cache: dict | None = None, attachments_map: dict | None = None) -> TutorHomeworkResponse:
+    if cache is None:
+        cache = {}
+    event = await session.get(CalendarEvent, hw.event_id)
+    student_id = event.student_id if event else None
+    group_id = event.group_id if event else None
+    student_name, group_name = await _resolve_target_names(session, student_id=student_id, group_id=group_id, cache=cache)
+    if attachments_map is None:
+        attachments_map = await _load_calendar_hw_attachments(session, [hw.id])
+    lesson_id = _lesson_id(event.id, hw.occurrence_start) if event else None
+    lesson_title = event.title if event else None
+    assignment_title = None
+    if hw.assignment_id is not None:
+        cache_key = ("assignment_title", hw.assignment_id)
+        if cache_key not in cache:
+            cache[cache_key] = await session.scalar(
+                select(TestTemplate.title)
+                .join(Assignment, Assignment.test_template_id == TestTemplate.id)
+                .where(Assignment.id == hw.assignment_id)
+            )
+        assignment_title = cache[cache_key]
+    return TutorHomeworkResponse(
+        id=hw.id,
+        teacher_id=event.created_by if event else (hw.teacher_id or uuid.UUID(int=0)),
+        student_id=student_id,
+        student_name=student_name,
+        group_id=group_id,
+        group_name=group_name,
+        lesson_id=lesson_id,
+        lesson_title=lesson_title,
+        text=hw.text or hw.title or "",
+        assignment_id=hw.assignment_id,
+        assignment_title=assignment_title,
+        due_at=hw.due_at or hw.occurrence_start,
+        status=hw.status or "задано",
+        comment=hw.comment,
+        attachments=attachments_map.get(hw.id, []),
+        created_at=hw.created_at,
+        updated_at=hw.created_at,
+    )
+
+
+async def _homework_out_many(session: AsyncSession, items: list[CalendarHomework]) -> list[TutorHomeworkResponse]:
+    attachments_map = await _load_calendar_hw_attachments(session, [item.id for item in items])
+    cache: dict = {}
+    return [await _homework_out(session, item, cache, attachments_map) for item in items]
+
+
+async def _resolve_homework_event(
     session: AsyncSession,
     current_user: User,
     *,
     student_id: Optional[uuid.UUID],
     group_id: Optional[int],
-    lesson_id: Optional[uuid.UUID],
-) -> tuple[Optional[uuid.UUID], Optional[int], Optional[TutorLesson]]:
-    """Определяет цель ДЗ. Если указан lesson_id - цель берётся из занятия."""
-    if student_id is not None and group_id is not None:
-        raise _bad_request("ДЗ может быть привязано только к одной цели")
-    lesson = None
-    if lesson_id is not None:
-        lesson = (
-            await session.execute(select(TutorLesson).where(TutorLesson.id == lesson_id))
-        ).scalar_one_or_none()
-        if lesson is None:
+    lesson_id: Optional[str],
+) -> tuple[CalendarEvent, datetime]:
+    if lesson_id:
+        event_id, occ_start = _parse_lesson_id(lesson_id)
+        event = await _get_calendar_event_for_teacher(session, current_user, event_id)
+        if occurrence_index(event, occ_start) is None:
             raise _not_found("Занятие не найдено")
-        _ensure_owner(lesson, current_user)
-        if student_id is not None:
-            if lesson.student_id is None or lesson.student_id != student_id:
-                raise _bad_request("Выбранное занятие относится к другому ученику")
-        if group_id is not None:
-            if lesson.group_id is None or lesson.group_id != group_id:
-                raise _bad_request("Выбранное занятие относится к другой группе")
-        if lesson.student_id is not None:
-            return lesson.student_id, None, lesson
-        return None, lesson.group_id, lesson
-    if student_id is None and group_id is None:
+        if student_id is not None and event.student_id != student_id:
+            raise _bad_request("Выбранное занятие относится к другому ученику")
+        if group_id is not None and event.group_id != group_id:
+            raise _bad_request("Выбранное занятие относится к другой группе")
+        return event, occ_start
+    if (student_id is None) == (group_id is None):
         raise _bad_request("Нужно указать ученика, группу или занятие")
     await _check_targets(session, current_user, student_id=student_id, group_id=group_id)
-    return student_id, group_id, None
-
-
-async def _load_homework_attachments(
-    session: AsyncSession, homework_ids: list[uuid.UUID]
-) -> dict[uuid.UUID, list[TutorHomeworkAttachmentResponse]]:
-    if not homework_ids:
-        return {}
-    rows = (
-        await session.execute(
-            select(MediaAsset)
-            .where(
-                MediaAsset.tutor_homework_id.in_(homework_ids),
-                MediaAsset.scope == "tutor_homework",
-            )
-            .order_by(MediaAsset.created_at.asc())
-        )
-    ).scalars().all()
-    result: dict[uuid.UUID, list[TutorHomeworkAttachmentResponse]] = {hid: [] for hid in homework_ids}
-    for asset in rows:
-        if asset.tutor_homework_id is None:
-            continue
-        result.setdefault(asset.tutor_homework_id, []).append(
-            TutorHomeworkAttachmentResponse(
-                id=asset.id,
-                filename=asset.filename,
-                content_type=asset.content_type,
-                size=asset.size,
-                url=f"/api/v1/tutor/homework/{asset.tutor_homework_id}/attachments/{asset.id}",
-            )
-        )
-    return result
-
-
-async def _homework_out(
-    session: AsyncSession,
-    homework: TutorHomework,
-    attachments_map: dict | None = None,
-    cache: dict | None = None,
-) -> TutorHomeworkResponse:
-    response = TutorHomeworkResponse.model_validate(homework, from_attributes=True)
-    if attachments_map is None:
-        attachments_map = await _load_homework_attachments(session, [homework.id])
-    response.attachments = attachments_map.get(homework.id, [])
-    if cache is None:
-        cache = {}
-    response.student_name, response.group_name = await _resolve_target_names(
-        session, student_id=homework.student_id, group_id=homework.group_id, cache=cache
+    # container event
+    occ = datetime.utcnow()
+    event = CalendarEvent(
+        created_by=current_user.id,
+        student_id=student_id,
+        group_id=group_id,
+        title="Домашнее задание",
+        event_type="Домашнее задание",
+        starts_at=occ,
+        ends_at=occ,
+        color="blue",
+        lesson_type=None,
+        lesson_status=None,
     )
-    if homework.lesson_id is not None:
-        key = ("lesson_title", str(homework.lesson_id))
-        if key not in cache:
-            lesson = (
-                await session.execute(
-                    select(TutorLesson.topic, TutorLesson.starts_at).where(TutorLesson.id == homework.lesson_id)
-                )
-            ).first()
-            if lesson is None:
-                cache[key] = None
-            else:
-                topic, starts_at = lesson
-                cache[key] = topic or (starts_at.strftime("%d.%m.%Y %H:%M") if starts_at else None)
-        response.lesson_title = cache[key]
-    if homework.assignment_id is not None:
-        key = ("assignment_title", int(homework.assignment_id))
-        if key not in cache:
-            row = (
-                await session.execute(
-                    select(Assignment.id, TestTemplate.title)
-                    .select_from(Assignment)
-                    .outerjoin(TestTemplate, Assignment.test_template_id == TestTemplate.id)
-                    .where(Assignment.id == homework.assignment_id)
-                )
-            ).first()
-            if row is None:
-                cache[key] = None
-            else:
-                assignment_id, variant_title = row
-                cache[key] = variant_title or f"Назначение №{assignment_id}"
-        response.assignment_title = cache[key]
-    return response
+    session.add(event)
+    await session.flush()
+    return event, occ
 
 
-async def _homework_out_many(
-    session: AsyncSession, items: list[TutorHomework]
-) -> list[TutorHomeworkResponse]:
-    attachments_map = await _load_homework_attachments(session, [item.id for item in items])
-    cache: dict = {}
-    return [await _homework_out(session, item, attachments_map, cache) for item in items]
-
-
-async def _assignment_target_ok(
-    session: AsyncSession,
-    assignment: Assignment,
-    *,
-    student_id: Optional[uuid.UUID],
-    group_id: Optional[int],
-) -> bool:
-    """Проверяет, что назначение относится к цели ДЗ."""
-    if group_id is not None:
-        return assignment.group_id == group_id
+@router.get("/homework", response_model=list[TutorHomeworkResponse])
+async def list_tutor_homework(
+    date_from: Optional[date] = None,
+    date_to: Optional[date] = None,
+    student_id: Optional[uuid.UUID] = None,
+    group_id: Optional[int] = None,
+    status_filter: Optional[str] = Query(None, alias="status"),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    if student_id is not None and group_id is not None:
+        raise _bad_request("Нужно указать только одну цель фильтра")
     if student_id is not None:
-        if assignment.student_id == student_id:
-            return True
-        if assignment.group_id is not None:
-            member = await session.scalar(
-                select(group_students.c.student_id).where(
-                    group_students.c.group_id == assignment.group_id,
-                    group_students.c.student_id == student_id,
-                )
-            )
-            return member is not None
-    return False
+        await _require_student(session, current_user, student_id)
+    if group_id is not None:
+        await _require_group(session, current_user, group_id)
+
+    stmt = select(CalendarHomework).join(CalendarEvent, CalendarEvent.id == CalendarHomework.event_id)
+    if not is_admin(current_user):
+        stmt = stmt.where(CalendarEvent.created_by == current_user.id)
+    if student_id is not None:
+        stmt = stmt.where(CalendarEvent.student_id == student_id)
+    if group_id is not None:
+        stmt = stmt.where(CalendarEvent.group_id == group_id)
+    if status_filter is not None:
+        stmt = stmt.where(CalendarHomework.status == status_filter)
+    start, end = _date_bounds(date_from, date_to)
+    if start is not None:
+        stmt = stmt.where(CalendarHomework.due_at >= start)
+    if end is not None:
+        stmt = stmt.where(CalendarHomework.due_at < end)
+    homework = (await session.execute(stmt.order_by(CalendarHomework.created_at.desc()))).scalars().all()
+    return await _homework_out_many(session, list(homework))
+
 
 
 async def _validate_homework_assignment(
     session: AsyncSession,
     current_user: User,
+    assignment_id: int,
     *,
-    assignment_id: Optional[int],
     student_id: Optional[uuid.UUID],
     group_id: Optional[int],
-) -> None:
-    if assignment_id is None:
-        return
-    assignment = (
-        await session.execute(select(Assignment).where(Assignment.id == assignment_id))
-    ).scalar_one_or_none()
-    if assignment is None:
-        raise _not_found("Назначение не найдено")
-    if not is_admin(current_user) and assignment.assigned_by != current_user.id:
-        raise _not_found("Назначение не найдено")
-    if not await _assignment_target_ok(
-        session, assignment, student_id=student_id, group_id=group_id
-    ):
-        raise _bad_request("Назначение не относится к выбранной цели")
+) -> Assignment:
+    assignment = await _require_assignment(session, current_user, assignment_id)
+    if group_id is not None:
+        if assignment.group_id != group_id:
+            raise _bad_request("Назначение не относится к выбранной группе")
+    if student_id is not None:
+        if assignment.student_id == student_id:
+            return assignment
+        if assignment.group_id is not None:
+            in_group = await session.scalar(
+                select(group_students.c.student_id).where(
+                    group_students.c.group_id == assignment.group_id,
+                    group_students.c.student_id == student_id,
+                )
+            )
+            if in_group is not None:
+                return assignment
+        raise _bad_request("Назначение не относится к выбранному ученику")
+    return assignment
+
+@router.post("/homework", response_model=TutorHomeworkResponse, status_code=status.HTTP_201_CREATED)
+async def create_tutor_homework(
+    payload: TutorHomeworkCreate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    event, occ_start = await _resolve_homework_event(
+        session, current_user,
+        student_id=payload.student_id, group_id=payload.group_id, lesson_id=payload.lesson_id,
+    )
+    if payload.assignment_id is not None:
+        await _validate_homework_assignment(
+            session, current_user, payload.assignment_id,
+            student_id=event.student_id, group_id=event.group_id,
+        )
+    hw = CalendarHomework(
+        event_id=event.id,
+        occurrence_start=occ_start,
+        assignment_id=payload.assignment_id,
+        variant_id=None,
+        title=(payload.text[:200] if payload.text else None),
+        text=payload.text,
+        comment=payload.comment,
+        due_at=payload.due_at or occ_start,
+        status=payload.status or "задано",
+        sort_order=0,
+        teacher_id=current_user.id,
+    )
+    session.add(hw)
+    await session.commit()
+    await session.refresh(hw)
+    return await _homework_out(session, hw)
 
 
-async def _require_homework(
-    session: AsyncSession, current_user: User, homework_id: uuid.UUID
-) -> TutorHomework:
-    homework = (
-        await session.execute(select(TutorHomework).where(TutorHomework.id == homework_id))
-    ).scalar_one_or_none()
-    if homework is None:
-        raise _not_found("ДЗ не найдено")
-    _ensure_owner(homework, current_user)
-    return homework
+
+@router.patch("/homework/{homework_id}", response_model=TutorHomeworkResponse)
+async def update_tutor_homework(
+    homework_id: int,
+    payload: TutorHomeworkUpdate,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    hw = await _get_calendar_homework(session, current_user, homework_id)
+    data = payload.model_dump(exclude_unset=True)
+
+    target_event = None
+    target_occ_start = None
+    target_fields = {"student_id", "group_id", "lesson_id"}
+    if target_fields.intersection(data.keys()):
+        # Resolve new target/lesson. For unspecified fields, keep current event target.
+        current_event = await session.get(CalendarEvent, hw.event_id)
+        lesson_id_explicit = "lesson_id" in data
+        lesson_id = (data.get("lesson_id") or None) if lesson_id_explicit else None
+
+        # If lesson_id is explicitly set, it defines the target.
+        # If lesson_id is explicitly cleared or not provided but student/group changed,
+        # resolve by student/group.
+        if lesson_id:
+            student_id = None
+            group_id = None
+        else:
+            student_id = data.get("student_id") if "student_id" in data else (current_event.student_id if current_event else None)
+            group_id = data.get("group_id") if "group_id" in data else (current_event.group_id if current_event else None)
+            # If one side was explicitly changed, clear the other to avoid invalid combo.
+            if "student_id" in data and "group_id" not in data:
+                group_id = None
+            if "group_id" in data and "student_id" not in data:
+                student_id = None
+            # If only lesson_id was cleared but no student/group provided, keep current target.
+            if student_id is None and group_id is None and not lesson_id_explicit:
+                lesson_id = _lesson_id(current_event.id, hw.occurrence_start) if current_event else None
+            elif student_id is None and group_id is None:
+                raise _bad_request("Укажите ученика, группу или занятие")
+
+        target_event, target_occ_start = await _resolve_homework_event(
+            session, current_user,
+            student_id=student_id,
+            group_id=group_id,
+            lesson_id=lesson_id,
+        )
+        hw.event_id = target_event.id
+        hw.occurrence_start = target_occ_start
+        if not hw.due_at:
+            hw.due_at = target_occ_start
+
+    if "assignment_id" in data:
+        if data["assignment_id"] is not None:
+            event = target_event or await session.get(CalendarEvent, hw.event_id)
+            await _validate_homework_assignment(
+                session, current_user, data["assignment_id"],
+                student_id=event.student_id if event else None,
+                group_id=event.group_id if event else None,
+            )
+        hw.assignment_id = data["assignment_id"]
+
+    if "text" in data and data["text"] is not None:
+        hw.text = data["text"]
+        hw.title = data["text"][:200]
+    if "comment" in data:
+        hw.comment = data["comment"]
+    if "status" in data and data["status"] is not None:
+        hw.status = data["status"]
+    if "due_at" in data:
+        hw.due_at = data["due_at"]
+
+    await session.commit()
+    await session.refresh(hw)
+    return await _homework_out(session, hw)
+
+
+
+@router.delete("/homework/{homework_id}")
+async def delete_tutor_homework(
+    homework_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    hw = await _get_calendar_homework(session, current_user, homework_id)
+    assets = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.calendar_homework_id == hw.id,
+            MediaAsset.scope == "calendar_homework",
+        )
+    )).scalars().all()
+    for asset in assets:
+        try:
+            await delete_media_file(asset)
+        except Exception:
+            pass
+        await session.delete(asset)
+    await session.delete(hw)
+    await session.commit()
+    return {"deleted": True, "detail": "ДЗ удалено"}
+
+
+@router.get("/homework/{homework_id}/attachments", response_model=list[TutorHomeworkAttachmentResponse])
+async def list_tutor_homework_attachments(
+    homework_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _get_calendar_homework(session, current_user, homework_id)
+    return (await _load_calendar_hw_attachments(session, [homework_id])).get(homework_id, [])
+
+
+@router.post("/homework/{homework_id}/attachments", response_model=TutorHomeworkAttachmentResponse, status_code=status.HTTP_201_CREATED)
+async def upload_tutor_homework_attachment(
+    homework_id: int,
+    file: UploadFile = File(...),
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    hw = await _get_calendar_homework(session, current_user, homework_id)
+    data = await file.read()
+    try:
+        asset = await store_media(
+            filename=file.filename or "file",
+            content_type=file.content_type or "application/octet-stream",
+            data=data,
+            author_id=current_user.id,
+            scope="calendar_homework",
+        )
+    except MediaValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    asset.calendar_homework_id = hw.id
+    session.add(asset)
+    await session.commit()
+    await session.refresh(asset)
+    return TutorHomeworkAttachmentResponse(
+        id=asset.id,
+        filename=asset.filename,
+        content_type=asset.content_type,
+        size=asset.size,
+        url=f"/api/v1/tutor/homework/{hw.id}/attachments/{asset.id}",
+    )
+
+
+@router.get("/homework/{homework_id}/attachments/{media_id}")
+async def download_tutor_homework_attachment(
+    homework_id: int,
+    media_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _get_calendar_homework(session, current_user, homework_id)
+    asset = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.id == media_id,
+            MediaAsset.calendar_homework_id == homework_id,
+            MediaAsset.scope == "calendar_homework",
+        )
+    )).scalar_one_or_none()
+    if not asset:
+        raise _not_found("Вложение не найдено")
+    try:
+        content = await read_media(asset)
+    except FileNotFoundError:
+        raise _not_found("Файл не найден")
+    return Response(
+        content=content,
+        media_type=asset.content_type or "application/octet-stream",
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f"inline; filename*=UTF-8''{quote(asset.filename or 'file')}",
+        },
+    )
+
+
+@router.delete("/homework/{homework_id}/attachments/{media_id}")
+async def delete_tutor_homework_attachment(
+    homework_id: int,
+    media_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    await _get_calendar_homework(session, current_user, homework_id)
+    asset = (await session.execute(
+        select(MediaAsset).where(
+            MediaAsset.id == media_id,
+            MediaAsset.calendar_homework_id == homework_id,
+            MediaAsset.scope == "calendar_homework",
+        )
+    )).scalar_one_or_none()
+    if not asset:
+        raise _not_found("Вложение не найдено")
+    try:
+        await delete_media_file(asset)
+    except Exception:
+        pass
+    await session.delete(asset)
+    await session.commit()
+    return {"deleted": True}
+
+@router.get("/students/{student_id}/overview", response_model=TutorStudentOverviewResponse)
+async def get_student_tutor_overview(
+    student_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    student = await _require_student(session, current_user, student_id)
+    owner = await _owner_teacher_id(session, current_user, student_id=student_id)
+    balance = await get_student_balance(session, owner, student_id)
+
+    # recent lessons (non-expanded simple: last N events/occurrences by starts_at desc)
+    events = (await session.execute(
+        select(CalendarEvent).where(
+            CalendarEvent.created_by == owner,
+            CalendarEvent.student_id == student_id,
+            CalendarEvent.event_type == "Занятие",
+            CalendarEvent.lesson_type.is_not(None),
+        ).order_by(CalendarEvent.starts_at.desc()).limit(OVERVIEW_LIMIT)
+    )).scalars().all()
+    cache: dict = {("student", student_id): balance.remaining}
+    lessons = [await _lesson_out_from_occurrence(session, e, e.starts_at, None, cache) for e in events]
+
+    payment_rows = (await session.execute(
+        select(TutorPayment).where(
+            TutorPayment.teacher_id == owner, TutorPayment.student_id == student_id
+        ).order_by(TutorPayment.paid_at.desc()).limit(OVERVIEW_LIMIT)
+    )).scalars().all()
+
+    hw_rows = (await session.execute(
+        select(CalendarHomework)
+        .join(CalendarEvent, CalendarEvent.id == CalendarHomework.event_id)
+        .where(CalendarEvent.created_by == owner, CalendarEvent.student_id == student_id)
+        .order_by(CalendarHomework.created_at.desc()).limit(OVERVIEW_LIMIT)
+    )).scalars().all()
+
+    att_rows = (await session.execute(
+        select(CalendarLessonRecord, User.username, CalendarEvent)
+        .join(CalendarEvent, CalendarEvent.id == CalendarLessonRecord.calendar_event_id)
+        .outerjoin(User, User.id == CalendarLessonRecord.student_id)
+        .where(CalendarLessonRecord.teacher_id == owner, CalendarLessonRecord.student_id == student_id)
+        .order_by(CalendarLessonRecord.occurrence_start.desc()).limit(OVERVIEW_LIMIT)
+    )).all()
+
+    return TutorStudentOverviewResponse(
+        student_id=student_id,
+        student_username=student.username,
+        balance=balance,
+        lessons=lessons,
+        payments=[await _payment_out(session, item, cache) for item in payment_rows],
+        homework=await _homework_out_many(session, list(hw_rows)),
+        attendance=[
+            TutorAttendanceResponse(
+                id=record.id,
+                teacher_id=record.teacher_id,
+                lesson_id=_lesson_id(event.id, record.occurrence_start),
+                student_id=record.student_id,
+                student_username=username,
+                attendance=record.attendance,
+                comment=record.comment,
+                created_at=record.created_at,
+                updated_at=record.updated_at,
+            )
+            for record, username, event in att_rows
+        ],
+    )
+
+
+@router.get("/groups/{group_id}/overview", response_model=TutorGroupOverviewResponse)
+async def get_group_tutor_overview(
+    group_id: int,
+    session: AsyncSession = Depends(get_db),
+    current_user: User = Depends(require_role("teacher")),
+):
+    group = await _require_group(session, current_user, group_id)
+    owner = await _owner_teacher_id(session, current_user, group_id=group_id, group=group)
+    balance = await get_group_balance(session, owner, group_id)
+    cache: dict = {("group", group_id): balance.remaining}
+
+    member_rows = (await session.execute(
+        select(User.id, User.username)
+        .join(group_students, group_students.c.student_id == User.id)
+        .where(group_students.c.group_id == group_id)
+        .order_by(User.username)
+    )).all()
+
+    events = (await session.execute(
+        select(CalendarEvent).where(
+            CalendarEvent.created_by == owner,
+            CalendarEvent.group_id == group_id,
+            CalendarEvent.event_type == "Занятие",
+            CalendarEvent.lesson_type.is_not(None),
+        ).order_by(CalendarEvent.starts_at.desc()).limit(OVERVIEW_LIMIT)
+    )).scalars().all()
+    lessons = [await _lesson_out_from_occurrence(session, e, e.starts_at, None, cache) for e in events]
+
+    payment_rows = (await session.execute(
+        select(TutorPayment).where(
+            TutorPayment.teacher_id == owner, TutorPayment.group_id == group_id
+        ).order_by(TutorPayment.paid_at.desc()).limit(OVERVIEW_LIMIT)
+    )).scalars().all()
+
+    hw_rows = (await session.execute(
+        select(CalendarHomework)
+        .join(CalendarEvent, CalendarEvent.id == CalendarHomework.event_id)
+        .where(CalendarEvent.created_by == owner, CalendarEvent.group_id == group_id)
+        .order_by(CalendarHomework.created_at.desc()).limit(OVERVIEW_LIMIT)
+    )).scalars().all()
+
+    att_rows = (await session.execute(
+        select(CalendarLessonRecord, User.username, CalendarEvent)
+        .join(CalendarEvent, CalendarEvent.id == CalendarLessonRecord.calendar_event_id)
+        .outerjoin(User, User.id == CalendarLessonRecord.student_id)
+        .where(CalendarEvent.created_by == owner, CalendarEvent.group_id == group_id)
+        .order_by(CalendarLessonRecord.occurrence_start.desc()).limit(OVERVIEW_LIMIT)
+    )).all()
+
+    return TutorGroupOverviewResponse(
+        group_id=group_id,
+        group_name=group.name,
+        members=[TutorGroupMember(id=uid, username=name) for uid, name in member_rows],
+        balance=balance,
+        lessons=lessons,
+        payments=[await _payment_out(session, item, cache) for item in payment_rows],
+        homework=await _homework_out_many(session, list(hw_rows)),
+        attendance=[
+            TutorAttendanceResponse(
+                id=record.id,
+                teacher_id=record.teacher_id,
+                lesson_id=_lesson_id(event.id, record.occurrence_start),
+                student_id=record.student_id,
+                student_username=username,
+                attendance=record.attendance,
+                comment=record.comment,
+                created_at=record.created_at,
+                updated_at=record.updated_at,
+            )
+            for record, username, event in att_rows
+        ],
+    )
 
 
 @router.get("/assignments", response_model=list[dict])
@@ -1074,7 +1763,6 @@ async def list_tutor_assignment_options(
     session: AsyncSession = Depends(get_db),
     current_user: User = Depends(require_role("teacher")),
 ):
-    """Список назначений преподавателя для привязки к ДЗ (фильтр по цели)."""
     if (student_id is None) == (group_id is None):
         raise _bad_request("Нужно указать ровно одну цель: ученика или группу")
 
@@ -1117,407 +1805,3 @@ async def list_tutor_assignment_options(
         }
         for assignment, title in rows
     ]
-
-
-@router.get("/homework", response_model=list[TutorHomeworkResponse])
-async def list_tutor_homework(
-    date_from: Optional[date] = None,
-    date_to: Optional[date] = None,
-    student_id: Optional[uuid.UUID] = None,
-    group_id: Optional[int] = None,
-    status_filter: Optional[str] = Query(None, alias="status"),
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    if student_id is not None and group_id is not None:
-        raise _bad_request("Нужно указать только одну цель фильтра")
-    if student_id is not None:
-        await _require_student(session, current_user, student_id)
-    if group_id is not None:
-        await _require_group(session, current_user, group_id)
-
-    stmt = select(TutorHomework)
-    if not is_admin(current_user):
-        stmt = stmt.where(TutorHomework.teacher_id == current_user.id)
-    if student_id is not None:
-        stmt = stmt.where(TutorHomework.student_id == student_id)
-    if group_id is not None:
-        stmt = stmt.where(TutorHomework.group_id == group_id)
-    if status_filter is not None:
-        stmt = stmt.where(TutorHomework.status == status_filter)
-    start, end = _date_bounds(date_from, date_to)
-    if start is not None:
-        stmt = stmt.where(TutorHomework.due_at >= start)
-    if end is not None:
-        stmt = stmt.where(TutorHomework.due_at < end)
-    homework = (await session.execute(stmt.order_by(TutorHomework.due_at.desc()))).scalars().all()
-    return await _homework_out_many(session, list(homework))
-
-
-@router.post("/homework", response_model=TutorHomeworkResponse, status_code=status.HTTP_201_CREATED)
-async def create_tutor_homework(
-    payload: TutorHomeworkCreate,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    student_id, group_id, _lesson = await _resolve_homework_target(
-        session, current_user,
-        student_id=payload.student_id,
-        group_id=payload.group_id,
-        lesson_id=payload.lesson_id,
-    )
-    await _validate_homework_assignment(
-        session, current_user,
-        assignment_id=payload.assignment_id,
-        student_id=student_id,
-        group_id=group_id,
-    )
-    homework = TutorHomework(
-        teacher_id=current_user.id,
-        student_id=student_id,
-        group_id=group_id,
-        lesson_id=payload.lesson_id,
-        text=payload.text,
-        assignment_id=payload.assignment_id,
-        due_at=payload.due_at,
-        status=payload.status,
-        comment=payload.comment,
-    )
-    session.add(homework)
-    await session.commit()
-    await session.refresh(homework)
-    return await _homework_out(session, homework)
-
-
-@router.patch("/homework/{homework_id}", response_model=TutorHomeworkResponse)
-async def update_tutor_homework(
-    homework_id: uuid.UUID,
-    payload: TutorHomeworkUpdate,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    homework = await _require_homework(session, current_user, homework_id)
-
-    data = payload.model_dump(exclude_unset=True)
-    lesson_id = data.get("lesson_id", homework.lesson_id)
-    student_id = data.get("student_id", homework.student_id)
-    group_id = data.get("group_id", homework.group_id)
-    resolved_student, resolved_group, _lesson = await _resolve_homework_target(
-        session, current_user,
-        student_id=student_id, group_id=group_id, lesson_id=lesson_id,
-    )
-
-    assignment_id = data.get("assignment_id", homework.assignment_id)
-    await _validate_homework_assignment(
-        session, current_user,
-        assignment_id=assignment_id,
-        student_id=resolved_student,
-        group_id=resolved_group,
-    )
-
-    for field in ("text", "due_at", "status", "comment"):
-        if field in data:
-            setattr(homework, field, data[field])
-    homework.student_id = resolved_student
-    homework.group_id = resolved_group
-    homework.lesson_id = lesson_id
-    homework.assignment_id = assignment_id
-    await session.commit()
-    await session.refresh(homework)
-    return await _homework_out(session, homework)
-
-
-@router.delete("/homework/{homework_id}")
-async def delete_tutor_homework(
-    homework_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    homework = await _require_homework(session, current_user, homework_id)
-    assets = (
-        await session.execute(
-            select(MediaAsset).where(
-                MediaAsset.tutor_homework_id == homework.id,
-                MediaAsset.scope == "tutor_homework",
-            )
-        )
-    ).scalars().all()
-    for asset in assets:
-        try:
-            await delete_media_file(asset)
-        except Exception:
-            pass
-        await session.delete(asset)
-    await session.delete(homework)
-    await session.commit()
-    return {"deleted": True, "detail": "ДЗ удалено"}
-
-
-@router.get("/homework/{homework_id}/attachments", response_model=list[TutorHomeworkAttachmentResponse])
-async def list_tutor_homework_attachments(
-    homework_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    await _require_homework(session, current_user, homework_id)
-    attachments_map = await _load_homework_attachments(session, [homework_id])
-    return attachments_map.get(homework_id, [])
-
-
-@router.post(
-    "/homework/{homework_id}/attachments",
-    response_model=TutorHomeworkAttachmentResponse,
-    status_code=status.HTTP_201_CREATED,
-)
-async def upload_tutor_homework_attachment(
-    homework_id: uuid.UUID,
-    file: UploadFile = File(...),
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    """Загрузка вложения к ДЗ (только кабинет преподавателя)."""
-    homework = await _require_homework(session, current_user, homework_id)
-    data = await file.read()
-    try:
-        asset = await store_media(
-            filename=file.filename or "file",
-            content_type=file.content_type or "application/octet-stream",
-            data=data,
-            author_id=current_user.id,
-            scope="tutor_homework",
-        )
-    except MediaValidationError as exc:
-        raise HTTPException(status_code=400, detail=str(exc))
-    asset.tutor_homework_id = homework.id
-    session.add(asset)
-    await session.commit()
-    await session.refresh(asset)
-    return TutorHomeworkAttachmentResponse(
-        id=asset.id,
-        filename=asset.filename,
-        content_type=asset.content_type,
-        size=asset.size,
-        url=f"/api/v1/tutor/homework/{homework.id}/attachments/{asset.id}",
-    )
-
-
-@router.get("/homework/{homework_id}/attachments/{media_id}")
-async def download_tutor_homework_attachment(
-    homework_id: uuid.UUID,
-    media_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    await _require_homework(session, current_user, homework_id)
-    asset = (
-        await session.execute(
-            select(MediaAsset).where(
-                MediaAsset.id == media_id,
-                MediaAsset.tutor_homework_id == homework_id,
-                MediaAsset.scope == "tutor_homework",
-            )
-        )
-    ).scalar_one_or_none()
-    if not asset:
-        raise _not_found("Вложение не найдено")
-    try:
-        content = await read_media(asset)
-    except FileNotFoundError:
-        raise _not_found("Файл не найден")
-    return Response(
-        content=content,
-        media_type=asset.content_type or "application/octet-stream",
-        headers={
-            "X-Content-Type-Options": "nosniff",
-            "Content-Disposition": f"inline; filename*=UTF-8''{quote(asset.filename or 'file')}",
-        },
-    )
-
-
-@router.delete("/homework/{homework_id}/attachments/{media_id}")
-async def delete_tutor_homework_attachment(
-    homework_id: uuid.UUID,
-    media_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    await _require_homework(session, current_user, homework_id)
-    asset = (
-        await session.execute(
-            select(MediaAsset).where(
-                MediaAsset.id == media_id,
-                MediaAsset.tutor_homework_id == homework_id,
-                MediaAsset.scope == "tutor_homework",
-            )
-        )
-    ).scalar_one_or_none()
-    if not asset:
-        raise _not_found("Вложение не найдено")
-    try:
-        await delete_media_file(asset)
-    except Exception:
-        pass
-    await session.delete(asset)
-    await session.commit()
-    return {"deleted": True}
-
-
-@router.get("/balances/students/{student_id}", response_model=TutorBalanceResponse)
-async def get_student_tutor_balance(
-    student_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    await _require_student(session, current_user, student_id)
-    owner = await _owner_teacher_id(session, current_user, student_id=student_id)
-    return await get_student_balance(session, owner, student_id)
-
-
-@router.get("/balances/groups/{group_id}", response_model=TutorBalanceResponse)
-async def get_group_tutor_balance(
-    group_id: int,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    await _require_group(session, current_user, group_id)
-    owner = await _owner_teacher_id(session, current_user, group_id=group_id)
-    return await get_group_balance(session, owner, group_id)
-
-
-@router.get("/students/{student_id}/overview", response_model=TutorStudentOverviewResponse)
-async def get_student_tutor_overview(
-    student_id: uuid.UUID,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    student = await _require_student(session, current_user, student_id)
-    owner = await _owner_teacher_id(session, current_user, student_id=student_id)
-    balance = await get_student_balance(session, owner, student_id)
-    cache: dict = {("student", student_id): balance.remaining}
-
-    lesson_rows = (
-        await session.execute(
-            select(TutorLesson)
-            .where(TutorLesson.teacher_id == owner, TutorLesson.student_id == student_id)
-            .order_by(TutorLesson.starts_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).scalars().all()
-    payment_rows = (
-        await session.execute(
-            select(TutorPayment)
-            .where(TutorPayment.teacher_id == owner, TutorPayment.student_id == student_id)
-            .order_by(TutorPayment.paid_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).scalars().all()
-    homework_rows = (
-        await session.execute(
-            select(TutorHomework)
-            .where(TutorHomework.teacher_id == owner, TutorHomework.student_id == student_id)
-            .order_by(TutorHomework.due_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).scalars().all()
-    attendance_rows = (
-        await session.execute(
-            select(TutorAttendance, User.username)
-            .join(TutorLesson, TutorLesson.id == TutorAttendance.lesson_id)
-            .outerjoin(User, User.id == TutorAttendance.student_id)
-            .where(
-                TutorLesson.teacher_id == owner,
-                or_(
-                    TutorLesson.student_id == student_id,
-                    TutorAttendance.student_id == student_id,
-                ),
-            )
-            .order_by(TutorLesson.starts_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).all()
-
-    return TutorStudentOverviewResponse(
-        student_id=student_id,
-        student_username=student.username,
-        balance=balance,
-        lessons=[await _lesson_out(session, item, cache) for item in lesson_rows],
-        payments=[await _payment_out(session, item, cache) for item in payment_rows],
-        homework=await _homework_out_many(session, list(homework_rows)),
-        attendance=[
-            TutorAttendanceResponse.model_validate(
-                attendance, from_attributes=True
-            ).model_copy(update={"student_username": username})
-            for attendance, username in attendance_rows
-        ],
-    )
-
-
-@router.get("/groups/{group_id}/overview", response_model=TutorGroupOverviewResponse)
-async def get_group_tutor_overview(
-    group_id: int,
-    session: AsyncSession = Depends(get_db),
-    current_user: User = Depends(require_role("teacher")),
-):
-    group = await _require_group(session, current_user, group_id)
-    owner = await _owner_teacher_id(session, current_user, group_id=group_id, group=group)
-    members = (
-        await session.execute(
-            select(User)
-            .join(group_students, group_students.c.student_id == User.id)
-            .where(group_students.c.group_id == group_id)
-            .order_by(User.username)
-        )
-    ).scalars().all()
-    balance = await get_group_balance(session, owner, group_id)
-    cache: dict = {("group", group_id): balance.remaining}
-
-    lesson_rows = (
-        await session.execute(
-            select(TutorLesson)
-            .where(TutorLesson.teacher_id == owner, TutorLesson.group_id == group_id)
-            .order_by(TutorLesson.starts_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).scalars().all()
-    payment_rows = (
-        await session.execute(
-            select(TutorPayment)
-            .where(TutorPayment.teacher_id == owner, TutorPayment.group_id == group_id)
-            .order_by(TutorPayment.paid_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).scalars().all()
-    homework_rows = (
-        await session.execute(
-            select(TutorHomework)
-            .where(TutorHomework.teacher_id == owner, TutorHomework.group_id == group_id)
-            .order_by(TutorHomework.due_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).scalars().all()
-    attendance_rows = (
-        await session.execute(
-            select(TutorAttendance, User.username)
-            .join(TutorLesson, TutorLesson.id == TutorAttendance.lesson_id)
-            .outerjoin(User, User.id == TutorAttendance.student_id)
-            .where(TutorLesson.teacher_id == owner, TutorLesson.group_id == group_id)
-            .order_by(TutorLesson.starts_at.desc())
-            .limit(OVERVIEW_LIMIT)
-        )
-    ).all()
-
-    return TutorGroupOverviewResponse(
-        group_id=group_id,
-        group_name=group.name,
-        members=[TutorGroupMember(id=item.id, username=item.username) for item in members],
-        balance=balance,
-        lessons=[await _lesson_out(session, item, cache) for item in lesson_rows],
-        payments=[await _payment_out(session, item, cache) for item in payment_rows],
-        homework=await _homework_out_many(session, list(homework_rows)),
-        attendance=[
-            TutorAttendanceResponse.model_validate(
-                attendance, from_attributes=True
-            ).model_copy(update={"student_username": username})
-            for attendance, username in attendance_rows
-        ],
-    )

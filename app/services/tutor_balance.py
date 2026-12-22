@@ -1,8 +1,10 @@
 """Динамический расчёт балансов кабинета репетитора.
 
-Баланс нигде не хранится и не обновляется триггерами: каждый вызов считает
- ``effective_paid - deducted_lessons`` по текущим оплатам и занятиям. Это
- позволяет править оплаты/занятия задним числом без синхронизации счётчиков.
+Баланс нигде не хранится: каждый вызов считает ``effective_paid - deducted_lessons``
+по текущим оплатам и календарным вхождениям занятий. Это позволяет править
+оплаты/занятия задним числом без синхронизации счётчиков.
+
+Списание считается по календарю (CalendarEvent/Override) — единый источник истины.
 """
 from __future__ import annotations
 
@@ -13,24 +15,20 @@ from typing import Optional
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.models import TutorLesson, TutorPayment, TutorSettings
+from app.models.models import CalendarEvent, CalendarEventOverride, TutorPayment, TutorSettings
 from app.schemas.tutor import (
     DEFAULT_DEDUCTING_STATUSES,
     EXPIRED_POLICIES,
     LESSON_STATUSES,
     TutorBalance,
 )
+from app.services.calendar_occurrences import iter_occurrences_until, occurrence_start_for
 
 
 async def get_tutor_settings(
     session: AsyncSession, teacher_id: uuid.UUID, *, create: bool = False
 ) -> Optional[TutorSettings]:
-    """Возвращает настройки преподавателя.
-
-    При ``create=True`` создаёт строку с значениями по умолчанию (используется
-    PATCH-эндпоинтом). Обычный расчёт баланса работает и без строки: тогда
-    применяются те же значения по умолчанию.
-    """
+    """Возвращает настройки преподавателя."""
     settings = (
         await session.execute(
             select(TutorSettings).where(TutorSettings.teacher_id == teacher_id)
@@ -53,6 +51,75 @@ def _policy_and_statuses(settings: Optional[TutorSettings]) -> tuple[str, list[s
         policy = "warning_only"
     statuses = settings.deducting_statuses if settings else DEFAULT_DEDUCTING_STATUSES
     return policy, [status for status in (statuses or []) if status in LESSON_STATUSES]
+
+
+def _effective_lesson_value(event: CalendarEvent, override: CalendarEventOverride | None, field: str):
+    if override is not None:
+        val = getattr(override, field, None)
+        if val is not None:
+            return val
+    return getattr(event, field, None)
+
+
+async def _count_deducted_lessons(
+    session: AsyncSession,
+    teacher_id: uuid.UUID,
+    *,
+    student_id: Optional[uuid.UUID] = None,
+    group_id: Optional[int] = None,
+    as_of: datetime,
+    deducting_statuses: list[str],
+) -> int:
+    if not deducting_statuses:
+        return 0
+
+    conditions = [
+        CalendarEvent.created_by == teacher_id,
+        CalendarEvent.event_type == "Занятие",
+    ]
+    if student_id is not None:
+        conditions.append(CalendarEvent.student_id == student_id)
+    else:
+        conditions.append(CalendarEvent.group_id == group_id)
+
+    # Candidate events: non-recurring before/on as_of, or any recurring series that started <= as_of.
+    conditions.append(
+        or_(
+            CalendarEvent.recurrence_unit.is_(None),
+            CalendarEvent.starts_at <= as_of,
+        )
+    )
+    events = (await session.execute(select(CalendarEvent).where(*conditions))).scalars().all()
+    if not events:
+        return 0
+
+    event_ids = [e.id for e in events]
+    overrides = (
+        await session.execute(
+            select(CalendarEventOverride).where(CalendarEventOverride.event_id.in_(event_ids))
+        )
+    ).scalars().all()
+    overrides_by_event: dict[int, dict[datetime, CalendarEventOverride]] = {}
+    for ov in overrides:
+        overrides_by_event.setdefault(ov.event_id, {})[ov.occurrence_start] = ov
+
+    deducted = 0
+    for event in events:
+        event_overrides = overrides_by_event.get(event.id, {})
+        for occ_start, _occ_end in iter_occurrences_until(event, as_of):
+            if occ_start > as_of:
+                continue
+            ov = event_overrides.get(occ_start)
+            if ov is not None and ov.is_cancelled:
+                continue
+            lesson_type = _effective_lesson_value(event, ov, "lesson_type")
+            lesson_status = _effective_lesson_value(event, ov, "lesson_status")
+            if lesson_type != "репетиторское":
+                continue
+            if lesson_status not in deducting_statuses:
+                continue
+            deducted += 1
+    return deducted
 
 
 async def _balance(
@@ -100,33 +167,17 @@ async def _balance(
     active_paid = int(active_paid or 0)
     expired_paid = paid - active_paid
 
-    # warning_only оставляет истёкшие оплаты доступными для списания; остальные
-    # режимы исключают их из доступных занятий. block_deduction при этом
-    # продолжает показывать их в «Оплачено», а ignore_in_balance — нет.
     effective_paid = paid if policy == "warning_only" else active_paid
     displayed_paid = active_paid if policy == "ignore_in_balance" else paid
 
-    lesson_target = (
-        (TutorLesson.student_id == student_id)
-        if student_id is not None
-        else (TutorLesson.group_id == group_id)
+    deducted = await _count_deducted_lessons(
+        session,
+        teacher_id,
+        student_id=student_id,
+        group_id=group_id,
+        as_of=reference,
+        deducting_statuses=deducting_statuses,
     )
-    deducted = 0
-    if deducting_statuses:
-        deducted = int(
-            (
-                await session.execute(
-                    select(func.count(TutorLesson.id)).where(
-                        TutorLesson.teacher_id == teacher_id,
-                        lesson_target,
-                        TutorLesson.lesson_type == "репетиторское",
-                        TutorLesson.status.in_(deducting_statuses),
-                        TutorLesson.starts_at <= reference,
-                    )
-                )
-            ).scalar_one()
-            or 0
-        )
 
     remaining = effective_paid - deducted
     return TutorBalance(

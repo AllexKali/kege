@@ -48,7 +48,7 @@ class ScaleIn(BaseModel):
 
 class LessonRecordIn(BaseModel):
     occurrence_start: datetime
-    attendance: str = Field("present", pattern="^(present|absent|late|excused)$")
+    attendance: str = Field("not_marked", pattern="^(present|absent|late|excused|sick|not_marked)$")
     grade: int | None = Field(None, ge=0, le=100)
 
 

@@ -48,6 +48,8 @@ const modalOpen = ref(false)
 const editing = ref<TutorLesson | null>(null)
 const deleteOpen = ref(false)
 const lessonToDelete = ref<TutorLesson | null>(null)
+const deleteScopeOpen = ref(false)
+const deleteScope = ref<'series' | 'occurrence'>('occurrence')
 const deleting = ref(false)
 
 const columns: TableColumn<TutorLesson>[] = [
@@ -141,17 +143,26 @@ function openEdit(item: TutorLesson) {
 
 function requestDelete(item: TutorLesson) {
   lessonToDelete.value = item
+  if (item.recurrence_unit) {
+    deleteScope.value = 'occurrence'
+    deleteScopeOpen.value = true
+    return
+  }
   deleteOpen.value = true
 }
 
-async function confirmDelete() {
+async function confirmDelete(scope?: 'series' | 'occurrence') {
   const item = lessonToDelete.value
   deleteOpen.value = false
+  deleteScopeOpen.value = false
   lessonToDelete.value = null
   if (!item?.id) return
   deleting.value = true
   try {
-    await api.deleteLesson(item.id)
+    await api.deleteLesson(item.id, {
+      scope: item.recurrence_unit ? (scope ?? deleteScope.value) : undefined,
+      occurrence_start: item.occurrence_start ?? undefined
+    })
     toast.add({ title: 'Занятие удалено. Остаток пересчитан', color: 'success' })
     if (item.student_id) await balances.refresh('student', item.student_id)
     if (item.group_id != null) await balances.refresh('group', item.group_id)
@@ -360,4 +371,29 @@ onMounted(async () => {
     :loading="deleting"
     @confirm="confirmDelete"
   />
+
+  <UModal
+    v-model:open="deleteScopeOpen"
+    title="Что удалить?"
+    description="Занятие повторяется. Можно удалить одно вхождение или всю серию."
+    :ui="{ content: 'sm:max-w-md' }"
+  >
+    <template #body>
+      <div class="grid gap-2">
+        <UButton
+          label="Удалить только это занятие"
+          color="error"
+          variant="outline"
+          :loading="deleting"
+          @click="confirmDelete('occurrence')"
+        />
+        <UButton
+          label="Удалить всю серию"
+          color="error"
+          :loading="deleting"
+          @click="confirmDelete('series')"
+        />
+      </div>
+    </template>
+  </UModal>
 </template>

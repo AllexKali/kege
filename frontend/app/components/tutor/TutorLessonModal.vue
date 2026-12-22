@@ -13,7 +13,8 @@ import { formatLocalDate, localInputToUtc, utcToLocalInput } from '~/utils/datet
 import {
   TUTOR_ATTENDANCE_OPTIONS,
   TUTOR_LESSON_STATUS_OPTIONS,
-  TUTOR_LESSON_TYPE_OPTIONS
+  TUTOR_LESSON_TYPE_OPTIONS,
+  normalizeTutorAttendance
 } from '~/utils/tutor'
 
 /** Форма занятия: цели, тип, статус и посещаемость участников группы. */
@@ -49,10 +50,12 @@ const attendance = ref<Array<TutorAttendanceRecord & { comment: string }>>([])
 const attendanceLoading = ref(false)
 const saving = ref(false)
 const formError = ref('')
+const editScope = ref<'series' | 'occurrence'>('occurrence')
 let initializing = false
 
 const isEdit = computed(() => Boolean(props.lesson?.id))
 const isGroup = computed(() => form.targetKind === 'group')
+const isRecurring = computed(() => Boolean(props.lesson?.recurrence_unit))
 
 const groupOptions = computed(() => props.groups.map(group => ({
   label: group.name,
@@ -77,7 +80,7 @@ async function groupMembers(groupId: number | null | undefined): Promise<Array<T
   return (detail.students ?? []).map(student => ({
     student_id: student.id,
     student_name: student.username,
-    attendance: 'не отмечен' as const,
+    attendance: 'not_marked' as const,
     comment: ''
   }))
 }
@@ -90,9 +93,11 @@ async function loadAttendance() {
   attendanceLoading.value = true
   try {
     if (isEdit.value && props.lesson?.id) {
-      const saved = tutorAttendanceItems(await api.attendance(props.lesson.id))
+      const saved = tutorAttendanceItems(await api.attendance(props.lesson.id, {
+        occurrence_start: props.lesson.occurrence_start ?? undefined
+      }))
       attendance.value = (saved.length ? saved : await groupMembers(form.groupId))
-        .map(row => ({ ...row, comment: row.comment ?? '' }))
+        .map(row => ({ ...row, attendance: normalizeTutorAttendance(row.attendance as string), comment: row.comment ?? '' }))
     } else {
       attendance.value = await groupMembers(form.groupId)
     }
@@ -119,6 +124,7 @@ function resetForm() {
   form.status = lesson?.status ?? 'запланировано'
   form.topic = lesson?.topic ?? ''
   form.comment = lesson?.comment ?? ''
+  editScope.value = 'occurrence'
   formError.value = ''
   initializing = false
   void loadAttendance()
@@ -176,11 +182,15 @@ async function save() {
       comment: form.comment.trim() || null
     }
     const lessonId = isEdit.value && props.lesson
-      ? (await api.updateLesson(props.lesson.id, body)).id
+      ? (await api.updateLesson(props.lesson.id, body, {
+          scope: isRecurring.value ? editScope.value : undefined,
+          occurrence_start: props.lesson.occurrence_start ?? undefined
+        })).id
       : (await api.createLesson(body)).id
 
     if (isGroup.value) {
-      const serverRows = tutorAttendanceItems(await api.attendance(lessonId))
+      const occurrenceStart = isEdit.value ? (props.lesson?.occurrence_start ?? undefined) : undefined
+      const serverRows = tutorAttendanceItems(await api.attendance(lessonId, { occurrence_start: occurrenceStart }))
       const localRows = new Map(attendance.value.map(row => [row.student_id, row]))
       const source = serverRows.length ? serverRows : attendance.value
       await api.updateAttendance(lessonId, {
@@ -188,11 +198,11 @@ async function save() {
           const local = localRows.get(row.student_id)
           return {
             student_id: row.student_id,
-            attendance: local?.attendance ?? row.attendance,
+            attendance: normalizeTutorAttendance((local?.attendance ?? row.attendance) as string),
             comment: (local?.comment ?? row.comment)?.trim() || null
           }
         })
-      })
+      }, { occurrence_start: occurrenceStart })
     }
 
     toast.add({ title: 'Занятие сохранено. Остаток пересчитан', color: 'success' })
@@ -227,6 +237,26 @@ async function save() {
           icon="i-lucide-triangle-alert"
           :description="formError"
         />
+
+        <UFormField
+          v-if="isEdit && isRecurring"
+          label="Применить изменения"
+        >
+          <div class="flex flex-wrap gap-2">
+            <UButton
+              label="Только это занятие"
+              :color="editScope === 'occurrence' ? 'primary' : 'neutral'"
+              :variant="editScope === 'occurrence' ? 'solid' : 'outline'"
+              @click="editScope = 'occurrence'"
+            />
+            <UButton
+              label="Всю серию"
+              :color="editScope === 'series' ? 'primary' : 'neutral'"
+              :variant="editScope === 'series' ? 'solid' : 'outline'"
+              @click="editScope = 'series'"
+            />
+          </div>
+        </UFormField>
 
         <div class="grid gap-3 sm:grid-cols-2">
           <UFormField

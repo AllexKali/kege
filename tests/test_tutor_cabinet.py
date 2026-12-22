@@ -7,8 +7,8 @@ from sqlalchemy import select
 from app.core.database import AsyncSessionLocal
 from app.models.models import (
     Assignment,
+    CalendarLessonRecord,
     TestAttempt,
-    TutorAttendance,
     group_students,
 )
 from app.schemas.tutor import DEFAULT_DEDUCTING_STATUSES
@@ -178,7 +178,7 @@ async def test_group_lesson_attendance_history_and_target_change(
     )
     assert attendance.status_code == 200, attendance.text
     assert len(attendance.json()) == 2
-    assert all(item["attendance"] == "не отмечен" for item in attendance.json())
+    assert all(item["attendance"] in ("not_marked", "не отмечен") for item in attendance.json())
 
     marked = await client.put(
         f"/api/v1/tutor/lessons/{lesson['id']}/attendance",
@@ -191,7 +191,7 @@ async def test_group_lesson_attendance_history_and_target_change(
         headers=teacher_headers,
     )
     assert marked.status_code == 200, marked.text
-    assert {item["attendance"] for item in marked.json()} == {"был", "болеет"}
+    assert {item["attendance"] for item in marked.json()} == {"present", "sick"}
 
     # Новый участник группы не добавляется в прошедшее занятие автоматически.
     await _join(group_id, newcomer)
@@ -221,7 +221,7 @@ async def test_group_lesson_attendance_history_and_target_change(
     assert [item["student_id"] for item in attendance.json()] == [newcomer]
 
     async with AsyncSessionLocal() as session:
-        assert (await session.get(TutorAttendance, uuid.UUID(attendance.json()[0]["id"]))) is not None
+        assert (await session.get(CalendarLessonRecord, uuid.UUID(attendance.json()[0]["id"]))) is not None
 
 
 @pytest.mark.asyncio

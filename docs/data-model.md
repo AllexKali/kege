@@ -60,7 +60,7 @@
 | **Шкала перевода** | `score_scales`, `score_scale_settings` | Перевод первичного балла в тестовый (0–100) по предмету и году. |
 | **Стимул** | `stimuli` | Вспомогательный материал (текст, изображение) к задаче. |
 | **Журнал и отчёт родителю** | `teacher_grade_scales`, `calendar_lesson_records`, `parent_messages`, `student_reports`, `student_report_snapshots` | Индивидуальный журнал ученика и неизменяемая публичная публикация. |
-| **Кабинет репетитора** | `tutor_settings`, `tutor_packages`, `tutor_payments`, `tutor_lessons`, `tutor_attendance`, `tutor_homework` | Личный учёт преподавателя: пакеты, оплаты, занятия, посещаемость, ДЗ и динамический остаток занятий. |
+| **Кабинет репетитора** | `tutor_settings`, `tutor_packages`, `tutor_payments` + календарные `calendar_events`/`calendar_event_overrides`/`calendar_lesson_records`/`calendar_homework` | Личный учёт преподавателя: пакеты/оплаты/настройки отдельно; занятия, посещаемость и ДЗ — единый источник истины в календаре. |
 
 ### 3.14. Индивидуальный журнал и отчёт
 
@@ -716,7 +716,11 @@
 
 **Бизнес-примечания:** несколько оплат на одну цель суммируются; FIFO и привязка списания к конкретной оплате отсутствуют. Отдельной операции возврата нет — корректировка делается правкой или удалением оплаты.
 
-### 4.4. `tutor_lessons` — занятия
+### 4.4. `tutor_lessons` / `tutor_attendance` / `tutor_homework` (legacy, удалены)
+
+Удалены миграцией `b8c9d0e1f2a3_calendar_tutor_unification`: данные перенесены в `calendar_events`/`calendar_event_overrides`/`calendar_lesson_records`/`calendar_homework`. Финансы (`tutor_settings`, `tutor_packages`, `tutor_payments`) сохранены.
+
+### 4.4.1. (истор.) `tutor_lessons` — занятия
 
 | Поле | Тип | Ограничение | Назначение |
 |------|-----|-------------|------------|

@@ -5,7 +5,8 @@ import type {
   CalendarHomework,
   CalendarHomeworkCreate,
   CalendarHomeworkUpdate,
-  CalendarItem
+  CalendarItem,
+  TutorHomeworkAttachment
 } from '~/types/api'
 
 export function useCalendarApi() {
@@ -38,6 +39,18 @@ export function useCalendarApi() {
         body
       }),
     removeHomework: (homeworkId: number) =>
-      request<null>(`/api/v1/calendar/homework/${homeworkId}`, { method: 'DELETE' })
+      request<null>(`/api/v1/calendar/homework/${homeworkId}`, { method: 'DELETE' }),
+    uploadHomeworkAttachment: (homeworkId: number, file: File) => {
+      const form = new FormData()
+      form.append('file', file)
+      return request<TutorHomeworkAttachment>(`/api/v1/calendar/homework/${homeworkId}/attachments`, {
+        method: 'POST',
+        body: form
+      })
+    },
+    deleteHomeworkAttachment: (homeworkId: number, attachmentId: string) =>
+      request<null>(`/api/v1/calendar/homework/${homeworkId}/attachments/${attachmentId}`, {
+        method: 'DELETE'
+      })
   }
 }
