@@ -290,7 +290,7 @@ function rangeValue(date: Date): string {
 
 function openCommentModal(source: 'event' | 'homework', commentValue: string) {
   commentModalTitle.value = source === 'event' ? 'Комментарий к событию' : 'Комментарий к домашнему заданию'
-  if (source === 'event' && looksLikeHtml(commentValue)) {
+  if (looksLikeHtml(commentValue)) {
     commentModalHtml.value = commentValue
     commentModalText.value = ''
   } else {
